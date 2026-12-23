@@ -145,7 +145,7 @@ The model can read, write, edit and search files, run commands in the foreground
 
 For long `bash` output, omb shows the start and end and saves up to 256 MiB in a temporary log. If a write fails, the result reports only the bytes omb knows it saved. If the first write fails, the result doesn't list a log file.
 
-`web_search` uses built-in models, not the model selected for the conversation. It tries the providers you're signed in to in this order: ChatGPT, OpenAI, xAI with an API key, Grok with browser sign-in, then Anthropic. `fetch` needs no login.
+`web_search` uses built-in models, not the model selected for the conversation. It tries the providers you're signed in to in this order: ChatGPT, OpenAI, xAI with an API key, Grok with browser sign-in, then Anthropic. If none works, it reports any problems reading `auth.json` or refreshing a sign-in. If you're signed out of all five, it tells you how to sign in. `fetch` needs no login.
 
 Tool rows and subagent progress show the tool name and a short preview of its main argument, such as the path for a write. The tool still receives the full arguments.
 

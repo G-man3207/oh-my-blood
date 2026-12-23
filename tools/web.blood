@@ -218,7 +218,14 @@ priv fn run_search(query: str, cancel: std.tasks.CancelToken) -> Output needs { 
     if query.trim().is_empty() { return Output.error("`query` is empty. Say what to look for.") }
     let failures: Vec<str> = []
     for (name, m) in omb.store.search_models() {
-        let .Ok(cred) = try omb.auth.Creds.resolve(m.provider) else { continue }
+        let cred = omb.auth.Creds.resolve(m.provider) catch {
+            omb.llm.Error { kind: .MissingCredential, .. } => continue
+            omb.llm.Error { message, .. } => {
+                // Every provider reads the same auth.json.
+                if !failures.contains(message) { failures.push(message) }
+                continue
+            }
+        }
         try {
             let req = omb.llm.search_request(m, cred, SEARCH_PROMPT, query)?.with_timeout(SEARCH_TIMEOUT)
             let reply = Web.send(req, false, cancel)?
