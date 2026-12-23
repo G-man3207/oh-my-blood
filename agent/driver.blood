@@ -9,6 +9,8 @@ pub shareable service Display {
 pub shareable service Desk {
     /// Queues a message for the next request of the turn.
     fn steer(m: omb.llm.Message);
+    /// Takes only queued prompts, leaving job reports and agent messages to wake the idle agent.
+    fn take_prompts() -> Vec<omb.llm.Message>;
     /// Accepts the first answer for an open `Event.Ask` id.
     fn answer(id: str, text: str);
     /// Asks the user and waits; `.None` when the turn is stopped first.
@@ -38,7 +40,7 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
         omb.store.append_record(path_of(state), .Compaction(summary_message(summary).text()))?
     }
     fn steering() -> Vec<omb.llm.Message> {
-        let all = Shared.with_mutex(state, { mut s => std.mem.take(mut s.waiting) })
+        let all = take_waiting(state)
         for report in omb.tools.Jobs.drain() { all.push(user_text(report)) }
         for message in agent_messages() { all.push(user_text(message)) }
         all
@@ -46,6 +48,7 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
     fn config() -> TurnConfig { Shared.with_mutex(state, { s => s.config.clone() }) }
 
     fn steer(m: omb.llm.Message) { Shared.with_mutex(state, { mut s => s.waiting.push(m.clone()) }) }
+    fn take_prompts() -> Vec<omb.llm.Message> { take_waiting(state) }
     fn answer(id: str, text: str) {
         state.with_mutex { mut s =>
             let _ = s.answers.modify(id, { mut answer => if answer.is_none() { answer = .Some(text.clone()) } })
@@ -78,6 +81,10 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
 
 priv fn new_desk(first: TurnConfig) -> Shared<Mutex<DeskState>> {
     Shared.new_mutex<DeskState>(DeskState { config: first.clone(), path: "", waiting: [], answers: Map.new() })
+}
+
+priv fn take_waiting(state: Shared<Mutex<DeskState>>) -> Vec<omb.llm.Message> {
+    Shared.with_mutex(state, { mut s => std.mem.take(mut s.waiting) })
 }
 
 priv fn path_of(state: Shared<Mutex<DeskState>>) -> str { Shared.with_mutex(state, { s => s.path.clone() }) }
@@ -267,6 +274,7 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
         s.session.messages = result.history.clone()
         s.session.usage = result.usage
         if result.error is .Some(e) {
+            save_waiting(mut s.session.messages)
             match e {
                 .Cancelled => {
                     Display.show(.Notice("Stopped."))
@@ -282,6 +290,18 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
         let typed = Link.steering()
         if typed.is_empty() { return true }
         for t in typed { Desk.steer(t) }
+    }
+}
+
+/// No next request will pick up what the user typed while the turn was ending.
+priv fn save_waiting(mut history: Vec<omb.llm.Message>) needs { Desk, Link, Display } {
+    let waiting = Desk.take_prompts()
+    for i in 0..waiting.len() {
+        if (try add(mut history, waiting[i].clone())) is .Err(e) {
+            for j in i..waiting.len() { Desk.steer(waiting[j]) }
+            Display.show(.Notice("Can't save the remaining prompts. ${e.path}: ${e.kind.message()}"))
+            return
+        }
     }
 }
 

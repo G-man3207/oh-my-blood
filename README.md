@@ -85,6 +85,8 @@ If the connection drops mid-reply, omb shows the new answer below the retry noti
 
 If omb can't save a tool result, it shows the file error and stops the turn. Once you fix the error, send another prompt in the same window to keep the result. `omb resume` can't recover unsaved results.
 
+If a turn fails or you stop it, omb saves any follow-ups you sent during that turn without starting another one. You can see them again with `omb resume`.
+
 You can send a prompt right after Esc or `/new`. It runs as soon as the old turn stops, in the same session after Esc or a fresh one after `/new`.
 
 If you stop a turn or start a new session, omb discards pending answers. A later question always waits for a new answer.

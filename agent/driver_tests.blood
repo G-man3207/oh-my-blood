@@ -334,6 +334,48 @@ test "ending a loop finishes the round and stays in its session" {
     }
 }
 
+test "prompts sent before Esc survive quitting without another turn" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["hang"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        let commands = std.sync.Channel.new<Command>(16)
+        scope {
+            let agent = fork { drive(commands, setup()) }
+            let _ = commands.send(say("first"))
+            while !(Watch.next() is .Delta { .. }) {}
+            let _ = commands.send(say("follow up"))
+            let _ = commands.send(say("/p:fix the bug"))
+            let _ = commands.send(.Stop)
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            let _ = commands.send(.Quit)
+            std.tasks.Task.join_ok(move agent)
+        }
+        std.sync.Channel.release(move commands)
+        assert Asked.requests() == [[user_text("first")]]
+        let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
+        assert s.messages == [user_text("first"), user_text("follow up"), user_text("Fix the bug now")]
+        assert Link.steering().is_empty()
+    }
+}
+
+test "a failed save leaves the prompts queued and job reports available" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, EndedJobs(["done"]),
+        omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        Desk.open("/missing")
+        Desk.steer(user_text("one"))
+        Desk.steer(user_text("two"))
+        let history: Vec<omb.llm.Message> = []
+        save_waiting(mut history)
+        assert history.is_empty()
+        assert Watch.next() is .Notice(text) && text.contains("/missing")
+        assert Desk.take_prompts() == [user_text("one"), user_text("two")]
+        assert omb.tools.Jobs.drain() == ["done"]
+    }
+}
+
 test "stopping ends the turn and the session stays usable" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
@@ -344,6 +386,7 @@ test "stopping ends the turn and the session stays usable" {
             let agent = fork { drive(commands, setup()) }
             let _ = commands.send(say("first"))
             while !(Watch.next() is .Delta { .. }) {}
+            let _ = commands.send(say("follow up"))
             let _ = commands.send(.Stop)
             while !(Watch.next() is .TurnEnded { .. }) {}
             let _ = commands.send(say("second"))
@@ -352,7 +395,7 @@ test "stopping ends the turn and the session stays usable" {
             std.tasks.Task.join_ok(move agent)
         }
         std.sync.Channel.release(move commands)
-        assert Asked.requests()[1] == [user_text("first"), user_text("second")]
+        assert Asked.requests()[1] == [user_text("first"), user_text("follow up"), user_text("second")]
     }
 }
 
