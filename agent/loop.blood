@@ -136,24 +136,25 @@ priv fn summarize(cfg: TurnConfig, move asking: Vec<omb.llm.Message>, move tools
 priv fn summarize_in_parts(cfg: TurnConfig, history: [omb.llm.Message], cancel: std.tasks.CancelToken) -> str
     needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
     let text = ""
-    let images: Vec<omb.llm.Part> = []
+    let images: Vec<omb.llm.QuotedImage> = []
     for m in history { omb.llm.push_past(mut text, mut images, m) }
-    summarize_piece(cfg, text, images, "", cancel)?
+    summarize_piece(cfg, text, 0, images, "", cancel)?
 }
 
-priv fn summarize_piece(cfg: TurnConfig, text: str, images: [omb.llm.Part], summary: str, cancel: std.tasks.CancelToken) -> str
+priv fn summarize_piece(cfg: TurnConfig, text: str, offset: u64, images: [omb.llm.QuotedImage],
+                        summary: str, cancel: std.tasks.CancelToken) -> str
     needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
     if cancel.is_cancelled() { fail cancelled() }
     let middle = text.floor_char_boundary(text.len() / 2)
-    let split = images.len() / 2
     // Don't pay for a summary every few characters if even the instructions barely fit.
-    let can_split = middle >= 128 || split > 0
+    let long = middle >= 128
+    let can_split = long || images.len() > 1
     // Start with about two bytes per token. Only the provider knows what actually fits.
     if !can_split || cfg.model.context_window == 0 || text.len() / 2 <= cfg.model.context_window {
         let asking: Vec<omb.llm.Message> = []
         if !summary.is_empty() { asking.push(user_text("Summary so far. Update it with the next excerpt.\n\n$summary")) }
         let excerpt = user_text("Conversation excerpt:\n$text")
-        excerpt.parts.append_move(images.to_vec())
+        for image in images { excerpt.parts.push(image.part.clone()) }
         asking.push(move excerpt)
         let result = try summarize(cfg, move asking, [], cancel)
         match move result {
@@ -161,9 +162,22 @@ priv fn summarize_piece(cfg: TurnConfig, text: str, images: [omb.llm.Part], summ
             .Err(e) => if !can_split || !(e.kind is .ContextOverflow) { fail move e }
         }
     }
-    let first = summarize_piece(cfg, text[..middle], images[..split], summary, cancel)?
+    let split: u64 = 0
+    if long {
+        for image in images {
+            if image.start >= offset + middle { break }
+            // Finish a placeholder that straddles the midpoint.
+            middle = std.num.max(middle, image.end - offset)
+            split += 1
+        }
+    } else {
+        // A short excerpt can still overflow on images alone. Cut between them.
+        split = images.len() / 2
+        middle = images[split].start - offset
+    }
+    let first = summarize_piece(cfg, text[..middle], offset, images[..split], summary, cancel)?
     Link.emit(.Delta(.Text("\n\n")))
-    summarize_piece(cfg, text[middle..], images[split..], first, cancel)?
+    summarize_piece(cfg, text[middle..], offset + middle, images[split..], first, cancel)?
 }
 
 /// How a compacted conversation starts, live and when a session is loaded again.

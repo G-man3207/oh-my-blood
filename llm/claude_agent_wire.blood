@@ -22,12 +22,12 @@ priv fn first_message(messages: Vec<Message>) -> str {
     let fresh = user_blocks(messages, start)
     if start == 0 { return user_line(fresh) }
     let text = HISTORY_INTRO.clone()
-    let images: Vec<Part> = []
+    let images: Vec<QuotedImage> = []
     for i in 0..start { push_past(mut text, mut images, messages[i]) }
     text.push("</conversation>")
     let blocks: Vec<str> = [text_block(text)]
-    for p in images {
-        if p is .Image { mime, data } { blocks.push(image_block(mime, data)) }
+    for image in images {
+        if image.part is .Image { mime, data } { blocks.push(image_block(mime, data)) }
     }
     if fresh.is_empty() { fresh.push(text_block("Carry on from where the conversation stopped.")) }
     blocks.append_move(move fresh)
@@ -51,8 +51,15 @@ priv fn quoted(text: str) -> str {
     out
 }
 
+/// An image and the byte range of its placeholder in the quoted history.
+pub struct QuotedImage {
+    pub part: Part
+    pub start: u64
+    pub end: u64
+}
+
 /// Quotes one message. Images can't be quoted, so they move to `images` and leave a number behind.
-pub fn push_past(mut text: str, mut images: Vec<Part>, m: Message) {
+pub fn push_past(mut text: str, mut images: Vec<QuotedImage>, m: Message) {
     let tag = if m.role is .User { "user" } else { "assistant" }
     text.push("<$tag>\n")
     for p in m.parts {
@@ -60,8 +67,9 @@ pub fn push_past(mut text: str, mut images: Vec<Part>, m: Message) {
             .Text(t) => text.push("${quoted(t)}\n")
             .Thinking { .. } => {}
             .Image { .. } => {
-                images.push(p.clone())
-                text.push("[image ${images.len()}, attached below]\n")
+                let start = text.len()
+                text.push("[image ${images.len() + 1}, attached below]\n")
+                images.push(QuotedImage { part: p.clone(), start, end: text.len() })
             }
             .ToolCall { id, name, args } => text.push("<tool_call id=\"${quoted(id)}\" name=\"${quoted(name)}\">${quoted(args)}</tool_call>\n")
             .ToolResult { id, text: result, is_error } => {
