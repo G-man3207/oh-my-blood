@@ -121,6 +121,8 @@ omb keeps your terminal's background. In truecolor, every text color below meets
 
 While a reply streams, omb shows unfinished Markdown blocks as plain text. Formatting and syntax highlighting appear when the block closes or the reply ends.
 
+If you scroll up, streaming text won't move the transcript. When the agent asks a question or a turn fails, omb jumps to the bottom and follows new output again.
+
 When you resume a session, resize the terminal or press Ctrl-O, omb formats only the entries on screen. It formats the rest as you scroll.
 
 If the connection drops mid-reply, omb shows the new answer below the retry notice. Only the completed reply is saved.
