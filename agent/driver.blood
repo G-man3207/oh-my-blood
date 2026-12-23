@@ -9,10 +9,11 @@ pub shareable service Display {
 pub shareable service Desk {
     /// Queues a message for the next request of the turn.
     fn steer(m: omb.llm.Message);
+    /// Accepts the first answer for an open `Event.Ask` id.
     fn answer(id: str, text: str);
     /// Asks the user and waits; `.None` when the turn is stopped first.
     fn ask(id: str, question: str, options: Vec<str>, cancel: std.tasks.CancelToken) -> Option<str>;
-    /// Saves to the session file at `path` from now on.
+    /// Drops open questions and saves to the session file at `path` from now on.
     fn open(path: str);
     fn configure(c: TurnConfig);
 }
@@ -21,7 +22,8 @@ priv struct DeskState {
     config: TurnConfig
     path: str
     waiting: Vec<omb.llm.Message>
-    answers: Map<str, str>
+    next_ask: u64 = 0
+    answers: Map<str, Option<str>>
 }
 
 pub layer Link.Live(first: TurnConfig): Link, Desk
@@ -44,17 +46,33 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
     fn config() -> TurnConfig { Shared.with_mutex(state, { s => s.config.clone() }) }
 
     fn steer(m: omb.llm.Message) { Shared.with_mutex(state, { mut s => s.waiting.push(m.clone()) }) }
-    fn answer(id: str, text: str) { Shared.with_mutex(state, { mut s => s.answers.insert(id.clone(), text.clone()) }) }
-    fn ask(id: str, question: str, options: Vec<str>, cancel: std.tasks.CancelToken) -> Option<str> {
-        Display.show(.Ask { id: id.clone(), question: question.clone(), options: options.clone() })
-        loop {
-            let got = Shared.with_mutex(state, { mut s => s.answers.shift_remove(id) })
-            if got.is_some() { return got }
-            // Polls only while a question is open.
-            if cancel.wait_timeout(50_000_000) { return .None }
+    fn answer(id: str, text: str) {
+        state.with_mutex { mut s =>
+            let _ = s.answers.modify(id, { mut answer => if answer.is_none() { answer = .Some(text.clone()) } })
         }
     }
-    fn open(path: str) { Shared.with_mutex(state, { mut s => { s.path = path.clone() } }) }
+    fn ask(id: str, question: str, options: Vec<str>, cancel: std.tasks.CancelToken) -> Option<str> {
+        // Providers can reuse a tool id, even while another subagent is asking.
+        let key = state.with_mutex { mut s =>
+            s.next_ask += 1
+            let key = "${s.next_ask}:$id"
+            s.answers.insert(key.clone(), .None)
+            key
+        }
+        Display.show(.Ask { id: key.clone(), question: question.clone(), options: options.clone() })
+        loop {
+            let waiting = Shared.with_mutex(state, { s => s.answers.get_view(key) is .Some(.None) })
+            if !waiting || cancel.wait_timeout(50_000_000) { break }
+        }
+        let answer = Shared.with_mutex(state, { mut s => s.answers.take_or(key, .None) })
+        if cancel.is_cancelled() { .None } else { answer }
+    }
+    fn open(path: str) {
+        state.with_mutex { mut s =>
+            s.path = path.clone()
+            s.answers.clear()
+        }
+    }
     fn configure(c: TurnConfig) { Shared.with_mutex(state, { mut s => { s.config = c.clone() } }) }
 }
 
@@ -150,10 +168,11 @@ priv fn await_command(commands: std.sync.Channel<Command>) -> Option<Command>
 }
 
 /// Stops the old session's jobs and forgets its conversation and pending messages.
-priv fn Setup.start_over(mut s: Setup) needs { Link, omb.tools.Jobs } {
+priv fn Setup.start_over(mut s: Setup) needs { Link, Desk, omb.tools.Jobs } {
     omb.tools.Jobs.stop_all()
     let _ = Link.steering()
     s.session = empty_session(s.cwd)
+    Desk.open(s.session.path)
 }
 
 pub fn empty_session(cwd: str) -> omb.store.Session {

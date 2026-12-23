@@ -192,6 +192,58 @@ test "a new session starts empty and in its own file" {
     }
 }
 
+/// Hold the question on screen so an answer and a stop can both arrive before the first poll.
+layer HoldAsk(gate: std.sync.Channel<()>): Display needs { Display } {
+    fn show(move e: Event) {
+        let question = e is .Ask { .. }
+        Display.show(move e)
+        if question { let _ = gate.recv() ?? () }
+    }
+}
+
+priv fn next_ask_id() -> str needs { Watch } {
+    let .Ask { id, .. } = Watch.next() else { assert false; return "" }
+    id.clone()
+}
+
+test "Esc and /new discard queued answers and a reused tool id waits for fresh input" {
+    for stop in [Command.Stop, Command.New] {
+        let gate = std.sync.Channel.new<()>(1)
+        defer gate.release()
+        provide {
+            std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+            Script([]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, HoldAsk(gate), Link.Live(test_config())
+        } {
+            let first = std.tasks.CancelSource.new()
+            defer first.close()
+            let second = std.tasks.CancelSource.new()
+            defer second.close()
+            let done = std.sync.WaitFlag.new()
+            defer done.close()
+            scope {
+                let old = fork { Desk.ask("q", "First?", [], first.token()) }
+                let id = next_ask_id()
+                Desk.answer(id, "queued")
+                if stop is .New { let _ = play([.New]) } else { first.cancel() }
+                gate.close()
+                assert std.tasks.Task.join_ok(move old) == .None
+
+                Desk.answer(id, "after stop")
+                let fresh = fork {
+                    let result = Desk.ask("q", "Second?", [], second.token())
+                    done.notify_all()
+                    result
+                }
+                let next = next_ask_id()
+                Desk.answer(id, "late")
+                assert !done.wait_timeout(100_000_000)
+                Desk.answer(next, "fresh")
+                assert std.tasks.Task.join_ok(move fresh) == .Some("fresh")
+            }
+        }
+    }
+}
+
 test "a failed turn keeps the prompt and lets the user go on" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
