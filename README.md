@@ -13,7 +13,7 @@ curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.
 
 One 6.6 MB file goes to `~/.local/bin`, after its checksum is verified. `omb update` installs the newest version, and deleting the file uninstalls it. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
 
-To install elsewhere, set `OMB_INSTALL_DIR` on `sh`. For example, replace `| sh` above with `| OMB_INSTALL_DIR=./tools sh` to install `./tools/omb` relative to your current folder.
+To install a specific [release](https://github.com/G-man3207/oh-my-blood/releases) instead of the latest, set `OMB_VERSION` to its tag, including the `v`. To choose a folder, set `OMB_INSTALL_DIR`. For example, replace `| sh` above with `| OMB_VERSION=v0.1.5 OMB_INSTALL_DIR=./tools sh` to install v0.1.5 as `./tools/omb`.
 
 ## Small and fast
 
@@ -50,13 +50,19 @@ omb login claude-agent   # your Claude plan, through your own Claude Code
 omb login anthropic      # an API key; also openai, zai
 omb                      # start in this folder
 omb resume               # go on with this folder's last session
+omb --version            # show the installed version
+omb help                 # list commands (also omb --help or omb -h)
 ```
 
 If `omb login` doesn't recognize the provider, it lists the names it knows without asking for a key. For a custom provider, add it to [settings](#settings) first.
 
+To remove a saved login, run `omb logout <provider>`, for example `omb logout xai`.
+
 Before saving, refreshing or removing a login in `~/.omb/auth.json` (`0600`), omb makes `~/.omb` private (`0700`), even if it already exists. If the folder is a symbolic link or can't be made private, omb leaves the file alone.
 
 `omb` strips terminal escape sequences from paths, provider and model names, and update errors before printing them. This doesn't change the names in your settings.
+
+`omb resume [id]` opens this folder's last session by default. To resume a session from any folder, give its ID or a unique prefix. The ID is the filename under `~/.omb/sessions/` without `.jsonl`.
 
 `omb resume` keeps the session's model and effort. If that model is no longer available, omb tells you and uses the model and effort from your settings.
 

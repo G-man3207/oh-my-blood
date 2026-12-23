@@ -6,11 +6,12 @@ const VERSION: str = "0.1.5"
 
 const USAGE: str = """
     omb                     start a new session in this folder
-    omb resume [id]         go on with the last session of this folder, or the one with this id
+    omb resume [id]         resume the last session here, or use an ID or unique prefix
     omb login <provider>    sign in, or save an API key
-    omb logout <provider>   forget a login
+    omb logout <provider>   remove a saved login
     omb update              install the newest version
     omb --version           show the version
+    omb help                list commands (also omb --help or omb -h)
 
     Plans: openai-codex (ChatGPT), xai-oauth (Grok), claude-agent (through your own Claude Code).
     API keys: anthropic, openai, xai, zai, or a provider from ~/.omb/settings.json.
