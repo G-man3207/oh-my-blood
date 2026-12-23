@@ -7,8 +7,12 @@ bundle Memory = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live }
 test "a session reloads equal to what was appended" {
     provide { Memory } {
         let s = create_session("/home", "/work/app")?
+        let prior = Record.Model(ModelChoice { provider: "zai", id: "glm-5.4", effort: .Low })
+        append_record(s.path, prior)?
         append_record(s.path, .Message(user("old")))?
-        append_record(s.path, .Compaction("the story so far"))?
+        let summary = Record.Compaction("the story so far")
+        append_record(s.path, summary)?
+        assert std.sys.Fs.read_text(s.path)?.ends_with("${std.json.encode(prior)}\n${std.json.encode(summary)}\n")
         let choice = ModelChoice { provider: "zai", id: "glm-5.4", effort: .Max }
         append_record(s.path, .Model(choice.clone()))?
         let turn: Vec<omb.llm.Message> = [
@@ -30,6 +34,49 @@ test "a session reloads equal to what was appended" {
         s.model = .Some(choice)
         s.usage = usage
         assert load_session(s.path)? == s
+    }
+}
+
+test "resume allocates less than one discarded message across several compactions" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("omb-store")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let s = create_session(home.path(), "/work")?
+        let choice = ModelChoice { provider: "zai", id: "glm-5.4", effort: .High }
+        append_record(s.path, .Model(choice.clone()))?
+        let large = "x".repeat(1_000_000)
+        for i in 1..=3 {
+            append_record(s.path, .Message(user(large)))?
+            append_record(s.path, .Usage(omb.llm.Usage { input: 100 }))?
+            append_record(s.path, .Compaction("summary $i"))?
+        }
+        append_record(s.path, .Message(user("go on")))?
+        let before = std.perf.heap_bytes()
+        let resumed = load_session(s.path)?
+        let allocated = std.perf.heap_bytes() - before
+        assert allocated < large.len()
+        s.model = .Some(choice)
+        s.messages = [user("summary 3"), user("go on")]
+        assert resumed == s
+    }
+}
+
+test "resume skips obsolete records in older logs and stops at the last complete summary" {
+    provide { Memory } {
+        let s = create_session("/home", "/work")?
+        let choice = ModelChoice { provider: "zai", id: "glm-5.4", effort: .High }
+        append_record(s.path, .Model(choice.clone()))?
+        let prefix = std.sys.Fs.read_text(s.path)?
+        // Split the tag across two backward reads. Older logs didn't repeat the model here.
+        let summary = "s".repeat(SCAN_BYTES - std.json.encode(Record.Compaction("")).len())
+        let obsolete = "x".repeat(2 * SCAN_BYTES)
+        let log = "$prefix$obsolete\n${std.json.encode(Record.Compaction(summary.clone()))}\n"
+        std.sys.write_text(s.path, "$log${std.json.encode(Record.Compaction("incomplete"))}")?
+        s.model = .Some(choice)
+        s.messages = [user(summary)]
+        assert load_session(s.path)? == s
+        std.sys.write_text(s.path, "${log}bad\n")?
+        assert bad_session_line(s.path)? == 5
     }
 }
 

@@ -66,6 +66,8 @@ Before saving, refreshing or removing a login in `~/.omb/auth.json` (`0600`), om
 
 `omb resume` keeps the session's model and effort. If that model is no longer available, omb tells you and uses the model and effort from your settings.
 
+If omb has summarized the conversation, `omb resume` loads the latest summary and the messages since then. Earlier messages stay in the session file.
+
 An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 
 `claude-agent` needs [Claude Code](https://code.claude.com) 2.1.248 or newer on `PATH`. If you have an older version, run `claude update`.
