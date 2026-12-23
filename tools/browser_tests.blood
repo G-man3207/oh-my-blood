@@ -1,0 +1,175 @@
+/// Drive the JavaScript cell's browser over in-memory pipes, without installing or starting Chrome.
+namespace omb.tools
+
+priv const CDP_PEER: str = r#"
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+const child = new EventEmitter();
+const requests = new PassThrough({ objectMode: true });
+const replies = new PassThrough();
+child.stdio = [null, null, null, requests, replies];
+let now = 0;
+const client = {
+  require: name => name === "node:child_process" ? { spawn: () => child } : require(name),
+  process: { getuid: () => 1, geteuid: () => 1, env: { PATH: "/bin", OMB_TMP: "/tmp" } },
+  fs: { existsSync: () => true, mkdtempSync: () => "profile" },
+  Date: { now: () => now },
+  setTimeout: (run, ms) => { now += ms; run(); },
+};
+require("node:vm").runInNewContext(source, client);
+
+const calls = requests[Symbol.asyncIterator]();
+const next = async (method) => {
+  const { value } = await calls.next();
+  assert.ok(value.endsWith("\0"));
+  const call = JSON.parse(value.slice(0, -1));
+  assert.equal(call.method, method);
+  assert.equal(call.sessionId, method.startsWith("Target.") ? undefined : "page");
+  return call;
+};
+const frame = message => JSON.stringify(message) + "\0";
+const reply = ({ id }, result = {}) => replies.write(frame({ id, result }));
+const error = ({ id }, message) => replies.write(frame({ id, error: { message } }));
+const open = async () => {
+  const tab = client.browser.open();
+  reply(await next("Target.createTarget"), { targetId: "target" });
+  const attach = await next("Target.attachToTarget");
+  assert.deepEqual(attach.params, { targetId: "target", flatten: true });
+  reply(attach, { sessionId: "page" });
+  reply(await next("Page.enable"));
+  return tab;
+};
+"#
+
+priv fn check_cdp(script: str)
+    needs { std.r#test.Asserts, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let out = {
+        let t = std.r#test.TempDir.with_prefix("omb-cdp")?
+        defer t.close_quiet()
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let stop = never()
+            defer stop.close()
+            let code = "const source = ${std.json.encode(BROWSER)};\n$CDP_PEER\n$script\n'ok'"
+            cell("javascript", code, t.path(), stop.token(), 5)
+        }
+    }
+    assert out.text == "ok\n"
+    assert !out.is_error
+}
+
+test "CDP matches split and joined replies to their calls even in reverse order" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        check_cdp(r#"
+const tab = await open();
+const first = tab.evaluate("1 + 1");
+const second = tab.evaluate("bad");
+const a = await next("Runtime.evaluate");
+const b = await next("Runtime.evaluate");
+const failure = frame({ id: b.id, error: { message: "second failed" } });
+replies.write(failure.slice(0, 7));
+replies.write(failure.slice(7) + frame({ id: a.id, result: { result: { value: 2 } } }));
+await assert.rejects(second, /second failed/);
+assert.equal(await first, 2);
+"#)?
+    }
+}
+
+test "CDP reports target and attach failures and rejects every pending call on exit" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        check_cdp(r#"
+const create = client.browser.open();
+error(await next("Target.createTarget"), "no target");
+await assert.rejects(create, /no target/);
+const attach = client.browser.open();
+reply(await next("Target.createTarget"), { targetId: "target" });
+error(await next("Target.attachToTarget"), "cannot attach");
+await assert.rejects(attach, /cannot attach/);
+
+const tab = await open();
+const pending = [tab.evaluate("1"), tab.goto("about:blank")];
+await next("Runtime.evaluate");
+await next("Page.navigate");
+child.emit("exit", 1);
+await Promise.all(pending.map(call => assert.rejects(call, /The browser closed/)));
+"#)?
+    }
+}
+
+test "CDP press pairs key-down and key-up events for text and named keys" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        check_cdp(r#"
+const tab = await open();
+await assert.rejects(tab.press("Unknown"), /Unknown key/);
+for (const [key, code, text] of [["Enter", 13, "\r"], ["ArrowLeft", 37], ["x", undefined, "x"]]) {
+  const pressed = tab.press(key);
+  const event = code ? { key, code: key, windowsVirtualKeyCode: code } : { key };
+  const down = await next("Input.dispatchKeyEvent");
+  assert.deepEqual(down.params, text ? { ...event, type: "keyDown", text } : { ...event, type: "rawKeyDown" });
+  reply(down);
+  const up = await next("Input.dispatchKeyEvent");
+  assert.deepEqual(up.params, { ...event, type: "keyUp" });
+  reply(up);
+  await pressed;
+}
+"#)?
+    }
+}
+
+test "CDP answers dialogs only for its own page and stops on close" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        check_cdp(r#"
+const tab = await open();
+const dialog = (sessionId, type) => replies.write(frame({ sessionId, method: "Page.javascriptDialogOpening", params: { type } }));
+dialog("other", "alert");
+assert.equal(requests.readableLength, 0);
+for (const [type, accept] of [["alert", true], ["beforeunload", true], ["confirm", false], ["prompt", false]]) {
+  dialog("page", type);
+  const answer = await next("Page.handleJavaScriptDialog");
+  assert.equal(answer.params.accept, accept);
+  reply(answer);
+}
+const closed = tab.close();
+const call = await next("Target.closeTarget");
+assert.deepEqual(call.params, { targetId: "target" });
+reply(call, { success: true });
+await closed;
+dialog("page", "alert");
+assert.equal(requests.readableLength, 0);
+"#)?
+    }
+}
+
+test "CDP goto reports navigation errors and a missing load event" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        check_cdp(r#"
+const tab = await open();
+const failed = tab.goto("bad:url");
+const call = await next("Page.navigate");
+assert.equal(call.params.url, "bad:url");
+reply(call, { errorText: "blocked" });
+await assert.rejects(failed, /Can't open bad:url: blocked/);
+const stalled = tab.goto("about:blank");
+reply(await next("Page.navigate"), { loaderId: "loading" });
+await assert.rejects(stalled, /about:blank didn't finish loading in 20 s/);
+assert.equal(now, 20_000);
+"#)?
+    }
+}
+
+test "CDP waitFor retries during navigation and times out on an invisible element" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        check_cdp(r#"
+const tab = await open();
+const found = tab.waitFor(".moving");
+error(await next("Runtime.evaluate"), "Execution context was destroyed");
+reply(await next("Runtime.evaluate"), { result: { value: { x: 1, y: 2 } } });
+assert.deepEqual({ ...await found }, { x: 1, y: 2 });
+const missing = tab.waitFor(".gone", 1);
+const lookup = await next("Runtime.evaluate");
+now += 2;
+reply(lookup, { result: { value: null } });
+await assert.rejects(missing, /Nothing visible matches \.gone after 1 ms/);
+"#)?
+    }
+}
