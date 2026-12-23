@@ -32,6 +32,28 @@ test "the first model announcement strips terminal controls from the configured 
     }
 }
 
+test "/loop foo sends the plugin prompt once instead of starting a loop" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, std.sys.FsSys, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks
+        omb.agent.Script(["done"]), omb.agent.NoTools, omb.agent.EndedJobs([]), omb.agent.Display.Kept
+        omb.tools.Agents.Live("/home", "/repo", 1), omb.agent.Link.Live(omb.agent.test_config())
+    } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let dir = "/home/.omb/plugins/kit/commands"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/loop.md", r"Check $ARGUMENTS now")?
+        let r = prepare(.None)?
+        let app = omb.ui.App.new(r.start, [])
+        for key in "/loop".chars() { app.on_event(.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }, b"") }
+        assert [c.label.clone() for c in app.choices] == ["loop", "kit:loop"]
+        for key in " foo".chars() { app.on_event(.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }, b"") }
+        app.on_event(.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }, b"")
+        assert !app.looping && app.out == [omb.agent.Command.Prompt("/kit:loop foo")]
+        let _ = r.setup.play(app.out)
+        assert omb.agent.Asked.requests() == [[omb.agent.user_text("Check foo now")]]
+    }
+}
+
 test "resume uses the model and effort from settings when the saved model is gone" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.FsSys, std.sys.Clock.Test, std.sys.Random.Live } {
         std.sys.Env.Test.set("HOME", "/home")

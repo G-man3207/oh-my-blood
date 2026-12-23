@@ -51,8 +51,16 @@ fn setup() -> Setup {
     }
 }
 
-/// Plays the user: sends the next of `lines` each time a turn ends, then quits.
 fn play(lines: Vec<Command>) -> Vec<Event>
+    needs {
+        omb.llm.Llm, Tools, Link, Desk, Display, Watch, omb.tools.Jobs, omb.tools.Agents, std.tasks.Tasks,
+        std.sys.Fs, std.sys.Clock, std.sys.Random
+    } {
+    setup().play(lines)
+}
+
+/// Plays the user: sends the next of `lines` each time a turn ends, then quits.
+fn Setup.play(first: Setup, lines: Vec<Command>) -> Vec<Event>
     needs {
         omb.llm.Llm, Tools, Link, Desk, Display, Watch, omb.tools.Jobs, omb.tools.Agents, std.tasks.Tasks,
         std.sys.Fs, std.sys.Clock, std.sys.Random
@@ -60,7 +68,7 @@ fn play(lines: Vec<Command>) -> Vec<Event>
     let commands = std.sync.Channel.new<Command>(16)
     let seen: Vec<Event> = []
     scope {
-        let agent = fork { drive(commands, setup()) }
+        let agent = fork { drive(commands, first) }
         for line in lines {
             let _ = commands.send(line.clone())
             if line is .New | .SetContext { .. } | .SetModel { .. } { continue }

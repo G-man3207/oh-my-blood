@@ -309,7 +309,7 @@ test "/help shows shortcuts after a prompt without sending anything to the agent
 test "the README lists every built-in slash command in the key table" {
     provide { std.sys.Host } {
         let readme = std.sys.Fs.read_text("README.md")?
-        for c in COMMANDS { assert readme.contains("\n| `/${c.0}`") }
+        for c in omb.store.BUILTINS { assert readme.contains("\n| `/${c.0}`") }
     }
 }
 
@@ -344,6 +344,19 @@ test "slash commands reach the agent" {
     r.write("/tmp/x is missing")
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.Prompt("/tmp/x is missing")]
+}
+
+test "the plugin's quit command sends a prompt and only bare /quit exits" {
+    let r = rig(60, 24)
+    r.a.start.commands = ["kit:quit"]
+    r.write("/kit:q")
+    r.key(terminal.KEY_ENTER, 0)
+    r.write("/quit later")
+    r.key(terminal.KEY_ENTER, 0)
+    assert !r.a.quit && r.sent() == [omb.agent.Command.Prompt("/kit:quit"), .Prompt("/quit later")]
+    r.write("/quit")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.a.quit && r.sent() == [omb.agent.Command.Quit]
 }
 
 test "/loop in a loop ends it after the round, and only while it runs" {
