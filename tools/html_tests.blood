@@ -64,6 +64,25 @@ test "a page keeps its headings, lists, links, tables and code" {
     assert markdown(page) == want.trim_end()
 }
 
+test "links use the first base href, resolved against the page URL" {
+    assert markdown("<base href='https://example.com/dir/'><a href='x'>x</a>") == "[x](https://example.com/dir/x)"
+    let page = "<base target=_blank><BASE HREF='guides/'><base href='/ignored/'><a href=x>x</a>"
+    assert markdown(page) == "[x](https://example.org/docs/guides/x)"
+    assert markdown("<a href=x>x</a><base href='/dir/'><a href=y>y</a>")
+        == "[x](https://example.org/dir/x)[y](https://example.org/dir/y)"
+}
+
+test "missing or unusable base hrefs leave links relative to the page" {
+    let heads = [
+        "", "<base href='https://['>", "<base href='javascript:void(0)'>",
+        "<base href='${"x".repeat(MAX_HREF)}/'>", "<base href='${"x".repeat(MAX_HREF - 1)}/'>",
+        "<base href=''><base href='/ignored/'>", "<template><base href='/ignored/'></template>",
+    ]
+    for head in heads {
+        assert markdown("$head<a href=x>x</a>") == "[x](https://example.org/docs/x)"
+    }
+}
+
 test "text in scripts, styles, navigation and hidden parts never shows" {
     let hidden = [
         "<script>X</script>", "<SCRIPT type=module>'</p>X'</Script >", "<style>X</style>", "<script>X", "<nav><ul><li>X</ul></nav>",
