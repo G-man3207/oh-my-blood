@@ -13,6 +13,7 @@ pub enum Kind {
 
 /// Diff rows shown before Ctrl-O asks for all of them.
 priv const DIFF_ROWS: u64 = 12
+priv const EXPAND: str = "Ctrl-O to expand"
 /// Bytes of a running tool's output to keep; its result replaces them.
 priv const PROGRESS_KEPT: u64 = 65_536
 
@@ -68,7 +69,10 @@ pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
     e.stale = false
     if markdown { return render_markdown(mut e, f) }
     match e.kind {
-        .Thinking => e.plain(if e.secs > 0 { "thought for ${elapsed(e.secs)}" } else { "thought" }, .Faint, f)
+        .Thinking => {
+            let label = if e.secs > 0 { "thought for ${elapsed(e.secs)}" } else { "thought" }
+            e.plain("$label  $EXPAND", .Faint, f)
+        }
         .User | .Reply => e.plain(e.src.clone(), .Text, f)
         .Notice => e.plain(e.src.clone(), .Faint, f)
         .Failure => e.plain(e.src.clone(), .Red, f)
@@ -130,7 +134,8 @@ priv fn Entry.short_result(e: Entry) -> str {
     if lines.is_empty() { return "" }
     if !e.done { return lines[lines.len() - 1].clone() }
     if e.failed || lines.len() == 1 { return lines[0].clone() }
-    "${e.src.lines().len()} lines"
+    let count = "${e.src.lines().len()} lines"
+    if e.expanded { count } else { "$count  $EXPAND" }
 }
 
 priv fn Entry.diff_rows(mut e: Entry, all: bool, f: Format) {
@@ -143,8 +148,7 @@ priv fn Entry.diff_rows(mut e: Entry, all: bool, f: Format) {
         e.doc.wrap(line, "  ", "    ", f)
     }
     if shown < lines.len() {
-        e.doc.put("  … ${lines.len() - shown} more lines", Ink { hue: .Faint })
-        e.doc.end_row()
+        e.plain("  … ${lines.len() - shown} more lines  $EXPAND", .Faint, f)
     }
 }
 

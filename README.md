@@ -89,6 +89,7 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 | Esc | Closes the command, model or effort menu and clears the input. Otherwise stops the turn, including a running `grep` or `glob` |
 | Ctrl-O | Expands or collapses tool output and thinking |
 | Ctrl-C | Clears the input. Press again within one second to quit |
+| `/help` | Shows keyboard shortcuts without sending a prompt to the model |
 | `/quit` | Quits |
 | `/login` | Only reminds you to run `omb login` in a shell |
 | `/model` | Chooses the model and effort. In a loop, the change takes effect next round |
@@ -230,7 +231,7 @@ omb only loads regular files up to 64 KiB each. It skips symbolic links, includi
 
 - `AGENTS.md`, or else `CLAUDE.md`, from the working folder up to the repository root, and `~/.omb/AGENTS.md`.
 - Skills are folders with a `SKILL.md`, in `.omb/skills`, `~/.omb/skills` or `~/.agents/skills`.
-- A plugin is a folder in `~/.omb/plugins/` with any of `PROMPT.md`, `skills/` and `commands/*.md`. It is text only: no plugin code runs. `commands/fix.md` becomes `/fix`, and `$ARGUMENTS` in it stands for what you type after that. You can use `/fix` to start a turn or steer one. If two plugins have a `fix`, the second is `/plugin:fix`. A skill with `disable-model-invocation: true` is never offered to the model.
+- A plugin is a folder in `~/.omb/plugins/` with any of `PROMPT.md`, `skills/` and `commands/*.md`. It is text only: no plugin code runs. `commands/fix.md` becomes `/fix`, and `$ARGUMENTS` in it stands for what you type after that. You can use `/fix` to start a turn or steer one. If two plugins have a `fix`, the second is `/plugin:fix`. Use `/plugin:help` for a plugin's `help.md`, since `/help` shows keyboard shortcuts. A skill with `disable-model-invocation: true` is never offered to the model.
 
 ## Origin
 

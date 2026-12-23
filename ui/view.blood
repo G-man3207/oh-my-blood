@@ -200,7 +200,7 @@ priv fn App.draw_composer(a: App, mut v: tui.View<Msg>) {
     let row = v.open_row(tui.Box { width: .Fill, height })
     v.text("› ", tui.TextOptions { width: tui.Sizing.fixed(2), ..a.ink(.Red).to_text() })
     let empty = a.composer.input.is_empty()
-    let hint = if a.asking() { "type an answer" } else if a.picking is .Model { "filter models" } else if a.picking is .Effort { .. } { "choose an effort" } else { "" }
+    let hint = if a.asking() { "type an answer" } else if a.picking is .Model { "filter models" } else if a.picking is .Effort { .. } { "choose an effort" } else { "type /help for keys" }
     v.input_box("prompt", if empty { hint } else { a.box.text }, tui.InputOptions {
         height
         foreground: a.palette.color(.Text)
