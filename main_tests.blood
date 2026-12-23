@@ -1,5 +1,15 @@
 namespace omb
 
+test "the README covers CLI usage and installer options" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        for command in ["omb resume [id]", "omb logout <provider>", "omb --version", "omb help", "omb --help", "omb -h"] {
+            std.r#test.assert_msg(USAGE.contains(command) && readme.contains(command), command)
+        }
+        assert readme.contains("OMB_VERSION=v") && readme.contains("OMB_INSTALL_DIR=")
+    }
+}
+
 test "CLI errors strip terminal controls from paths and keep line breaks" {
     provide { std.sys.Stdio.Capture } {
         assert complain("/tmp/\u{1b}]0;title\u{7}file: \u{1b}[31mdenied\u{1b}[0m\u{7}\ntry again") == 1
