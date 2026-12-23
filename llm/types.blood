@@ -109,6 +109,7 @@ pub enum Delta {
 
 @derive(Copy, Eq, Show)
 pub enum ErrorKind {
+    MissingCredential
     Auth
     RateLimit
     Overloaded

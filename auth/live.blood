@@ -16,13 +16,17 @@ priv fn find_cred(env: std.sys.EnvMap, provider: str) -> Cred
     if saved.get_view(provider) is .Some(entry) {
         return if is_expiring(entry) { refresh_saved(dir, provider)? } else { cred_of(entry) }
     }
-    if oauth_app(provider).is_some() {
-        fail denied("Not signed in to $provider. Run `omb login $provider`.")
-    }
+    if oauth_app(provider).is_some() { fail signed_out(provider) }
     let name = env_name(provider)
     let token = env.get(name) ?? ""
-    if token.is_empty() { fail denied("No API key for $provider. Run `omb login $provider` or set $name.") }
+    if token.is_empty() {
+        fail omb.llm.Error { kind: .MissingCredential, message: "No API key for $provider. Run `omb login $provider` or set $name." }
+    }
     Cred { token }
+}
+
+priv fn signed_out(provider: str) -> omb.llm.Error {
+    omb.llm.Error { kind: .MissingCredential, message: "Not signed in to $provider. Run `omb login $provider`." }
 }
 
 priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
@@ -45,9 +49,7 @@ priv fn refresh_saved(dir: str, provider: str) -> Cred
     let lock = lock_saved(dir)?
     defer std.sys.Fs.close_quiet(move lock)
     let all = load_saved(dir)?
-    let .Some(entry) = all.lookup(provider) else {
-        fail denied("Not signed in to $provider. Run `omb login $provider`.")
-    }
+    let .Some(entry) = all.lookup(provider) else { fail signed_out(provider) }
     if !is_expiring(entry) { return cred_of(entry) }
     let .Some(app) = oauth_app(provider) else { fail denied("$provider takes an API key. Run `omb login $provider`.") }
     let .SignIn { refresh, account_id, .. } = entry else { fail denied("$provider takes a sign-in. Run `omb login $provider`.") }

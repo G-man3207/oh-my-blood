@@ -18,7 +18,7 @@ priv layer Web.Script(replies: Vec<(str, WebReply)>, log: std.sync.Shared<std.sy
 /// Signed in to the listed providers, each with the token `sk-secret`.
 priv layer omb.auth.Creds.Only(signed_in: Vec<str>): omb.auth.Creds {
     fn resolve(provider: str) -> omb.auth.Cred fails { omb.llm.Error } {
-        if !signed_in.contains(provider) { fail omb.llm.Error { kind: .Auth, message: "not signed in" } }
+        if !signed_in.contains(provider) { fail omb.llm.Error { kind: .MissingCredential, message: "not signed in" } }
         omb.auth.Cred { token: "sk-secret", account_id: "acct" }
     }
 }
@@ -29,11 +29,15 @@ priv struct ToolRun {
 }
 
 priv fn run_scripted(name: str, args: str, signed_in: Vec<str>, replies: Vec<(str, WebReply)>) -> ToolRun {
+    provide { omb.auth.Creds.Only(signed_in) } { run_with_creds(name, args, replies) }
+}
+
+priv fn run_with_creds(name: str, args: str, replies: Vec<(str, WebReply)>) -> ToolRun needs { omb.auth.Creds } {
     let log = std.sync.Shared.new_mutex<Vec<str>>([])
     defer std.sync.Shared.release_mutex(move log)
     let stop = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move stop)
-    provide { Web.Script(replies, log), omb.auth.Creds.Only(signed_in) } {
+    provide { Web.Script(replies, log) } {
         let out = run_web_tool(name, args, stop.token()) ?? Output.error("not a web tool")
         ToolRun { out, asked: std.sync.Shared.with_mutex(log, { mut l => l.clone() }) }
     }
@@ -225,18 +229,42 @@ test "a failing provider hands over to the next, and its key stays out of the me
 }
 
 test "search neither sends nor quotes a credential that cannot go in a header" {
-    let log = std.sync.Shared.new_mutex<Vec<str>>([])
-    defer std.sync.Shared.release_mutex(move log)
-    let stop = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move stop)
-    provide { Web.Script([], log), omb.auth.Creds.Fixed("bad\nkey") } {
-        let out = run_search("blood", stop.token())
-        assert out.is_error && out.text.contains("can't be sent") && !out.text.contains("bad")
-        assert std.sync.Shared.with_mutex(log, { mut l => l.is_empty() })
+    provide { omb.auth.Creds.Fixed("bad\nkey") } {
+        let r = run_with_creds("web_search", "{\"query\":\"x\"}", [])
+        assert r.out.is_error && r.out.text.contains("can't be sent") && !r.out.text.contains("bad")
+        assert r.asked.is_empty()
     }
 }
 
-test "without a signed-in provider the message says what to do" {
-    let r = run_scripted("web_search", "{\"query\":\"x\"}", [], [])
-    assert r.out.is_error && r.out.text.contains("omb login") && r.asked.is_empty()
+test "search distinguishes a missing credential file from a damaged one" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()), omb.auth.Creds.Live(move env) } {
+        let absent = run_with_creds("web_search", "{\"query\":\"x\"}", [])
+        assert absent.out.is_error && absent.out.text.contains("omb login openai-codex") && absent.asked.is_empty()
+
+        std.sys.Fs.make_dir_all("/h/.omb")?
+        std.sys.write_text("/h/.omb/auth.json", "{broken")?
+        let damaged = run_with_creds("web_search", "{\"query\":\"x\"}", [])
+        assert damaged.out == Output.error("The search failed.\n/h/.omb/auth.json is damaged. Fix it, or delete it and sign in again.")
+        assert damaged.asked.is_empty()
+    }
+}
+
+test "search reports a refused refresh unless another provider succeeds" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        std.sys.Fs.make_dir_all("/h/.omb")?
+        let expired = r#"{"openai-codex":{"type":"sign_in","access":"old","refresh":"secret","expires_ms":1,"account_id":"acct"}}"#
+        std.sys.write_text("/h/.omb/auth.json", expired)?
+        http.ClientStubCtrl.on_post("/oauth/token", 401, "secret")
+        provide { omb.auth.Creds.Live(std.sys.EnvMap.from([("HOME", "/h")])?) } {
+            let failed = run_with_creds("web_search", "{\"query\":\"x\"}", [])
+            assert failed.out == Output.error("The search failed.\nopenai-codex refused the sign-in (HTTP 401). Run `omb login openai-codex` again.")
+            assert failed.asked.is_empty()
+        }
+        provide { omb.auth.Creds.Live(std.sys.EnvMap.from([("HOME", "/h"), ("OPENAI_API_KEY", "other")])?) } {
+            let ok = run_with_creds("web_search", "{\"query\":\"x\"}", [("", reply_with(200, "Content-Type", "", RESPONSES_REPLY))])
+            assert !ok.out.is_error && ok.asked.len() == 1
+        }
+        assert http.ClientStubCtrl.request_count() == 2
+    }
 }
