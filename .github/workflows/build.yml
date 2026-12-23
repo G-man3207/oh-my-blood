@@ -23,11 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood
-        run: |
-          version=$(sed -n 's/^ *toolchain: *"\([0-9.]*\)".*/\1/p' package.blood)
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version "$version"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        run: sh .github/install-blood.sh
       - run: blood pkg fetch
       - run: blood check
       - run: blood test
