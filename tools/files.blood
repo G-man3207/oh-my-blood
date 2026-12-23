@@ -17,6 +17,8 @@ priv struct Snapshot { tag: str, digest: [u8; 32] }
 pub struct Snapshots {
     /// By absolute path.
     priv files: Map<str, Snapshot>
+    /// Shared across paths so removing or moving a file never resets its sequence.
+    priv generation: u64 = 0
     priv registers: Map<str, Vec<str>>
 }
 
@@ -25,17 +27,16 @@ pub fn Snapshots.new() -> Snapshots { Snapshots { files: Map.new(), registers: M
 /// Even a partial read or grep hit needs a digest of the whole file. Edits read the text again.
 priv fn take_snapshot(mut snaps: Snapshots, path: str, text: str) -> str {
     let digest = std.hash.blake3(text)
-    let prior = snaps.files.get_view(path)
-    if prior is .Some(old) && old.digest == digest { return old.tag.clone() }
-    let hash = std.hash.crc32(text) & 0xffff
-    // Consecutive versions must not share a tag, or a stale edit would pass as current.
-    if prior is .Some(old) && old.tag == snapshot_tag(hash) { hash ^= 1 }
-    let tag = snapshot_tag(hash)
+    if snaps.files.get_view(path) is .Some(old) {
+        if old.digest == digest { return old.tag.clone() }
+    }
+    snaps.generation += 1
+    let tag = std.text.fmt_hex_u64_upper(snaps.generation, 1)
+    // Keep a content hint too: a resumed conversation can contain tags from a previous workspace.
+    std.enc.push_hex_in(mut tag, digest, 2, .Upper)
     snaps.files.insert(path.clone(), Snapshot { tag: tag.clone(), digest })
     tag
 }
-
-priv fn snapshot_tag(hash: u32) -> str { std.text.fmt_hex_u64_upper(hash.to_u64(), 4) }
 
 /// The absolute path behind `path`, with symbolic links followed so a save keeps them.
 priv fn locate_file(cwd: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

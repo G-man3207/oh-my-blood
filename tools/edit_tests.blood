@@ -30,8 +30,41 @@ test "a stale tag changes nothing and shows the current lines" {
         assert std.sys.Fs.read_text("/w/a")? == "0\n1\ntwo\n3\n"
         // Nor does a tag work on a file nobody read.
         put_file("/w/b", "")?
-        assert edit_with(mut snaps, "[b#0000]\nPUT 99.=99:\n+x").is_error
+        let unread = edit_with(mut snaps, "[b#0000]\nPUT 99.=99:\n+x")
+        assert unread.is_error && unread.text.contains("not the current version")
         assert std.sys.Fs.read_text("/w/b")? == ""
+    }
+}
+
+test "a tag from two versions ago cannot edit a file with the same 16-bit checksum" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        // The first and last texts both used to get tag 5C60.
+        put_file("/w/a", "line 81721\n")?
+        let first = tag_of(mut snaps, "a")
+        put_file("/w/a", "middle\n")?
+        let _ = tag_of(mut snaps, "a")
+        put_file("/w/a", "line 120888\n")?
+        let current = tag_of(mut snaps, "a")
+        let out = edit_with(mut snaps, "[a#$first]\nPUT 1.=1:\n+wrong")
+        assert out.is_error && out.text.contains("[a#$current]\n1:line 120888\n")
+        assert std.sys.Fs.read_text("/w/a")? == "line 120888\n"
+        assert !edit_with(mut snaps, "[a#$current]\nPUT 1.=1:\n+right").is_error
+    }
+}
+
+test "recreating a file does not revive its tag after 65536 versions" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", "same\n")?
+        let first = tag_of(mut snaps, "a")
+        // Skip ahead so the new generation and the first agree in their low 16 bits.
+        snaps.generation = 65_536
+        assert !edit_with(mut snaps, "[a#$first]\nREM").is_error
+        put_file("/w/a", "same\n")?
+        let current = tag_of(mut snaps, "a")
+        assert edit_with(mut snaps, "[a#$first]\nREM").is_error
+        assert !edit_with(mut snaps, "[a#${std.text.ascii_lower_str(current)}]\nREM").is_error
     }
 }
 
