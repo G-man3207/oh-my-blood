@@ -96,7 +96,7 @@ test "long output keeps its start and end, and the saved file has all of it" {
         provide { Jobs.Live(t.path().clone(), 60_000) } {
             let source = never()
             defer source.close()
-            let out = tool("bash", r#"{"command":"echo first; seq 1 3000000; echo last"}"#, t.path(), source.token())
+            let out = tool("bash", r#"{"command":"echo first; seq -f %.0f 1 3000000; echo last"}"#, t.path(), source.token())
             assert out.text.starts_with("first\n1\n2\n") && out.text.ends_with("\n3000000\nlast\n")
             assert out.text.len() < 2 * (HEAD_BYTES + TAIL_BYTES)
             let after = out.text.find("full output in ")? + 15
