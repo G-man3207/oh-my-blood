@@ -139,7 +139,7 @@ priv fn apply_change(c: FileChange, mut snaps: Snapshots, mut out: Output) needs
         out.diff.push(unified_diff(c.old, "", c.shown, "/dev/null"))
         return
     }
-    if c.new != c.old { save_text(c.path, c.new)? }
+    let warning = if c.new != c.old { save_text(c.path, c.new)? } else { "" }
     let shown = c.shown
     let path = c.path
     if !c.dest.is_empty() {
@@ -154,7 +154,7 @@ priv fn apply_change(c: FileChange, mut snaps: Snapshots, mut out: Output) needs
     if c.new == c.old && c.dest.is_empty() {
         out.text.push("unchanged: the edit leaves the same text\n")
     } else {
-        out.text.push("${line_starts(c.new).len() - 1} lines\n")
+        out.text.push("${line_starts(c.new).len() - 1} lines$warning\n")
     }
     out.diff.push(unified_diff(c.old, c.new, c.shown, shown))
 }

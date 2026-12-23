@@ -14,18 +14,62 @@ test "writes in new folders, and an edit can follow at once" {
     }
 }
 
+test "a short write leaves the original file and its edit tag intact" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        put_file("/w/a", "original\n")?
+        let snaps = Snapshots.new()
+        let tag = tag_of(mut snaps, "a")
+        let patch = "[a#$tag]\nPUT 1.=1:\n+replacement"
+        // The disk takes half the bytes, then reports an I/O error.
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: 1 })
+        let written = call_tool(mut snaps, "write", [("path", "a"), ("content", "replacement\n")])
+        assert written.is_error && written.text.contains("/w/a")
+        assert std.sys.Fs.read_text("/w/a")? == "original\n"
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: 2 })
+        let edited = edit_with(mut snaps, patch)
+        assert edited.is_error && edited.text.contains("/w/a")
+        assert std.sys.Fs.read_text("/w/a")? == "original\n"
+        assert std.sys.Fs.list("/w")?.len() == 1
+        assert !edit_with(mut snaps, patch).is_error
+        assert std.sys.Fs.read_text("/w/a")? == "replacement\n"
+    }
+}
+
+test "a failed sync stops the save before rename but only warns after it" {
+    for at in [3u64, 4u64] {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            put_file("/w/a", "old")?
+            let snaps = Snapshots.new()
+            // The first two operations write the original and the temp, then come the two syncs.
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: at, space: 0 })
+            let out = call_tool(mut snaps, "write", [("path", "a"), ("content", "new")])
+            if at == 3 {
+                assert out.is_error && std.sys.Fs.read_text("/w/a")? == "old"
+            } else {
+                assert !out.is_error && out.text.contains("Couldn't sync /w")
+                assert std.sys.Fs.read_text("/w/a")? == "new"
+            }
+            assert std.sys.Fs.list("/w")?.len() == 1
+        }
+    }
+}
+
 test "saving keeps the mode and the link, and leaves no temp file" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("omb-write")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("run.sh")?
-        std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o755)?)?
+        {
+            let fd = std.sys.Fs.open(path, .CreateNew)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.set_file_mode(fd, 0o775)?
+        }
         std.sys.Fs.symlink("run.sh", dir.join("link")?)?
         let snaps = Snapshots.new()
         let args = r#"{"path":"link","content":"echo hi\n"}"#
         assert file_tool("write", args, dir.path(), mut snaps) is .Some(out) && !out.is_error
         assert std.sys.Fs.read_text(path)? == "echo hi\n"
-        assert (std.sys.Fs.stat(path)?.mode & 0o777) == 0o755
+        assert (std.sys.Fs.stat(path)?.mode & 0o777) == 0o775
         assert std.sys.Fs.stat(dir.join("link")?)?.kind is .Symlink
         // A new file is as readable as one the shell makes.
         let fresh = r#"{"path":"new.txt","content":"x"}"#
