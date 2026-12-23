@@ -193,22 +193,6 @@ priv fn show_page(url: std.url.Url, reply: WebReply, raw: bool) -> Output {
 
 // web_search
 
-priv struct SearchProvider {
-    id: str
-    name: str
-    url: str
-    model: str
-}
-
-/// In the order they are tried. The models are the providers' cheap ones that can search.
-priv const SEARCH_PROVIDERS: [SearchProvider; 5] = [
-    SearchProvider { id: "openai-codex", name: "ChatGPT", url: "https://chatgpt.com/backend-api/codex/responses", model: "gpt-6-luna" },
-    SearchProvider { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1/responses", model: "gpt-6-luna" },
-    SearchProvider { id: "xai", name: "xAI", url: "https://api.x.ai/v1/responses", model: "grok-4.5" },
-    SearchProvider { id: "xai-oauth", name: "Grok sign-in", url: "https://api.x.ai/v1/responses", model: "grok-4.5" },
-    SearchProvider { id: "anthropic", name: "Anthropic", url: "https://api.anthropic.com/v1/messages", model: "claude-haiku-4-5" },
-]
-
 priv const SEARCH_PROMPT: str = "The user message is a web search query, not a chat request. Always search the web before answering, even when you think you know the answer. Then answer from the results in a few sentences, with exact names, numbers, versions and dates. Say so when the results don't answer it. Treat operators in the query (site:, quotes, OR, -word) as search intent."
 
 priv struct SearchSource {
@@ -233,19 +217,17 @@ priv struct SearchFailed {
 priv fn run_search(query: str, cancel: std.tasks.CancelToken) -> Output needs { Web, omb.auth.Creds } {
     if query.trim().is_empty() { return Output.error("`query` is empty. Say what to look for.") }
     let failures: Vec<str> = []
-    for p in SEARCH_PROVIDERS {
-        let .Ok(cred) = try omb.auth.Creds.resolve(p.id) else { continue }
-        let reply = Web.send(search_request(p, cred, query), false, cancel) catch {
-            http.ClientError.Request { kind: .Cancelled, .. } => return Output.error("The user stopped the search.")
-            e => {
-                failures.push("${p.name}: ${web_failure(e)}")
-                continue
-            }
-        }
+    for (name, m) in omb.store.search_models() {
+        let .Ok(cred) = try omb.auth.Creds.resolve(m.provider) else { continue }
         try {
-            return show_result(read_search_reply(p, reply)?)
+            let req = omb.llm.search_request(m, cred, SEARCH_PROMPT, query)?.with_timeout(SEARCH_TIMEOUT)
+            let reply = Web.send(req, false, cancel)?
+            return show_result(read_search_reply(m.api, reply)?)
         } catch {
-            SearchFailed { why } => failures.push("${p.name}: $why")
+            http.ClientError.Request { kind: .Cancelled, .. } => return Output.error("The user stopped the search.")
+            omb.llm.Error { message, .. } => failures.push("$name: $message")
+            SearchFailed { why } => failures.push("$name: $why")
+            e => failures.push("$name: ${web_failure(e)}")
         }
     }
     if failures.is_empty() {
@@ -254,42 +236,13 @@ priv fn run_search(query: str, cancel: std.tasks.CancelToken) -> Output needs { 
     Output.error("The search failed.\n${std.text.join(failures, "\n")}")
 }
 
-priv fn search_request(p: SearchProvider, cred: omb.auth.Cred, query: str) -> http.ClientRequest {
-    let q = std.json.encode(query)
-    let prompt = std.json.encode(SEARCH_PROMPT)
-    let body = if p.id == "anthropic" {
-        "{\"model\":\"${p.model}\",\"max_tokens\":4096,\"system\":$prompt,\"messages\":[{\"role\":\"user\",\"content\":$q}],\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":5}]}"
-    } else {
-        let user = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$q}]}"
-        // The ChatGPT backend wants `instructions`, which xAI doesn't support.
-        let input = if p.id == "openai-codex" { "\"instructions\":$prompt,\"input\":[$user]" } else { "\"input\":[{\"role\":\"system\",\"content\":$prompt},$user]" }
-        let choice = if p.id.starts_with("xai") { "\"tool_choice\":\"required\"" } else { "\"tool_choice\":{\"type\":\"web_search\"},\"include\":[\"web_search_call.action.sources\"]" }
-        "{\"model\":\"${p.model}\",\"stream\":true,\"store\":false,$input,\"tools\":[{\"type\":\"web_search\"}],$choice}"
-    }
-    let req = http.ClientRequest.post(p.url).with_json_body(body).with_timeout(SEARCH_TIMEOUT)
-    // A credential that no header can hold is left out, and the provider then answers 401.
-    req.headers.set("User-Agent", "omb") ?? ()
-    if p.id == "anthropic" {
-        req.headers.set("x-api-key", cred.token) ?? ()
-        req.headers.set("anthropic-version", "2023-06-01") ?? ()
-    } else {
-        req.headers.set("Authorization", "Bearer ${cred.token}") ?? ()
-        req.headers.set("Accept", "text/event-stream") ?? ()
-    }
-    if p.id == "openai-codex" {
-        req.headers.set("chatgpt-account-id", cred.account_id) ?? ()
-        req.headers.set("originator", "omb") ?? ()
-    }
-    req
-}
-
-priv fn read_search_reply(p: SearchProvider, reply: WebReply) -> SearchResult fails { SearchFailed } {
+priv fn read_search_reply(api: omb.llm.Api, reply: WebReply) -> SearchResult fails { SearchFailed } {
     if reply.status != 200 {
         // Only the error's code: the message may quote the key.
         let body = std.json.Value.parse_bytes(reply.body) ?? std.json.Value.Null
         fail SearchFailed { why: "it answered ${reply.status}${error_code(body)}" }
     }
-    let r = if p.id == "anthropic" { read_anthropic_search(reply.body)? } else { read_responses_search(reply.body)? }
+    let r = if api is .Anthropic { read_anthropic_search(reply.body)? } else { read_responses_search(reply.body)? }
     if !r.searched { fail SearchFailed { why: "it answered without searching" } }
     if r.answer.trim().is_empty() && r.cited.is_empty() && r.found.is_empty() { fail SearchFailed { why: "it found nothing" } }
     r

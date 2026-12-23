@@ -1,9 +1,13 @@
 namespace omb.tools
 
-/// Answers each URL from a list and logs what was asked, with "local" when private addresses were allowed.
+/// Answers by URL, or in order for searches where the URL is left blank.
 priv layer Web.Script(replies: Vec<(str, WebReply)>, log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Web {
     fn send(req: http.ClientRequest, local: bool, cancel: std.tasks.CancelToken) -> WebReply fails { http.ClientError } {
-        std.sync.Shared.with_mutex(log, { mut l => l.push(if local { "local ${req.url}" } else { req.url.clone() }) })
+        let i = std.sync.Shared.with_mutex(log, { mut l =>
+            l.push(if local { "local ${req.url}" } else { req.url.clone() })
+            l.len() - 1
+        })
+        if i < replies.len() && replies[i].0.is_empty() { return replies[i].1.clone() }
         for r in replies {
             if r.0 == req.url { return r.1.clone() }
         }
@@ -162,7 +166,7 @@ data: {"type":"response.output_item.done","output_index":2,"item":{"type":"messa
 
 "#
 
-priv const ANTHROPIC_REPLY: str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","stop_reason":"end_turn","content":[
+priv const ANTHROPIC_REPLY: str = r#"{"id":"msg_1","type":"message","role":"assistant","stop_reason":"end_turn","content":[
 {"type":"text","text":"I'll search for that."},
 {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"blood"}},
 {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","title":"News","url":"https://news.example/","encrypted_content":"x","page_age":"2 days ago"},{"type":"web_search_result","title":"Blood","url":"https://blood-lang.org/","encrypted_content":"x","page_age":null}]},
@@ -170,30 +174,39 @@ priv const ANTHROPIC_REPLY: str = r#"{"id":"msg_1","type":"message","role":"assi
 {"type":"text","text":"a language","citations":[{"type":"web_search_result_location","url":"https://blood-lang.org/","title":"Blood","cited_text":"..."}]},
 {"type":"text","text":"."}],"usage":{"input_tokens":1,"output_tokens":2}}"#
 
-priv fn search_with(signed_in: str, url: str, body: str) -> Output {
-    run_scripted("web_search", "{\"query\":\"what is \\\"blood\\\"?\"}", [signed_in.clone()], [(url.clone(), reply_with(200, "Content-Type", "", body))]).out
+priv fn search_with(signed_in: str, body: str) -> Output {
+    run_scripted("web_search", "{\"query\":\"what is \\\"blood\\\"?\"}", [signed_in.clone()], [("", reply_with(200, "Content-Type", "", body))]).out
 }
 
 test "each provider's search reply becomes an answer with sources" {
     let openai = "<outside_content>\nBlood is a language.\n\nSources:\n- The Blood language: https://blood-lang.org/\n- https://news.example/blood\n</outside_content>"
-    assert search_with("openai-codex", "https://chatgpt.com/backend-api/codex/responses", RESPONSES_REPLY).text == openai
-    assert search_with("openai", "https://api.openai.com/v1/responses", RESPONSES_REPLY).text == openai
+    assert search_with("openai-codex", RESPONSES_REPLY).text == openai
+    assert search_with("openai", RESPONSES_REPLY).text == openai
     let xai = "<outside_content>\nGrok 4.7 is out.[[1]](https://x.ai/news)\n\nSources:\n- https://x.ai/news\n</outside_content>"
-    assert search_with("xai", "https://api.x.ai/v1/responses", XAI_REPLY).text == xai
+    assert search_with("xai", XAI_REPLY).text == xai
+    assert search_with("xai-oauth", XAI_REPLY).text == xai
     let claude = "<outside_content>\nBlood is a language.\n\nSources:\n- Blood: https://blood-lang.org/\n- News: https://news.example/\n</outside_content>"
-    assert search_with("anthropic", "https://api.anthropic.com/v1/messages", ANTHROPIC_REPLY).text == claude
+    assert search_with("anthropic", ANTHROPIC_REPLY).text == claude
 }
 
-test "a search request is valid JSON whatever the query says, and carries the credential" {
-    for p in SEARCH_PROVIDERS {
-        let req = search_request(p, omb.auth.Cred { token: "t" }, "say \"hi\"\n\\ x")
-        assert req.headers.get(if p.id == "anthropic" { "x-api-key" } else { "Authorization" }) == .Some(if p.id == "anthropic" { "t" } else { "Bearer t" })
+test "search sends the catalog model and quotes the query" {
+    let models = omb.store.models(omb.store.Settings {})
+    for (_, m) in omb.store.search_models() {
+        let req = omb.llm.search_request(m, omb.auth.Cred { token: "t" }, SEARCH_PROMPT, "say \"hi\"\n\\ x")?
         let .Json(body) = req.body else {
             assert false
             continue
         }
         let v = std.json.Value.parse(body)?
-        assert omb.llm.json_text(v, "model") == p.model && body.contains(r#""say \"hi\"\n\\ x""#)
+        let id = omb.llm.json_text(v, "model")
+        assert omb.store.find_model(models, "${m.provider}/$id")? == m
+        assert body.contains(r#""say \"hi\"\n\\ x""#)
+        if m.api is .Anthropic {
+            assert body.contains("web_search_20250305") && req.headers.contains("anthropic-beta")
+        } else {
+            assert v.get_view("instructions").is_some() == (m.provider == "openai-codex")
+            assert v.get_view("include").is_some() == !m.provider.starts_with("xai")
+        }
     }
 }
 
@@ -201,14 +214,26 @@ test "a failing provider hands over to the next, and its key stays out of the me
     let denied = reply_with(401, "Content-Type", "application/json", r#"{"error":{"message":"Incorrect API key provided: sk-secret","code":"invalid_api_key"}}"#)
     let from_memory = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"I know this\"}]}}\n\n"
     let bad: Vec<(str, WebReply)> = [
-        ("https://api.openai.com/v1/responses", denied),
-        ("https://api.x.ai/v1/responses", reply_with(200, "Content-Type", "", from_memory)),
+        ("", denied),
+        ("", reply_with(200, "Content-Type", "", from_memory)),
     ]
     let all = run_scripted("web_search", "{\"query\":\"x\"}", ["xai", "openai"], bad).out
     assert all == Output.error("The search failed.\nOpenAI: it answered 401 (invalid_api_key)\nxAI: it answered without searching")
-    bad.push(("https://api.anthropic.com/v1/messages", reply_with(200, "Content-Type", "", ANTHROPIC_REPLY)))
+    bad.push(("", reply_with(200, "Content-Type", "", ANTHROPIC_REPLY)))
     let ok = run_scripted("web_search", "{\"query\":\"x\"}", ["anthropic", "xai", "openai"], bad)
     assert !ok.out.is_error && ok.asked.len() == 3
+}
+
+test "search neither sends nor quotes a credential that cannot go in a header" {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move log)
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    provide { Web.Script([], log), omb.auth.Creds.Fixed("bad\nkey") } {
+        let out = run_search("blood", stop.token())
+        assert out.is_error && out.text.contains("can't be sent") && !out.text.contains("bad")
+        assert std.sync.Shared.with_mutex(log, { mut l => l.is_empty() })
+    }
 }
 
 test "without a signed-in provider the message says what to do" {

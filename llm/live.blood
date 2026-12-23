@@ -88,17 +88,38 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
 
 /// The URL, headers and body for `req`.
 priv fn http_request(req: Request, cred: omb.auth.Cred) -> http.ClientRequest fails { Error } {
-    let m: view Model = req.model
+    let body = match req.model.api {
+        .Anthropic | .ClaudeAgent => anthropic_body(req)
+        .Responses => responses_body(req)
+        .Completions => completions_body(req)
+    }
+    provider_request(req.model, cred, move body, true, req.session_id)?.with_timeout(TIMEOUT)
+}
+
+/// Hosted search uses the same provider as chat, but no session or client-side tools.
+pub fn search_request(m: Model, cred: omb.auth.Cred, system: str, query: str) -> http.ClientRequest fails { Error } {
+    let body = if m.api is .Anthropic {
+        let model = std.json.encode(m.id)
+        let q = std.json.encode(query)
+        let prompt = std.json.encode(system)
+        "{\"model\":$model,\"max_tokens\":4096,\"system\":$prompt,\"messages\":[{\"role\":\"user\",\"content\":$q}],\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":5}]}"
+    } else {
+        responses_search_body(m, system, query)
+    }
+    provider_request(m, cred, move body, m.api is .Responses, "")?
+}
+
+priv fn provider_request(m: Model, cred: omb.auth.Cred, move body: str, stream: bool, session_id: str) -> http.ClientRequest fails { Error } {
     let base: view str = if m.base_url.ends_with("/") { m.base_url[..m.base_url.len() - 1] } else { m.base_url }
-    let (path, body): (str, str) = match m.api {
-        .Anthropic | .ClaudeAgent => ("/v1/messages", anthropic_body(req)),
-        .Responses => (if m.provider == "openai-codex" { "/codex/responses" } else { "/responses" }, responses_body(req)),
-        .Completions => ("/chat/completions", completions_body(req)),
+    let path = match m.api {
+        .Anthropic | .ClaudeAgent => "/v1/messages"
+        .Responses => if m.provider == "openai-codex" { "/codex/responses" } else { "/responses" }
+        .Completions => "/chat/completions"
     }
     try {
-        let r = http.ClientRequest.post("$base$path").with_timeout(TIMEOUT)
+        let r = http.ClientRequest.post("$base$path")
         r = r.with_header("Content-Type", "application/json")?
-        r = r.with_header("Accept", "text/event-stream")?
+        if stream { r = r.with_header("Accept", "text/event-stream")? }
         r = r.with_header("User-Agent", "omb")?
         if m.provider == "anthropic" && !cred.oauth {
             r = r.with_header("x-api-key", cred.token)?
@@ -113,7 +134,7 @@ priv fn http_request(req: Request, cred: omb.auth.Cred) -> http.ClientRequest fa
         if m.provider == "openai-codex" {
             r = r.with_header("chatgpt-account-id", cred.account_id)?
             r = r.with_header("originator", "omb")?
-            r = r.with_header("session-id", req.session_id)?
+            if !session_id.is_empty() { r = r.with_header("session-id", session_id)? }
         }
         r.body = .Json(body)
         r
