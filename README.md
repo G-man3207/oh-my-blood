@@ -131,6 +131,8 @@ If you scroll up, streaming text won't move the transcript. When the agent asks 
 
 When you resume a session, resize the terminal or press Ctrl-O, omb formats only the entries on screen. It formats the rest as you scroll.
 
+After omb saves a conversation summary, you can still scroll back to see which tools ran and which failed. To free memory, omb drops their output and diffs from the transcript, so Ctrl-O can no longer expand those calls.
+
 omb ignores capitalization in provider error codes when deciding whether to retry. For rate limits and overloaded servers, it retries up to six times unless the provider asks it to wait more than five minutes.
 
 If the connection drops mid-reply, omb shows the new answer below the retry notice. Only the completed reply is saved.

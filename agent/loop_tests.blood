@@ -268,7 +268,7 @@ test "a full context is summarized and the turn carries on" {
         assert asked.len() == 3
         assert asked[2] == [summary_message("the summary")]
         assert history.len() == 2
-        assert Probe.events().contains(.ContextUsed(900)) && Probe.events().contains(.ContextUsed(0))
+        assert Probe.events().contains(.ContextUsed(900)) && Probe.events().contains(.Compacted)
     }
 }
 
@@ -353,7 +353,7 @@ test "an overflow while summarizing leaves history intact if a later piece fails
         assert failure_of(mut history, source.token()) is .Some(.Auth)
         assert Probe.requests().len() == 4 && history.len() == 3
         assert history[0].text().len() == 2400 && results(history[2]) == ["id-a: ran a"]
-        assert !Probe.events().contains(.ContextUsed(0))
+        assert !Probe.events().contains(.Compacted)
     }
 }
 

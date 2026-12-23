@@ -75,25 +75,31 @@ pub fn Doc.append(mut d: Doc, line: Doc) {
     }
 }
 
+pub fn Format.indents(f: Format, pad: u64) -> bool { f.width > pad + 10 }
+
 /// Appends `line` wrapped to the width, the first row after `lead` and the others after `rest`.
 pub fn Doc.wrap(mut d: Doc, line: Doc, lead: str, rest: str, f: Format) {
+    d.wrap_runs(line.text, line.runs, lead, rest, f)
+}
+
+pub fn Doc.wrap_runs(mut d: Doc, text: str, runs: [InkRun], lead: str, rest: str, f: Format) {
     let faint = Ink { hue: .Faint }
     let pad = ui.tokens.str_width_with(rest, f.method)
-    let indented = f.width > pad + 10
+    let indented = f.indents(pad)
     let room = std.num.max(if indented { f.width - pad } else { f.width }, 1)
     let at: u64 = 0
     let run: u64 = 0
     let first = true
-    while at <= line.text.len() {
-        let row = ui.tokens.next_wrapped_line_with(line.text, room, mut at, f.method)
+    while at <= text.len() {
+        let row = ui.tokens.next_wrapped_line_with(text, room, mut at, f.method)
         let before: view str = if first { lead } else { rest }
         if indented && (row.end > row.start || !before.trim().is_empty()) { d.put(before, faint) }
         first = false
         let from = row.start
         while from < row.end {
-            while line.runs[run].end <= from { run += 1 }
-            let to = std.num.min(line.runs[run].end, row.end)
-            d.put(line.text[from..to], line.runs[run].ink)
+            while runs[run].end <= from { run += 1 }
+            let to = std.num.min(runs[run].end, row.end)
+            d.put(text[from..to], runs[run].ink)
             from = to
         }
         d.end_row()

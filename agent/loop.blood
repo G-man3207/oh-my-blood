@@ -117,7 +117,7 @@ priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut usage: o
     let fresh = history.slice(count, history.len())
     history = [summary_message(summary)]
     usage = omb.llm.Usage {}
-    Link.emit(.ContextUsed(0))
+    Link.emit(.Compacted)
     for m in move fresh { add(mut history, move m)? }
 }
 

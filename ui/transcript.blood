@@ -33,8 +33,9 @@ pub struct Entry {
     pub stale: bool = true
     priv format: Format = Format { width: 0 }
     priv expanded: bool = false
+    priv compacted: bool = false
     pub doc: Doc = Doc {}
-    /// Wrapped ranges of `src` waiting for the Markdown parser to finish their block.
+    /// Wrapped ranges of `src` for tool output or an unfinished Markdown block.
     pub tail: Vec<ui.tokens.TextLine> = []
     priv stream: Option<Box<md.EventStream>> = .None
     priv fed: u64 = 0
@@ -45,6 +46,17 @@ pub fn Entry.rows(e: Entry) -> u64 { e.doc.rows.len() + e.tail.len() }
 
 pub fn Entry.needs_layout(e: Entry, all: bool, f: Format) -> bool {
     e.stale || e.format != f || ((e.kind is .Tool | .Thinking) && e.expanded != all)
+}
+
+/// Keep the call and its status in scrollback, not the output or its cached rows.
+pub fn Entry.release_output(mut e: Entry) {
+    if !(e.kind is .Tool) || !e.done || e.compacted { return }
+    e.src = ""
+    e.diff = ""
+    e.doc = Doc {}
+    e.tail = []
+    e.compacted = true
+    e.stale = true
 }
 
 /// Appends only displayable text and returns its byte count for the fade.
@@ -66,6 +78,7 @@ pub fn Entry.add_progress(mut e: Entry, text: str) {
     let _ = e.append_delta(text)
     if e.src.len() > 2 * PROGRESS_KEPT {
         e.src = e.src[e.src.floor_char_boundary(e.src.len() - PROGRESS_KEPT)..].clone()
+        e.tail.clear()
     }
 }
 
@@ -75,7 +88,7 @@ pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
     let markdown = (e.kind is .Reply | .Thinking) && !folded
     if !markdown || e.format != f {
         e.doc = Doc {}
-        e.tail = []
+        if e.format != f || !all || e.done { e.tail = [] }
         e.stream = .None
         e.fed = 0
     }
@@ -92,13 +105,10 @@ pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
         .Notice => e.plain(e.src.clone(), .Faint, f)
         .Failure => e.plain(e.src.clone(), .Red, f)
         .Tool => {
-            e.tool_row(f)
-            e.diff_rows(all, f)
-            if all && !e.src.is_empty() {
-                let line = Doc {}
-                line.put(e.src.trim_end(), Ink { hue: .Soft })
-                e.doc.wrap(line, "  ", "  ", f)
-            }
+            let diff = parse_diff(e.diff, all)
+            e.tool_row(diff, f)
+            e.diff_rows(diff, f)
+            if all && !e.src.is_empty() { e.output_rows(f) }
         }
     }
 }
@@ -110,16 +120,15 @@ priv fn Entry.plain(mut e: Entry, text: str, hue: Hue, f: Format) {
 }
 
 /// Name, main argument and a short result on one row.
-priv fn Entry.tool_row(mut e: Entry, f: Format) {
+priv fn Entry.tool_row(mut e: Entry, diff: Diff, f: Format) {
     let result = Doc {}
     if !e.diff.is_empty() {
-        let (added, removed) = diff_size(e.diff)
-        result.put("+$added", Ink { hue: .Added })
+        result.put("+${diff.added}", Ink { hue: .Added })
         result.put(" ", Ink { hue: .Faint })
-        result.put("-$removed", Ink { hue: .Removed })
+        result.put("-${diff.removed}", Ink { hue: .Removed })
         if e.failed { result.put(" check failed", Ink { hue: .Red }) }
     } else {
-        result.put(e.short_result(), Ink { hue: if e.failed { .Red } else { .Faint } })
+        e.short_result(mut result, f)
     }
     let name = ui.tokens.fit_with(e.name, f.width, .Right, f.method)
     let room = f.width.saturating_sub(ui.tokens.str_width_with(name, f.method) + 2)
@@ -144,51 +153,80 @@ priv fn Entry.tool_row(mut e: Entry, f: Format) {
     e.doc.end_row()
 }
 
-priv fn Entry.short_result(e: Entry) -> str {
-    let lines = [l.trim() for l in e.src.lines() if !l.trim().is_empty()]
-    if lines.is_empty() { return "" }
-    if !e.done { return lines[lines.len() - 1].clone() }
-    if e.failed || lines.len() == 1 { return lines[0].clone() }
-    let count = "${e.src.lines().len()} lines"
-    if e.expanded { count } else { "$count  $EXPAND" }
+priv fn Entry.short_result(e: Entry, mut result: Doc, f: Format) {
+    let ink = Ink { hue: if e.failed { .Red } else { .Faint } }
+    if e.compacted { return result.put(if e.failed { "failed (summarized)" } else { "summarized" }, ink) }
+    if !e.done {
+        let text: view str = e.src.trim_end_view()
+        let start = match std.bytes.rfind_byte(text, '\n') { .Some(i) => i + 1, .None => 0 }
+        let line: view str = text[start..]
+        return result.preview(line.trim_start_view(), ink, f)
+    }
+    let body: view str = e.src.trim_view()
+    let end = body.find("\n") ?? body.len()
+    if e.failed || end == body.len() {
+        let line: view str = body[..end]
+        return result.preview(line.trim_end_view(), ink, f)
+    }
+    result.put("${diff.line_count(e.src)} lines", ink)
+    if !e.expanded { result.put("  $EXPAND", ink) }
 }
 
-priv fn Entry.diff_rows(mut e: Entry, all: bool, f: Format) {
-    let lines = diff_lines(e.diff)
-    let shown = if all || lines.len() <= DIFF_ROWS { lines.len() } else { DIFF_ROWS - 1 }
-    for i in 0..shown {
-        let hue: Hue = if lines[i].starts_with("+") { .Added } else if lines[i].starts_with("-") { .Removed } else { .Faint }
-        let line = Doc {}
-        line.put(lines[i], Ink { hue })
-        e.doc.wrap(line, "  ", "    ", f)
+priv fn Doc.preview(mut d: Doc, line: str, ink: Ink, f: Format) {
+    d.put(ui.tokens.fit_with(line, f.width, .Right, f.method), ink)
+}
+
+/// A growing word can change the break before the last row as well as that row.
+priv fn Entry.output_rows(mut e: Entry, f: Format) {
+    let text: view str = e.src.trim_end_view()
+    let room = if f.indents(2) { f.width - 2 } else { f.width }
+    let at: u64 = 0
+    for _ in 0..2 {
+        if e.tail.try_pop() is .Some(row) { at = row.start }
     }
-    if shown < lines.len() {
-        e.plain("  … ${lines.len() - shown} more lines  $EXPAND", .Faint, f)
+    while at <= text.len() {
+        e.tail.push(ui.tokens.next_wrapped_line_with(text, room, mut at, f.method))
+    }
+}
+
+priv struct Diff {
+    added: u64 = 0
+    removed: u64 = 0
+    total: u64 = 0
+    lines: Vec<(view str, Hue)> = []
+}
+
+priv fn Entry.diff_rows(mut e: Entry, diff: Diff, f: Format) {
+    for (text, hue) in diff.lines {
+        let run = InkRun { end: text.len(), ink: Ink { hue } }
+        e.doc.wrap_runs(text, [run], "  ", "    ", f)
+    }
+    if diff.lines.len() < diff.total {
+        e.plain("  … ${diff.total - diff.lines.len()} more lines  $EXPAND", .Faint, f)
     }
 }
 
 /// The body of a unified diff: file headers go, and each hunk after the first starts with an ellipsis.
-priv fn diff_lines(diff: str) -> Vec<str> {
-    let out: Vec<str> = []
+priv fn parse_diff(diff: str, all: bool) -> Diff {
+    let out = Diff {}
     let in_hunk = false
-    for l in diff.lines() {
-        if l.starts_with("@@") {
-            if in_hunk { out.push("…") }
-            in_hunk = true
-        } else if in_hunk || !(l.starts_with("--- ") || l.starts_with("+++ ")) {
-            out.push(l.clone())
-        }
+    let at: u64 = 0
+    while at < diff.len() {
+        let start = at
+        let end = std.bytes.next_line(diff, mut at)
+        let line: view str = diff[start..end]
+        if line.starts_with("@@") {
+            if !in_hunk { in_hunk = true; continue }
+            line = "…"
+        } else if !in_hunk && (line.starts_with("--- ") || line.starts_with("+++ ")) { continue }
+        let hue: Hue = .Faint
+        if line.starts_with("+") { out.added += 1; hue = .Added }
+        if line.starts_with("-") { out.removed += 1; hue = .Removed }
+        out.total += 1
+        if all || out.total <= DIFF_ROWS { out.lines.push((line, hue)) }
     }
+    if !all && out.total > DIFF_ROWS { out.lines.truncate(DIFF_ROWS - 1) }
     out
-}
-
-priv fn diff_size(diff: str) -> (u64, u64) {
-    let added: u64 = 0
-    let removed: u64 = 0
-    for l in diff_lines(diff) {
-        if l.starts_with("+") { added += 1 } else if l.starts_with("-") { removed += 1 }
-    }
-    (added, removed)
 }
 
 priv fn elapsed(secs: u64) -> str {

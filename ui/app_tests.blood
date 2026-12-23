@@ -246,6 +246,28 @@ test "Ctrl-O hints appear only while thinking and long diffs are folded" {
     assert r.t.contains("working it out") && r.t.contains("+last") && !r.t.contains("Ctrl-O")
 }
 
+test "only a saved summary releases completed tool output, diffs and their wrapped rows" {
+    let r = rig(80, 24)
+    r.say(.ToolStarted { id: "1", name: "edit", arg: "file" })
+    r.say(.ToolProgress { id: "1", text: "working\nmore\nstill going" })
+    r.key('o', terminal.MOD_CTRL)
+    assert r.t.contains("still going")
+    r.say(.ToolFinished { id: "1", text: "error", diff: "-old\n+new", is_error: true })
+    r.say(.ContextUsed(0))
+    r.draw()
+    assert r.t.contains("+new") && r.t.contains("error") && !r.t.contains("working")
+    r.say(.ContextUsed(900))
+    r.text("the summary")
+    r.say(.Compacted)
+    assert r.a.entries[0].src.is_empty() && r.a.entries[0].diff.is_empty()
+    assert r.a.entries[0].rows() == 0 && r.a.start.used == 0
+    r.draw()
+    assert r.t.contains("edit  file  failed (summarized)") && r.t.contains("the summary")
+    assert !r.t.contains("+new") && !r.t.contains("error")
+    r.key('o', terminal.MOD_CTRL)
+    assert r.a.entries[0].rows() == 1
+}
+
 test "a tool row marks broken arguments without echoing them" {
     let r = rig(80, 24)
     r.say(.ToolStarted { id: "1", name: "bash", arg: omb.agent.main_argument(r#"{"command":"partial"#) })
