@@ -34,6 +34,7 @@ layer EndedJobs(reports: Vec<str>): omb.tools.Jobs {
     fn drain() -> Vec<str> { Shared.with_mutex(left, { mut l => std.mem.take(mut l) }) }
     fn await_report(cancel: std.tasks.CancelToken) -> bool { false }
     fn tend(cancel: std.tasks.CancelToken) {}
+    fn stop_all() { Shared.with_mutex(left, { mut l => l.clear() }) }
 }
 
 fn setup() -> Setup {
@@ -289,6 +290,23 @@ test "a prompt sent while Esc or /new stops a turn runs once in the right sessio
                 assert Asked.requests() == [[user_text("first")], [user_text("first"), user_text("second")]]
                 assert saved.len() == 1
             }
+        }
+    }
+}
+
+test "/new and /loop stop the old session's background jobs without reporting them" {
+    for start in [Command.New, Command.Loop("again")] {
+        provide {
+            std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess,
+            Script([]), NoTools, omb.tools.Jobs.Live("/", 60_000), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+        } {
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+            let started = run_process("1", "bash", r#"{"command":"sleep 60","background":true}"#, "/", source.token())
+            assert started is .Some(job) && job.text.contains("background as job")
+            let _ = play([start.clone()])
+            assert omb.tools.Jobs.wait(1, source.token()).text == "No background jobs are running."
+            assert Asked.requests() == if start is .New { [] } else { [[user_text("again")]] }
         }
     }
 }

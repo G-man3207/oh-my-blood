@@ -150,8 +150,9 @@ priv fn await_command(commands: std.sync.Channel<Command>) -> Option<Command>
     }
 }
 
-/// Forgets the conversation, and anything typed for it that no turn has picked up.
-priv fn Setup.start_over(mut s: Setup) needs { Link } {
+/// Stops the old session's jobs and forgets its conversation and pending messages.
+priv fn Setup.start_over(mut s: Setup) needs { Link, omb.tools.Jobs } {
+    omb.tools.Jobs.stop_all()
     let _ = Link.steering()
     s.session = empty_session(s.cwd)
 }
