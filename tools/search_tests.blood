@@ -21,6 +21,21 @@ test "grep honours .gitignore with its negations and skips binary files" {
     }
 }
 
+test "grep tags work without a read and cover lines outside the match" {
+    provide { std.sys.MemFs } {
+        for changed in [false, true] {
+            let snaps = Snapshots.new()
+            put_file("/w/a", "hit\none\n")?
+            let found = call_tool(mut snaps, "grep", [("pattern", "hit")]).text
+            if changed { put_file("/w/a", "hit\ntwo\n")? }
+            let edit = edit_with(mut snaps, "${found.split("\n")[0]}\nPUT 1.=1:\n+done")
+            assert edit.is_error == changed
+            let expected = if changed { "hit\ntwo\n" } else { "done\none\n" }
+            assert std.sys.Fs.read_text("/w/a")? == expected
+        }
+    }
+}
+
 test "grep stops when its output is full" {
     provide { std.sys.MemFs } {
         let snaps = Snapshots.new()

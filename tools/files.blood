@@ -11,9 +11,9 @@ priv const MAX_LINE: u64 = 1_000
 /// Why a file tool refused, worded for the model.
 priv struct FileError { message: str }
 
-priv struct Snapshot { tag: str, text: str }
+priv struct Snapshot { tag: str, digest: [u8; 32] }
 
-/// Each file as the model last saw it, and what its edits cut into named registers.
+/// Each file's last seen version, and what edits cut into named registers.
 pub struct Snapshots {
     /// By absolute path.
     priv files: Map<str, Snapshot>
@@ -22,16 +22,16 @@ pub struct Snapshots {
 
 pub fn Snapshots.new() -> Snapshots { Snapshots { files: Map.new(), registers: Map.new() } }
 
-/// Remembers `text` as what the model has seen of `path`, and returns its tag.
+/// Even a partial read or grep hit needs a digest of the whole file. Edits read the text again.
 priv fn take_snapshot(mut snaps: Snapshots, path: str, text: str) -> str {
+    let digest = std.hash.blake3(text)
+    let prior = snaps.files.get_view(path)
+    if prior is .Some(old) && old.digest == digest { return old.tag.clone() }
     let hash = std.hash.crc32(text) & 0xffff
-    if snaps.files.get_view(path) is .Some(old) {
-        if old.text == text { return old.tag.clone() }
-        // Two versions of a file must not share a tag, or a stale edit would pass as current.
-        if old.tag == snapshot_tag(hash) { hash ^= 1 }
-    }
+    // Consecutive versions must not share a tag, or a stale edit would pass as current.
+    if prior is .Some(old) && old.tag == snapshot_tag(hash) { hash ^= 1 }
     let tag = snapshot_tag(hash)
-    snaps.files.insert(path.clone(), Snapshot { tag: tag.clone(), text: text.clone() })
+    snaps.files.insert(path.clone(), Snapshot { tag: tag.clone(), digest })
     tag
 }
 
