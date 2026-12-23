@@ -7,7 +7,8 @@ priv struct TaskArgs {
     task: str
 }
 
-pub layer Tools.WithTask: Tools needs { Tools, Link, omb.llm.Llm, omb.tools.Agents, std.tasks.Tasks } {
+pub layer Tools.WithTask(temp: str, background_after_ms: u64): Tools
+    needs { Tools, Workspace, Link, omb.llm.Llm, omb.tools.Agents, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     fn specs() -> Vec<omb.llm.ToolSpec> {
         let all = Tools.specs()
         all.push(omb.llm.ToolSpec {
@@ -25,12 +26,24 @@ pub layer Tools.WithTask: Tools needs { Tools, Link, omb.llm.Llm, omb.tools.Agen
         let .Ok(parsed) = try std.json.decode<TaskArgs>(args) else {
             return omb.tools.Output.error("task needs {\"task\": \"...\"}")
         }
-        provide { Link.Quiet(id.clone()) } { run_subagent(parsed.task, cancel) }
+        provide {
+            omb.tools.Jobs.Live(temp.clone(), background_after_ms), Link.Quiet(id.clone()), Tools.Live
+        } {
+            let over = std.tasks.CancelSource.new()
+            defer over.close()
+            scope {
+                let jobs = fork { omb.tools.Jobs.tend(over.token()) }
+                let result = run_subagent(parsed.task, cancel)
+                over.cancel()
+                std.tasks.Task.join_ok(move jobs)
+                result
+            }
+        }
     }
 }
 
 /// Shows a subagent's work as progress of the call that started it, and keeps it out of the session.
-priv layer Link.Quiet(call_id: str): Link needs { Link } {
+priv layer Link.Quiet(call_id: str): Link needs { Link, omb.tools.Jobs } {
     fn emit(move e: Event) {
         match e {
             .ToolStarted { name, args, .. } => Link.emit(.ToolProgress { id: call_id.clone(), text: "$name $args\n" })
@@ -40,16 +53,19 @@ priv layer Link.Quiet(call_id: str): Link needs { Link } {
     }
     fn record(m: omb.llm.Message) fails { std.sys.IoError } {}
     fn compacted(summary: str) fails { std.sys.IoError } {}
-    fn steering() -> Vec<omb.llm.Message> { [] }
+    fn steering() -> Vec<omb.llm.Message> { [user_text(report) for report in omb.tools.Jobs.drain()] }
     fn config() -> TurnConfig { Link.config() }
 }
 
 priv fn run_subagent(task: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
-    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
+    needs { omb.llm.Llm, Tools, Link, omb.tools.Jobs, std.tasks.Tasks } {
     let history: Vec<omb.llm.Message> = [user_text(task)]
     try {
         let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, cancel)?
+        loop {
+            run_turn(mut history, mut usage, cancel)?
+            if !omb.tools.Jobs.await_report(cancel) { break }
+        }
         omb.tools.Output.ok(history[history.len() - 1].text())
     } catch {
         omb.llm.Error { message, .. } => omb.tools.Output.error("The subagent failed: $message")

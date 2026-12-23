@@ -207,7 +207,7 @@ fn run_session(move r: Ready) -> u8
         omb.agent.Display.Screen(inbox, wake.waker()), omb.agent.Link.Live(config)
         omb.tools.Jobs.Live(std.sys.temp_dir(), BACKGROUND_AFTER_MS), omb.tools.Web.Live
         omb.tools.Agents.Live(home, cwd, std.sys.Process.pid().to_u64())
-        omb.agent.Tools.Live(cwd), omb.agent.Tools.WithTask
+        omb.agent.Workspace.Live(cwd), omb.agent.Tools.Live, omb.agent.Tools.WithTask(std.sys.temp_dir(), BACKGROUND_AFTER_MS)
     } {
         let over = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move over)

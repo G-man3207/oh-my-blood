@@ -8,6 +8,7 @@ layer Shell: omb.tools.Jobs {
     fn eval(call: omb.tools.EvalArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.error("none") }
     fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.error("none") }
     fn drain() -> Vec<str> { [] }
+    fn await_report(cancel: std.tasks.CancelToken) -> bool { false }
     fn tend(cancel: std.tasks.CancelToken) {}
 }
 
