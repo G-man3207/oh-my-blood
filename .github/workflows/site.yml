@@ -1,0 +1,35 @@
+name: site
+
+on:
+  # Repository policy allows only pushes. Check feature branches before merge, not release tags.
+  push:
+    branches: ["**"]
+    paths:
+      - "site/**"
+      - "README.md"
+      - "bench/results.json"
+      - ".github/workflows/site.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm run build
+      - name: Check the static export
+        run: |
+          test -s out/index.html
+          test -s out/icon.svg
+          test -s out/opengraph-image.png
