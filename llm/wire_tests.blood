@@ -85,6 +85,15 @@ test "each provider's errors get the right kind and keep their message" {
     assert codex.kind == .RateLimit && codex.retry_after_ms == 90_000
 }
 
+test "provider error codes are case-insensitive" {
+    assert error_kind(402, "Insufficient_Quota", "") == .RateLimit
+    assert error_kind(0, "RateLimit", "") == .RateLimit
+    assert error_kind(0, "Rate_Limit_Exceeded", "") == .RateLimit
+    assert error_kind(0, "Invalid_API_Key", "") == .Auth
+    assert error_kind(0, "Server_Error", "") == .Overloaded
+    assert error_kind(0, "Invalid_Request", "Service unavailable") == .BadRequest
+}
+
 test "arguments a model broke don't poison later requests" {
     assert valid_args(r#"{"a":[1]}"#) == r#"{"a":[1]}"#
     assert valid_args(r#"{"a":"#) == "{}"
