@@ -92,7 +92,9 @@ priv fn check_section(s: Section, cwd: str, mut snaps: Snapshots, mut clip: Clip
     let path = locate_file(cwd, s.path)?
     if !std.sys.Fs.exists(path)? { fail bad_row(s.row, "${s.path} does not exist. Create files with `write`.") }
     let old = load_text(path, s.path)?
-    let current = if snaps.files.get_view(path) is .Some(seen) { seen.tag == s.tag && seen.text == old } else { false }
+    let current = if snaps.files.get_view(path) is .Some(seen) {
+        seen.tag == s.tag && seen.digest == std.hash.blake3(old)
+    } else { false }
     if !current { fail FileError { message: stale_message(s, old, take_snapshot(mut snaps, path, old)) } }
     let dest_path = ""
     if s.remove || !s.dest.is_empty() {
