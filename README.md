@@ -173,6 +173,8 @@ Each subagent gets its own background jobs. If a command takes more than 60 seco
 
 Agents you run side by side, in the same folder or anywhere else on the computer, can find and message each other: to settle who takes an issue, to take turns on a test machine, or to ask who removed a worktree. A message wakes an idle agent, and you see it in that agent's window. Agents see each other's folder and the start of your last prompt, once you have written to them. Each can send 50 messages before you have to write to it again, so two of them can't keep each other busy forever.
 
+Before listing an agent or sending a message, omb makes `~/.omb/agents` private (`0700`), even if it already exists. Only your account can read or write the listing and inbox files (`0600`). If the folder is a symbolic link or can't be made private, omb skips the listing or message and tells you. If an older agent's inbox isn't private, restart that agent with the latest omb to receive messages.
+
 ## Build from source
 
 You need Clang 16 or newer and [Blood 0.0.19](https://github.com/anomalyco/blood#get-started).
