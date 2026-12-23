@@ -107,23 +107,15 @@ priv fn unified_diff(old: [u8], new: [u8], from: str, to: str) -> str {
     std.bytes.Bytes.into_str_lossy(diff.format_unified(old, new, from, to, 3))
 }
 
-/// Where each line of `text` starts, after any BOM, and then where the last one ends.
-priv fn line_starts(text: str) -> Vec<u64> {
-    let at: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
-    let starts = [at]
-    while at < text.len() {
-        at = std.num.min(std.bytes.find_byte(text, at, text.len(), '\n') + 1, text.len())
-        starts.push(at)
-    }
-    starts
-}
+/// Byte offset of line 1, after any BOM.
+priv fn first_line(text: str) -> u64 { if text.starts_with("\u{feff}") { 3 } else { 0 } }
 
-/// Line `n` of `text`, counted from 1, without its line ending.
-priv fn line_at(text: str, starts: Vec<u64>, n: u64) -> view str {
-    let from = starts[n - 1]
-    let to = starts[n]
-    if to > from && text.byte(to - 1) == '\n' { to -= 1 }
-    if to > from && text.byte(to - 1) == '\r' { to -= 1 }
+priv fn line_count(text: str) -> u64 { diff.line_count(text[first_line(text)..]) }
+
+/// Borrows the next line without its ending and advances `at` past it.
+priv fn next_line(text: str, mut at: u64) -> view str {
+    let from = at
+    let to = std.bytes.next_line(text, mut at)
     text[from..to]
 }
 
@@ -146,14 +138,17 @@ priv fn join_spans(mut spans: Vec<LineSpan>) -> Vec<LineSpan> {
     out
 }
 
-/// Appends lines of `text` until `out` is full, and returns the spans that did not fit.
-priv fn push_lines(mut out: str, text: str, starts: Vec<u64>, spans: Vec<LineSpan>, raw: bool) -> Vec<LineSpan> {
+/// Appends sorted, disjoint spans until `out` is full, and returns what did not fit.
+priv fn push_lines(mut out: str, text: str, spans: Vec<LineSpan>, raw: bool) -> Vec<LineSpan> {
     let begin = out.len()
     let widest = if raw { MAX_SHOWN } else { MAX_LINE }
+    let at = first_line(text)
+    let done: u64 = 0
     for i in 0..spans.len() {
         if i > 0 && !raw { out.push("…\n") }
+        at = diff.advance_lines(text, at, spans[i].from - 1 - done)
         for n in spans[i].from..=spans[i].to {
-            let line: view str = line_at(text, starts, n)
+            let line: view str = next_line(text, mut at)
             if out.len() > begin && out.len() - begin + std.num.min(line.len(), widest) > MAX_SHOWN {
                 let rest: Vec<LineSpan> = [LineSpan { from: n, to: spans[i].to }]
                 for j in i + 1..spans.len() { rest.push(spans[j]) }
@@ -166,6 +161,7 @@ priv fn push_lines(mut out: str, text: str, starts: Vec<u64>, spans: Vec<LineSpa
             push_clipped(mut out, line, widest)
             out.push("\n")
         }
+        done = spans[i].to
     }
     []
 }

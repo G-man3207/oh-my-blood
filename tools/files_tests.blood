@@ -40,6 +40,40 @@ test "snapshots of many files allocate less than one copy of the text" {
     assert snaps.files.len() == 16 && allocated < text.len()
 }
 
+test "small file tool results do not allocate an offset per line" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        let blanks = "\n".repeat(262_144)
+        put_file("/w/a", "${blanks}old")?
+        let args = WriteArgs { path: "a", content: "${blanks}last" }
+        let before = std.perf.heap_bytes()
+        let written = run_write(args, "/w", mut snaps)?
+        let read = call_tool(mut snaps, "read", [("path", "a:2,-1")])
+        let found = call_tool(mut snaps, "grep", [("pattern", "^last$")])
+        let allocated = std.perf.heap_bytes() - before
+        assert written.text.ends_with("replaced, 262145 lines")
+        assert read.text.ends_with("]\n2:\n…\n262145:last\n[262145 lines in all]")
+        assert found.text.ends_with("]\n262145:last\n")
+        // Even with the file buffers, less than one u64 per line.
+        assert allocated < 8 * blanks.len()
+    }
+}
+
+test "the file tools agree on a BOM, empty lines and a final bare CR" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        let empty = call_tool(mut snaps, "write", [("path", "a"), ("content", "\u{feff}")])
+        assert empty.text.ends_with("created, 0 lines")
+        assert call_tool(mut snaps, "read", [("path", "a")]).text.ends_with("[empty file]")
+        assert call_tool(mut snaps, "grep", [("pattern", "^$")]).text == "No matches.\n"
+        let written = call_tool(mut snaps, "write", [("path", "a"), ("content", "\u{feff}one\r\n\ntwo\r")])
+        assert written.text.ends_with("replaced, 3 lines")
+        let read = call_tool(mut snaps, "read", [("path", "a")])
+        assert read.text.ends_with("]\n1:one\n2:\n3:two\n")
+        assert call_tool(mut snaps, "grep", [("pattern", "^.*$")]).text == read.text
+    }
+}
+
 test "a name it does not own is left to others" {
     provide { std.sys.MemFs } {
         let snaps = Snapshots.new()

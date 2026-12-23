@@ -16,6 +16,18 @@ test "every hunk counts lines in the file as read, in any order" {
     }
 }
 
+test "a cut can move the last line to the top without indexing every line" {
+    let blanks = "\n".repeat(65_536)
+    let text = "\u{feff}head\r\n${blanks}tail\r\n"
+    let hunks: Vec<Hunk> = [parse_hunk("CUT 65538.=65538", 1)?, parse_hunk("PUT <1", 2)?]
+    let clip = Clipboard { named: Map.new() }
+    let before = std.perf.heap_bytes()
+    let edited = apply_hunks(text, hunks, mut clip)?
+    let allocated = std.perf.heap_bytes() - before
+    assert edited == "\u{feff}tail\r\nhead\r\n$blanks"
+    assert allocated < 8 * blanks.len()
+}
+
 test "a stale tag changes nothing and shows the current lines" {
     provide { std.sys.MemFs } {
         let snaps = Snapshots.new()
