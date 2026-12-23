@@ -156,6 +156,7 @@ test "a busy provider is asked again, a bad key or a used-up plan is not" {
         let usage = omb.llm.Usage {}
         run_turn(mut history, mut usage, source.token())?
         assert Probe.requests().len() == 3 && history.len() == 2
+        assert Probe.events().contains(.Retrying("scripted. Trying again in 1 s."))
     }
     provide { std.tasks.PoolTasks, Fake([.Fail(.Auth), .Say("never")]) } {
         let source = std.tasks.CancelSource.new()

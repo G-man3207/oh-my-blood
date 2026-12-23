@@ -258,7 +258,7 @@ priv fn ask(cfg: TurnConfig, move messages: Vec<omb.llm.Message>, move tools: Ve
                 let retry = e.kind is .RateLimit | .Overloaded | .Network | .BadReply
                 if !retry || attempt == MAX_RETRIES || e.retry_after_ms > MAX_PAUSE_MS || cancel.is_cancelled() { fail move e }
                 let wait_ms = if e.retry_after_ms > 0 { e.retry_after_ms } else { std.num.min(1000 << attempt, MAX_BACKOFF_MS) }
-                Link.emit(.Notice("${e.message}. Trying again in ${(wait_ms + 999) / 1000} s."))
+                Link.emit(.Retrying("${e.message}. Trying again in ${(wait_ms + 999) / 1000} s."))
                 if cancel.wait_timeout(wait_ms * 1_000_000) { fail cancelled() }
                 continue(attempt + 1)
             }

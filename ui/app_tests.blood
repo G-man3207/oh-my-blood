@@ -70,6 +70,19 @@ test "streamed Markdown appears as it comes and ends like the same text at once"
     assert fast.t.contains("See docs (https://x.y).")
 }
 
+test "a retry starts a fresh reply but an update notice does not split it" {
+    let r = rig(80, 24)
+    r.say(.TurnStarted)
+    r.text("First half")
+    r.say(.Retrying("Trying again in 1 s."))
+    r.text("First half")
+    r.say(.Notice("omb 9 is available."))
+    r.text(" and second half.")
+    r.say(.TurnEnded(omb.llm.Usage {}))
+    r.wait(500)
+    assert r.t.contains("First half\n\n  Trying again in 1 s.\n\n  First half and second half.\n\n  omb 9 is available.")
+}
+
 test "scrolling up stops following and End resumes" {
     let r = rig(40, 20)
     for i in 0..50 { r.text("line $i\n\n") }

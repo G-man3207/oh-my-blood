@@ -19,7 +19,7 @@ test "a subagent starts fresh, reports back and stays out of the session" {
     let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"count files"}"# }
     provide {
         std.tasks.PoolTasks, std.sys.Host, omb.tools.Agents.Live("/h", "/w", 1), TestWorkspace("/w")
-        Fake([.Raw(task), .Call(["a"]), .Say("7 files"), .Say("done")]), Tools.WithTask("/tmp", 60_000)
+        Fake([.Raw(task), .Fail(.Network), .Call(["a"]), .Say("7 files"), .Say("done")]), Tools.WithTask("/tmp", 60_000)
     } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
@@ -29,6 +29,7 @@ test "a subagent starts fresh, reports back and stays out of the session" {
         assert results(history[2]) == ["t: 7 files"]
         assert Probe.recorded() == 3
         let events = Probe.events()
+        assert events.contains(.ToolProgress { id: "t", text: "scripted. Trying again in 1 s.\n" })
         assert events.contains(.ToolProgress { id: "t", text: "a {}\n" })
         assert !events.contains(.Delta(.Text("7 files")))
     }

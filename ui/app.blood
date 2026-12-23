@@ -182,6 +182,10 @@ pub fn App.on_msg(mut a: App, msg: Msg) {
     match event {
         .TurnStarted => if a.since is .None { a.since = .Some(a.now) }
         .Delta { delta } => a.on_delta(delta)
+        .Retrying { text } => {
+            a.close()
+            a.notice(text)
+        }
         .ToolStarted { id, name, args } => {
             a.close()
             let i = a.tool_entry(id, name)
@@ -221,7 +225,7 @@ pub fn App.on_msg(mut a: App, msg: Msg) {
         .Notice { text } => if a.entries.is_empty() {
             a.news = one_line(text)
         } else {
-            a.push(Entry { kind: .Notice, src: clean(text), at: a.now })
+            a.notice(text)
         }
         .Failed { message } => {
             a.end_turn()
@@ -555,7 +559,7 @@ priv fn App.context(mut a: App, arg: str) {
 }
 
 priv fn App.notice(mut a: App, text: str) {
-    a.push(Entry { kind: .Notice, src: text.clone(), at: a.now })
+    a.push(Entry { kind: .Notice, src: clean(text), at: a.now })
 }
 
 /// Works out the open list again after the text or what it is for has changed.
