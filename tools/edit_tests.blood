@@ -157,3 +157,20 @@ test "files are deleted and moved, never onto another file" {
         assert !std.sys.Fs.exists("/w/a")? && !std.sys.Fs.exists("/w/b")?
     }
 }
+
+test "REM and MV refuse a symbolic link to a file outside the workspace" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        std.sys.Fs.make_dir_all("/w")?
+        put_file("/outside/target", "original\n")?
+        std.sys.Fs.symlink("/outside/target", "/w/link")?
+        let tag = tag_of(mut snaps, "link")
+        for op in ["REM", "MV moved"] {
+            let out = edit_with(mut snaps, "[link#$tag]\n$op")
+            assert out.is_error && out.text.contains("is a symbolic link")
+            assert std.sys.Fs.read_link("/w/link")? == "/outside/target"
+            assert std.sys.Fs.read_text("/outside/target")? == "original\n"
+            assert !std.sys.Fs.exists("/w/moved")?
+        }
+    }
+}
