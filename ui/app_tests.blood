@@ -69,6 +69,48 @@ test "streamed Markdown appears as it comes and ends like the same text at once"
     assert fast.t.contains("See docs (https://x.y).")
 }
 
+test "split escapes stay out of every frame of a streamed reply" {
+    let r = rig(60, 20)
+    let src = "\u{1b}[31mred\u{1b}[0m \u{1b}]0;hidden\u{7}and \u{1b}]8;;url\u{1b}\\blue\u{1b}[2J"
+    let prefix = ""
+    for c in src.chars() {
+        let part = std.text.from_scalar(c)
+        prefix.push(part)
+        r.text(part)
+        r.draw()
+        assert r.a.entries[0].src == clean(prefix)
+        assert !r.t.ansi_str().contains("\u{1b}[2J") && !r.t.ansi_str().contains("\u{1b}]")
+    }
+    assert r.t.contains("red and blue")
+    let resumed = App.new(r.a.start.clone(), [omb.llm.Message { role: .Assistant, parts: [.Text(src)] }])
+    assert r.a.entries[0].src == resumed.entries[0].src
+}
+
+test "all split points agree with cleaning a complete sequence" {
+    for src in [
+        "\u{1b}[31mred\u{1b}[0m", "\u{9b}?25l水\t\u{9d}title\u{9c}ok", "\u{1b}Pdata\u{7}more\u{1b}\\end",
+        "\u{1b}(Bx\u{1b}7y", "\u{1b}[1\n2Jx\u{1b}]cut\u{18}y", "\u{1b}\t[z\u{1b}]unfinished"
+    ] {
+        for i in 1..src.len() {
+            if !src.is_char_boundary(i) { continue }
+            let e = Entry { kind: .Reply }
+            let _ = e.append_delta(src[..i])
+            let _ = e.append_delta(src[i..])
+            assert e.src == clean(src)
+        }
+    }
+}
+
+test "unfinished escapes belong only to the entry that started them" {
+    let r = rig(60, 20)
+    r.say(.Delta(.Thinking("why \u{1b}[31")))
+    r.say(.Delta(.Thinking("mnow\u{1b}]0;")))
+    r.text("answer\u{1b}[")
+    r.say(.Retrying("retry"))
+    r.text("again")
+    assert r.a.entries[0].src == "why now" && r.a.entries[1].src == "answer" && r.a.entries[3].src == "again"
+}
+
 test "an open fence previews new text through a resize and formats once it closes" {
     let r = rig(40, 20)
     r.text("# Title\n\n```rust\nlet name = ")
@@ -216,6 +258,10 @@ test "escape sequences in tool output are harmless" {
     r.say(.ToolStarted { id: "1", name: "bash", arg: "cat \u{1b}[2Jx" })
     r.say(.ToolProgress { id: "1", text: "\u{1b}]0;owned\u{7}half \u{1b}[" })
     r.draw()
+    r.say(.ToolProgress { id: "1", text: "31mred\u{1b}]0;" })
+    r.say(.ToolProgress { id: "1", text: "hidden\u{7}!" })
+    r.draw()
+    assert r.t.contains("half red!") && !r.t.ansi_str().contains("hidden")
     r.say(.ToolFinished { id: "1", text: "\u{1b}[2J\u{1b}[31mred\u{1b}[0m \u{202e}txt", diff: "", is_error: false })
     r.key('o', terminal.MOD_CTRL)
     r.wait(500)

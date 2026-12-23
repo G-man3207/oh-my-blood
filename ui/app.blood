@@ -278,18 +278,17 @@ priv fn App.stream(mut a: App, kind: Kind, text: str) {
             i
         }
     }
-    let fresh = clean(text)
+    let bytes = a.entries[i].append_delta(text)
+    if bytes == 0 { return }
     let n = a.arrivals.len()
     if n > 0 && a.arrivals[n - 1].at == a.now {
-        a.arrivals[n - 1].bytes += fresh.len()
+        a.arrivals[n - 1].bytes += bytes
     } else {
         let now = a.now
         a.arrivals.retain { x => x.at + FADE > now }
-        a.arrivals.push(Arrival { bytes: fresh.len(), at: a.now })
+        a.arrivals.push(Arrival { bytes, at: a.now })
     }
     a.fade_until = a.now + FADE
-    a.entries[i].src.push(fresh)
-    a.entries[i].stale = true
 }
 
 /// Ends the reply or thinking that deltas were going to.

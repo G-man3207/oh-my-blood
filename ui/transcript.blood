@@ -19,7 +19,7 @@ priv const PROGRESS_KEPT: u64 = 65_536
 
 pub struct Entry {
     pub kind: Kind
-    /// The message, or what the tool printed. Cleaned, like every string here.
+    /// The message, or what the tool printed. Always safe to draw.
     pub src: str = ""
     pub id: str = ""
     pub name: str = ""
@@ -38,6 +38,7 @@ pub struct Entry {
     pub tail: Vec<ui.tokens.TextLine> = []
     priv stream: Option<Box<md.EventStream>> = .None
     priv fed: u64 = 0
+    priv escape: str = ""
 }
 
 pub fn Entry.rows(e: Entry) -> u64 { e.doc.rows.len() + e.tail.len() }
@@ -46,12 +47,26 @@ pub fn Entry.needs_layout(e: Entry, all: bool, f: Format) -> bool {
     e.stale || e.format != f || ((e.kind is .Tool | .Thinking) && e.expanded != all)
 }
 
+/// Appends only displayable text and returns its byte count for the fade.
+pub fn Entry.append_delta(mut e: Entry, text: str) -> u64 {
+    let before = e.src.len()
+    if e.escape.is_empty() && !terminal.has_term_hazard(text) {
+        e.src.push(text)
+    } else {
+        let chunk = text.replace("\t", "    ")
+        if !e.escape.is_empty() { chunk = "${e.escape}$chunk" }
+        e.escape = omb.tools.pending_escape(chunk)
+        e.src.push(terminal.sanitize(chunk))
+    }
+    if e.src.len() != before { e.stale = true }
+    e.src.len() - before
+}
+
 pub fn Entry.add_progress(mut e: Entry, text: str) {
-    e.src.push(clean(text))
+    let _ = e.append_delta(text)
     if e.src.len() > 2 * PROGRESS_KEPT {
         e.src = e.src[e.src.floor_char_boundary(e.src.len() - PROGRESS_KEPT)..].clone()
     }
-    e.stale = true
 }
 
 /// Brings the rows up to date with the text. `all` shows tool output and finished thinking in full.

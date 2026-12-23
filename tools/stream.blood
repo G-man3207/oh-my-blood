@@ -33,7 +33,11 @@ priv fn push_stream(mut s: Stream, bytes: [u8]) {
     let room = std.num.min(HEAD_BYTES - s.head.len(), bytes.len())
     s.head.push_bytes(bytes[..room])
     s.cut += push_last(mut s.tail, bytes[room..], TAIL_BYTES)
-    let _ = push_last(mut s.live, bytes, LIVE_BYTES)
+    s.live.push_bytes(bytes)
+    if s.live.len() > 2 * LIVE_BYTES {
+        let cut = std.bytes.utf8_safe_prefix_len(s.live, s.live.len() - LIVE_BYTES)
+        consume_live(mut s.live, cut)
+    }
 }
 
 /// All output since the last call. `saved` says where the whole output is, when it is anywhere.
@@ -60,12 +64,12 @@ priv fn take_text(mut s: Stream, saved: str) -> str {
     text
 }
 
-/// New output for the UI, or "" when the last piece is too recent. A half-finished line waits
-/// until nothing more is arriving, so no character or escape sequence is split.
+/// New output for the UI, or "" when the last piece is too recent. An idle process can pause
+/// even in the middle of an escape sequence.
 priv fn take_live(mut s: Stream, idle: bool, now: u64) -> str {
     if s.live.is_empty() || now - s.live_at < LIVE_EVERY_NS { return "" }
     let end: u64 = if idle {
-        s.live.len()
+        std.bytes.utf8_safe_prefix_len(s.live, s.live.len())
     } else {
         match std.bytes.rfind_byte(s.live, '\n') {
             .Some(at) => at + 1
@@ -73,9 +77,50 @@ priv fn take_live(mut s: Stream, idle: bool, now: u64) -> str {
         }
     }
     let text = plain(s.live.view_range(0, end))
-    s.live.consume(end)
+    consume_live(mut s.live, end)
     s.live_at = now
     text
+}
+
+/// Keep just the introducer when either displaying or trimming a partial sequence.
+priv fn consume_live(mut live: std.bytes.Bytes, end: u64) {
+    let prefix = pending_escape(live.view_range(0, end))
+    live.consume(end - prefix.len())
+    for i in 0..prefix.len() { live.set(i, prefix.byte(i)) }
+}
+
+/// The shortest prefix that puts the next chunk in the same escape sequence. `ansi.Pending`
+/// is for whole lines: it doesn't carry a partial ESC, CSI or string terminator.
+pub fn pending_escape(bytes: [u8]) -> str {
+    let at = ansi.find_control(bytes, 0, bytes.len())
+    while at < bytes.len() {
+        let end = ansi.sequence_end(bytes, at)
+        if end == bytes.len() { return escape_tail(bytes[at..]) }
+        at = ansi.find_control(bytes, end, bytes.len())
+    }
+    ""
+}
+
+/// The scanner stopped at the chunk boundary. Check whether it saw the final byte.
+priv fn escape_tail(seq: [u8]) -> str {
+    let last = seq[seq.len() - 1]
+    if last == 0x18 || last == 0x1a { return "" } // CAN or SUB
+    let i: u64 = 1
+    // C0 and DEL can precede the introducer without changing the escape.
+    while i < seq.len() && (seq[i] < 0x20 || seq[i] == 0x7f) { i += 1 }
+    if i == seq.len() { return "\u{1b}" }
+    // UTF-8 C1 controls have the same meaning as ESC followed by 0x40..0x5f.
+    let code = if seq[0] == 0xc2 { seq[i] - 0x40 } else { seq[i] }
+    match code {
+        '[' => if i + 1 == seq.len() || last < 0x40 || last == 0x7f { "\u{1b}[" } else { "" }
+        ']' | 'P' | 'X' | '^' | '_' => {
+            if seq.ends_with("\u{1b}\\") || seq.ends_with("\u{9c}") { return "" }
+            if code != ']' { return "\u{1b}P" }
+            if last == 7 { "" } else { "\u{1b}]" }
+        }
+        // An intermediate byte still needs a final, but can't introduce CSI or OSC.
+        _ => if last < 0x30 || last == 0x7f { "\u{1b} " } else { "" }
+    }
 }
 
 /// Readable text: no escape sequences, valid UTF-8, and only the last state of a line that
