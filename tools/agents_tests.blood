@@ -22,6 +22,73 @@ test "agents find each other, and a message arrives once" {
     }
 }
 
+test "an agent makes a shared folder private and replaces a crashed agent's inbox" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-agents")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.join(".omb/agents")?
+        std.sys.Fs.make_dir_all(dir)?
+        let folder = std.sys.Fs.open(dir, .Read)?
+        defer std.sys.Fs.close_quiet(move folder)
+        std.sys.set_file_mode(folder, 0o755)?
+        let inbox = inbox_path(dir, 1)
+        std.sys.Fs.write_atomic(inbox, "old")?
+        let old = std.sys.Fs.open(inbox, .Read)?
+        defer std.sys.Fs.close_quiet(move old)
+        std.sys.set_file_mode(old, 0o644)?
+
+        provide { Agents.Live(t.path(), "/w", 1) } {
+            Agents.heard_user("first")?
+            assert std.sys.Fs.stat(dir)?.mode & 0o7777 == 0o700
+            assert std.sys.Fs.stat(inbox)?.mode & 0o7777 == 0o600
+            assert std.sys.Fs.stat(inbox)?.len == 0
+            assert std.sys.Fs.size(old)? == 3
+            std.sys.set_file_mode(folder, 0o755)?
+            Agents.heard_user("second")?
+            assert std.sys.Fs.stat(dir)?.mode & 0o7777 == 0o700
+            assert std.sys.Fs.stat(about_path(dir, 1))?.mode & 0o7777 == 0o600
+        }
+    }
+}
+
+test "a live inbox is never replaced or sent messages while shared" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-agents")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".omb/agents/1.inbox")?
+        provide { Agents.Live(t.path(), "/w", 1) } {
+            Agents.heard_user("go")?
+            provide { Agents.Live(t.path(), "/other", 1) } {
+                assert (try Agents.heard_user("duplicate")) is .Err(e) && e.kind is .WouldBlock
+            }
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o644)?
+            provide { Agents.Live(t.path(), "/w2", 2) } {
+                assert Agents.send(1, "private").is_error
+            }
+            assert std.sys.Fs.size(fd)? == 0
+        }
+    }
+}
+
+test "an agent refuses a linked agents folder without changing its target" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-agents")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let target = t.join("shared")?
+        std.sys.Fs.create_dir(target)?
+        let before = std.sys.Fs.stat(target)?.mode
+        std.sys.Fs.create_dir(t.join(".omb")?)?
+        std.sys.Fs.symlink(target, t.join(".omb/agents")?)?
+        provide { Agents.Live(t.path(), "/w", 1) } {
+            assert (try Agents.heard_user("go")) is .Err(_)
+            assert std.sys.Fs.stat(target)?.mode == before
+            assert std.sys.Fs.list(target)?.is_empty()
+        }
+    }
+}
+
 test "a crashed agent is not listed, and its files go" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-agents")?
@@ -29,7 +96,9 @@ test "a crashed agent is not listed, and its files go" {
         let dir = t.join(".omb/agents")?
         provide { Agents.Live(t.path(), "/w", 1) } {
             Agents.heard_user("go")?
-            assert std.sys.Fs.stat(dir)?.mode & 511 == 448
+            assert std.sys.Fs.stat(dir)?.mode & 0o7777 == 0o700
+            assert std.sys.Fs.stat(inbox_path(dir, 1))?.mode & 0o7777 == 0o600
+            assert std.sys.Fs.stat(about_path(dir, 1))?.mode & 0o7777 == 0o600
             std.sys.Fs.write_atomic(about_path(dir, 9), r#"{"cwd":"/x","asked":"y"}"#)?
             std.sys.Fs.write_atomic(inbox_path(dir, 9), "")?
             assert Agents.send(9, "there?").is_error
