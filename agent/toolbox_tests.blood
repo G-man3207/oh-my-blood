@@ -56,6 +56,52 @@ test "only write and edit run then and return its output" {
     }
 }
 
+test "a failed then check keeps the change but skips later calls in the same reply" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-then")?
+        defer t.close_quiet()
+        provide {
+            omb.tools.Jobs.Live(t.path().clone(), 60_000), omb.tools.Agents.Live(t.path(), t.path(), 1), Display.Kept, Link.Live(test_config())
+            NoWeb, omb.auth.Creds.Fixed(""), Workspace.Live(t.path()), Tools.Live
+        } {
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+            let before = Tools.run("setup", "write", r#"{"path":"a.txt","content":"before\n","then":""}"#, source.token())
+            assert !before.is_error
+            let header = before.text.split(" ")[0]
+            let input = std.json.encode("$header\nPUT 1.=1:\n+after")
+            let changes: Vec<omb.llm.Part> = [
+                .ToolCall { id: "change", name: "write", args: r#"{"path":"b.txt","content":"after\n","then":"false"}"# }
+                .ToolCall { id: "change", name: "edit", args: "{\"input\":$input,\"then\":\"false\"}" }
+            ]
+            for change in move changes {
+                let calls: Vec<omb.llm.Part> = [
+                    move change
+                    .ToolCall { id: "cmd", name: "bash", args: r#"{"command":"touch ran"}"# }
+                    .ToolCall { id: "next", name: "write", args: r#"{"path":"ran","content":"later","then":""}"# }
+                ]
+                provide { Fake([.Batch(calls), .Say("done")]) } {
+                    // Keep the scripted model and event probe, but replace Fake's tools with the live ones.
+                    provide { Tools.Live } { let _ = ask_for_task(source.token())? }
+                    assert Probe.events().any({ e =>
+                        e is .ToolFinished { id: "change", is_error: true, text, .. } && text.ends_with("[exit code 1]")
+                    })
+                    let parts = Probe.requests()[1][2].parts
+                    assert parts[0] is .ToolResult { id: "change", is_error: true, .. }
+                    let skipped = "Not run: an edit before it, or its check, failed."
+                    assert parts.view_of()[1..] == [
+                        omb.llm.Part.ToolResult { id: "cmd", text: skipped.clone(), is_error: true }
+                        .ToolResult { id: "next", text: skipped, is_error: true }
+                    ]
+                }
+            }
+            assert std.sys.Fs.read_text(t.join("a.txt"))? == "after\n"
+            assert std.sys.Fs.read_text(t.join("b.txt"))? == "after\n"
+            assert !std.sys.Fs.exists(t.join("ran"))?
+        }
+    }
+}
+
 layer NoWeb: omb.tools.Web {
     fn send(req: http.ClientRequest, local: bool, cancel: std.tasks.CancelToken) -> omb.tools.WebReply {
         assert false

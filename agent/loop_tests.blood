@@ -3,6 +3,7 @@ namespace omb.agent
 enum Step {
     Say { text: str }
     Call { names: Vec<str> }
+    Batch { parts: Vec<omb.llm.Part> }
     Raw { part: omb.llm.Part }
     /// A reply that reports a nearly full context along with its tool call.
     CallWhenFull { name: str }
@@ -36,6 +37,7 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
                 omb.llm.Reply { parts: [.Text(text.clone())], usage: omb.llm.Usage { input: 10 }, stop: .End }
             }
             .Call(names) => omb.llm.Reply { parts: calls_of(names), usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
+            .Batch(parts) => omb.llm.Reply { parts: parts.clone(), usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
             .Raw(part) => {
                 if part is .ToolCall { id, args, .. } { let _ = out.send(.ToolArgs { id: id.clone(), json: args.clone() }) }
                 omb.llm.Reply { parts: [part.clone()], usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
