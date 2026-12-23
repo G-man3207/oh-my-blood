@@ -103,7 +103,12 @@ test "a subagent gets a slow command's result even if it answers before the job 
     }
 }
 
-test "nearer instruction files come last and plugin text is included" {
-    let p = system_prompt(PromptInput { files: [("/AGENTS.md", "far"), ("/w/AGENTS.md", "near")], skills: [], plugins: ["be lazy"] })
+test "the prompt lists skills and plugin text and puts nearer instructions last" {
+    let p = system_prompt(omb.store.Context {
+        files: [omb.store.ContextFile { path: "/AGENTS.md", text: "far" }, omb.store.ContextFile { path: "/w/AGENTS.md", text: "near" }]
+        skills: [omb.store.Skill { name: "deploy", path: "/skills/deploy/SKILL.md", description: "Ship it." }]
+        prompts: [omb.store.ContextFile { path: "/plugin/PROMPT.md", text: "be lazy" }]
+    })
+    assert p.contains("- deploy (/skills/deploy/SKILL.md): Ship it.\n")
     assert p.find("far")? < p.find("near")? && p.contains("be lazy")
 }

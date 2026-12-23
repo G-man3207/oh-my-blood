@@ -105,7 +105,7 @@ priv fn claude_sign_in() needs { std.sys.Process } fails { omb.llm.Error } {
 }
 
 priv fn auth_method(status: std.sys.Output) -> str {
-    text_field(std.json.Value.parse(status.stdout) ?? .Null, "authMethod")
+    omb.llm.json_text(std.json.Value.parse(status.stdout) ?? .Null, "authMethod")
 }
 
 priv fn check_claude(status: std.sys.Output) fails { omb.llm.Error } {
@@ -323,13 +323,13 @@ priv fn bad_tokens(provider: str) -> omb.llm.Error {
 /// `account_id` are the values from before.
 priv fn read_tokens(provider: str, reply: std.json.Value, refresh: str, account_id: str) -> Stored
     needs { std.sys.Clock } fails { omb.llm.Error } {
-    let access = text_field(reply, "access_token")
-    let next = text_field(reply, "refresh_token")
+    let access = omb.llm.json_text(reply, "access_token")
+    let next = omb.llm.json_text(reply, "refresh_token")
     if next.is_empty() { next = refresh.clone() }
     if access.is_empty() || next.is_empty() { fail bad_tokens(provider) }
     let account = ""
     if provider == "openai-codex" {
-        account = chatgpt_account(access) ?? chatgpt_account(text_field(reply, "id_token")) ?? account_id.clone()
+        account = chatgpt_account(access) ?? chatgpt_account(omb.llm.json_text(reply, "id_token")) ?? account_id.clone()
         if account.is_empty() { fail denied("This ChatGPT login has no account that can use Codex.") }
     }
     let seconds: u64 = 3600
@@ -342,10 +342,6 @@ priv fn read_tokens(provider: str, reply: std.json.Value, refresh: str, account_
     }
 }
 
-priv fn text_field(v: std.json.Value, key: str) -> str {
-    if v.get_view(key) is .Some(field) { field.as_str() ?? "" } else { "" }
-}
-
 /// The ChatGPT account named in a token's claims. The token came straight from OpenAI over TLS, so
 /// its signature isn't checked.
 priv fn chatgpt_account(jwt: str) -> Option<str> {
@@ -356,6 +352,6 @@ priv fn chatgpt_account(jwt: str) -> Option<str> {
     } catch {
         std.Malformed { .. } | std.json.Bad { .. } => return .None
     }
-    let account = text_field(claims.get_view("https://api.openai.com/auth")?, "chatgpt_account_id")
+    let account = omb.llm.json_text(claims.get_view("https://api.openai.com/auth")?, "chatgpt_account_id")
     if account.is_empty() { .None } else { .Some(account) }
 }

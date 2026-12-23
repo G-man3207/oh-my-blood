@@ -15,7 +15,7 @@ priv fn rig(cols: u16, rows: u16) -> Rig {
         branch: "main"
         model: model("alpha", [])
         effort: .High
-        models: [model("alpha", []), model("beta", [.Low, .High])]
+        models: [model("alpha", []), model("beta", [.Low, .High, .Off])]
         commands: ["review"]
         motion: true
         compact_at: .Percent(80)
@@ -146,7 +146,7 @@ test "the model picker filters, asks for an effort and sends SetModel" {
     assert !r.t.contains("  alpha   acme") && r.t.contains("  beta   acme")
     r.key(terminal.KEY_ENTER, 0)
     r.key(terminal.KEY_DOWN, 0)
-    assert r.sent().is_empty() && r.t.contains("  low\n  high")
+    assert r.sent().is_empty() && r.t.contains("  low\n  high\n  off")
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.SetModel { provider: "acme", id: "beta", effort: .High }]
     r.say(.ModelChanged { model: model("beta", []), effort: .Low })

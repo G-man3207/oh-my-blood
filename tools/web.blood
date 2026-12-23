@@ -298,8 +298,8 @@ priv fn read_search_reply(p: SearchProvider, reply: WebReply) -> SearchResult fa
 /// The code in an error reply, as " (code)", or "".
 priv fn error_code(body: std.json.Value) -> str {
     let .Some(e) = body.get_view("error") else { return "" }
-    let code = json_text(e, "code")
-    if code.is_empty() { code = json_text(e, "type") }
+    let code = omb.llm.json_text(e, "code")
+    if code.is_empty() { code = omb.llm.json_text(e, "type") }
     if code.is_empty() { "" } else { " ($code)" }
 }
 
@@ -312,7 +312,7 @@ priv fn read_responses_search(body: [u8]) -> SearchResult fails { SearchFailed }
         let next = parser.step(body, mut at) catch { http.BadReply { .. } => fail SearchFailed { why: "it sent a broken reply" } }
         let .Some(ev) = next else { break }
         let v = std.json.Value.parse(ev.data) ?? std.json.Value.Null
-        let kind = json_text(v, "type")
+        let kind = omb.llm.json_text(v, "type")
         if kind == "error" { fail SearchFailed { why: "it stopped with an error${error_code(v)}" } }
         if kind == "response.failed" {
             let code = if v.get_view("response") is .Some(failed) { error_code(failed) } else { "" }
@@ -320,16 +320,16 @@ priv fn read_responses_search(body: [u8]) -> SearchResult fails { SearchFailed }
         }
         if kind != "response.output_item.done" { continue }
         let .Some(item) = v.get_view("item") else { continue }
-        let what = json_text(item, "type")
+        let what = omb.llm.json_text(item, "type")
         if what == "web_search_call" {
             r.searched = true
             if item.get_view("action") is .Some(action) { add_sources(mut r.found, action, "sources") }
-        } else if what == "message" && json_text(item, "phase") != "commentary" {
+        } else if what == "message" && omb.llm.json_text(item, "phase") != "commentary" {
             let .Some(parts) = item.get_view("content") else { continue }
             for i in 0..parts.len() {
                 let .Some(part) = parts.at_view(i) else { break }
                 if !r.answer.is_empty() { r.answer.push("\n\n") }
-                r.answer.push(json_text(part, "text"))
+                r.answer.push(omb.llm.json_text(part, "text"))
                 add_sources(mut r.cited, part, "annotations")
             }
         }
@@ -339,21 +339,21 @@ priv fn read_responses_search(body: [u8]) -> SearchResult fails { SearchFailed }
 
 priv fn read_anthropic_search(body: [u8]) -> SearchResult fails { SearchFailed } {
     let v = std.json.Value.parse_bytes(body) catch { std.json.Bad { .. } => fail SearchFailed { why: "it sent a broken reply" } }
-    if json_text(v, "stop_reason") == "refusal" { fail SearchFailed { why: "it declined the query" } }
+    if omb.llm.json_text(v, "stop_reason") == "refusal" { fail SearchFailed { why: "it declined the query" } }
     let r = SearchResult {}
     let .Some(blocks) = v.get_view("content") else { return r }
     let after_text = false
     for i in 0..blocks.len() {
         let .Some(block) = blocks.at_view(i) else { break }
-        let kind = json_text(block, "type")
+        let kind = omb.llm.json_text(block, "type")
         if kind == "text" {
             // Citations split one paragraph into several blocks.
             if !r.answer.is_empty() && !after_text { r.answer.push("\n\n") }
-            r.answer.push(json_text(block, "text"))
+            r.answer.push(omb.llm.json_text(block, "text"))
             add_sources(mut r.cited, block, "citations")
         } else if kind == "web_search_tool_result" {
             // A failed search has one error here instead of a list.
-            let error = if block.get_view("content") is .Some(c) { json_text(c, "error_code") } else { "" }
+            let error = if block.get_view("content") is .Some(c) { omb.llm.json_text(c, "error_code") } else { "" }
             if !error.is_empty() { fail SearchFailed { why: "its search failed ($error)" } }
             r.searched = true
             // What came before was the model saying that it will search.
@@ -365,18 +365,14 @@ priv fn read_anthropic_search(body: [u8]) -> SearchResult fails { SearchFailed }
     r
 }
 
-priv fn json_text(v: std.json.Value, key: str) -> str {
-    if v.get_view(key) is .Some(found) { found.as_str() ?? "" } else { "" }
-}
-
 /// Adds each item of the list `key` that has a web address.
 priv fn add_sources(mut out: Vec<SearchSource>, v: std.json.Value, key: str) {
     let .Some(items) = v.get_view(key) else { return }
     for i in 0..items.len() {
         let .Some(item) = items.at_view(i) else { return }
-        let url = json_text(item, "url")
+        let url = omb.llm.json_text(item, "url")
         if !url.starts_with("https://") && !url.starts_with("http://") { continue }
-        out.push(SearchSource { title: std.text.join(json_text(item, "title").split_whitespace(), " "), url })
+        out.push(SearchSource { title: std.text.join(omb.llm.json_text(item, "title").split_whitespace(), " "), url })
     }
 }
 

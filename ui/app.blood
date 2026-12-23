@@ -585,7 +585,10 @@ priv fn App.refresh(mut a: App) {
             for m in a.start.models { all.push(Choice { label: model_name(m), note: one_line(m.provider), at: all.len() }) }
         }
         .Effort { model } => {
-            for e in a.start.models[model].efforts { all.push(Choice { label: effort_name(e), at: all.len() }) }
+            for e in a.start.models[model].efforts {
+                let label = if e is .Off { "off" } else { omb.llm.effort_name(e) }
+                all.push(Choice { label, at: all.len() })
+            }
         }
     }
     if query.is_empty() { a.choices = move all; return }
@@ -595,18 +598,6 @@ priv fn App.refresh(mut a: App) {
 }
 
 priv fn model_name(m: omb.llm.Model) -> str { one_line(if m.name.is_empty() { m.id } else { m.name }) }
-
-priv fn effort_name(e: omb.llm.Effort) -> str {
-    match e {
-        .Off => "off"
-        .Minimal => "minimal"
-        .Low => "low"
-        .Medium => "medium"
-        .High => "high"
-        .Xhigh => "xhigh"
-        .Max => "max"
-    }
-}
 
 // ── time ────────────────────────────────────────────────────────────────────────────────────
 
