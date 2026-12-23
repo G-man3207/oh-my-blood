@@ -252,6 +252,65 @@ test "an unexpectedly large tool result triggers a summary without running the t
     }
 }
 
+test "a split summary sends a lone image with whichever excerpt names it" {
+    let image = omb.llm.Part.Image { mime: "image/png", data: "aW1n" }
+    for side in 0..2 {
+        provide { std.tasks.PoolTasks, Fake([.Say("first"), .Say("both")]) } {
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+            let message = user_text("x".repeat(2400))
+            message.parts.insert(side, image.clone())?
+            let _ = summarize_in_parts(test_config(), [message], source.token())?
+            let asked = Probe.requests()
+            assert asked.len() == 2
+            for i in 0..2 {
+                let excerpt = asked[i][i]
+                assert excerpt.text().contains("[image 1, attached below]") == (i == side)
+                assert excerpt.parts.contains(image) == (i == side)
+            }
+        }
+    }
+}
+
+test "a split summary keeps the image at the midpoint whole and the attachments in order" {
+    provide { std.tasks.PoolTasks, Fake([.Say("first"), .Say("both")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let padding = "x".repeat(1200)
+        let history = [omb.llm.Message { role: .User, parts: [
+            .Text(padding.clone())
+            .Image { mime: "image/png", data: "YQ==" }
+            .Image { mime: "image/png", data: "Yg==" }
+            .Image { mime: "image/png", data: "Yw==" }
+            .Text(padding)
+        ] }]
+        let _ = summarize_in_parts(test_config(), history, source.token())?
+        let asked = Probe.requests()
+        assert asked[0][0].text().ends_with("[image 1, attached below]\n[image 2, attached below]\n")
+        assert asked[0][0].parts.view_of()[1..] == history[0].parts.view_of()[1..3]
+        assert asked[1][1].text().contains("[image 3, attached below]")
+        assert asked[1][1].parts.view_of()[1..] == history[0].parts.view_of()[3..4]
+    }
+}
+
+test "a short excerpt that overflows again splits between its images" {
+    let script: Vec<Step> = [.Fail(.ContextOverflow), .Say("first"), .Fail(.ContextOverflow), .Say("second"), .Say("all")]
+    provide { std.tasks.PoolTasks, Fake(script) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let history = [omb.llm.Message { role: .User, parts: [
+            .Text("Literal [image 1, attached below]\n${"€".repeat(100)}")
+            .Image { mime: "image/png", data: "YQ==" }
+            .Image { mime: "image/png", data: "Yg==" }
+        ] }]
+        let _ = summarize_in_parts(test_config(), history, source.token())?
+        let asked = Probe.requests()
+        assert asked[1][0].parts.len() == 1
+        assert asked[3][1].text().ends_with("[image 1, attached below]\n") && asked[3][1].parts[1] == history[0].parts[1]
+        assert asked[4][1].text().contains("[image 2, attached below]") && asked[4][1].parts[1] == history[0].parts[2]
+    }
+}
+
 test "an overflow while summarizing leaves history intact if a later piece fails" {
     provide { std.tasks.PoolTasks, Fake([.CallWhenFull("a"), .Fail(.ContextOverflow), .Say("partial"), .Fail(.Auth)]) } {
         let source = std.tasks.CancelSource.new()
