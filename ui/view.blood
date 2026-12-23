@@ -186,7 +186,9 @@ priv fn App.draw_menu(a: App, mut v: tui.View<Msg>) {
     for c in a.choices { wide = std.num.max(wide, ui.tokens.str_width_with(c.label, a.format.method)) }
     for i in first..std.num.min(first + a.menu_rows, a.choices.len()) {
         let g = v.open_rich(ROW)
-        v.span("  ${a.choices[i].label}", a.ink(if i == a.selected { .Red } else { .Soft }))
+        let selected = i == a.selected
+        let marker = if !selected { " " } else if a.ascii { ">" } else { "›" }
+        v.span("$marker ${a.choices[i].label}", a.ink(if selected { .Red } else { .Soft }))
         if !a.choices[i].note.is_empty() {
             v.span(" ".repeat(wide + 3 - ui.tokens.str_width_with(a.choices[i].label, a.format.method)))
             v.span(a.choices[i].note, a.ink(.Faint))

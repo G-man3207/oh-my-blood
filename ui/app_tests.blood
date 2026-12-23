@@ -240,13 +240,14 @@ test "Up recalls a prompt and Down brings back the draft" {
 test "the model picker filters, asks for an effort and sends SetModel" {
     let r = rig(60, 24)
     r.write("/mod")
+    assert r.t.contains("› model")
     r.key(terminal.KEY_ENTER, 0)
-    assert r.t.contains("alpha") && r.t.contains("beta")
+    assert r.t.contains("› alpha   acme\n  beta    acme")
     r.write("bet")
-    assert !r.t.contains("  alpha   acme") && r.t.contains("  beta   acme")
+    assert !r.t.contains("alpha   acme") && r.t.contains("› beta   acme")
     r.key(terminal.KEY_ENTER, 0)
     r.key(terminal.KEY_DOWN, 0)
-    assert r.sent().is_empty() && r.t.contains("  low\n  high\n  off")
+    assert r.sent().is_empty() && r.t.contains("  low\n› high\n  off")
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.SetModel { provider: "acme", id: "beta", effort: .High }]
     r.say(.ModelChanged { model: model("beta", []), effort: .Low })
@@ -301,7 +302,9 @@ test "the README lists every built-in slash command in the key table" {
 
 test "Tab completes /login without running it and Enter only shows a reminder" {
     let r = rig(60, 24)
+    r.t.rt.caps.glyphs = .Ascii
     r.write("/log")
+    assert r.t.contains("> login")
     r.key(terminal.KEY_TAB, 0)
     assert r.a.composer.input.text() == "/login " && r.a.entries.is_empty()
     r.key(terminal.KEY_ENTER, 0)
@@ -378,6 +381,7 @@ test "Enter answers with the selected option unless an answer was typed" {
     let r = rig(60, 24)
     r.say(.Ask { id: "q1", question: "Which?", options: ["red", "blue"] })
     r.key(terminal.KEY_DOWN, 0)
+    assert r.t.contains("  1  red\n› 2  blue")
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.Answer { id: "q1", text: "blue" }]
     r.say(.Ask { id: "q2", question: "How many?", options: ["one", "two"] })
