@@ -3,11 +3,18 @@ namespace omb.ui
 
 priv const PASTE_LINES: u64 = 8
 priv const PASTE_BYTES: u64 = 1000
+priv const PASTE_PREFIX: str = "[paste "
+
+priv struct Paste {
+    text: str
+    lines: u64
+    label: str = ""
+}
 
 pub struct Composer {
     pub input: tui.TextInputState = tui.TextInputState.multiline()
     /// What the labels in the text stand for.
-    priv pastes: Vec<str> = []
+    priv pastes: Vec<Paste> = []
     pub history: Vec<str> = []
     /// Where Up and Down are in `history`; its length means the draft.
     priv at: u64 = 0
@@ -40,40 +47,36 @@ pub fn Composer.wrapped(c: Composer, width: u64, method: ui.tokens.WidthMethod) 
     out
 }
 
-priv fn label(n: u64, text: str) -> str { "[paste ${n + 1}: ${text.lines().len()} lines]" }
-
 pub fn Composer.paste(mut c: Composer, raw: str) {
-    let text = clean(raw.replace("\r\n", "\n").replace("\r", "\n"))
-    if text.lines().len() > PASTE_LINES || text.len() > PASTE_BYTES {
-        let _ = c.input.insert(label(c.pastes.len(), text))
-        c.pastes.push(move text)
+    let text = if raw.contains("\r") {
+        clean(raw.replace("\r\n", "\n").replace("\r", "\n"))
+    } else { clean(raw) }
+    let paste = Paste { lines: diff.line_count(text), text: move text }
+    if paste.lines > PASTE_LINES || paste.text.len() > PASTE_BYTES {
+        paste.label = "$PASTE_PREFIX${c.pastes.len() + 1}: ${paste.lines} lines]"
+        let _ = c.input.insert(paste.label)
+        c.pastes.push(move paste)
     } else {
-        let _ = c.input.insert(text)
+        let _ = c.input.insert(paste.text)
     }
 }
 
-/// `text` with every paste label replaced by what was pasted.
+/// A label can be edited. Its number selects a paste, but only an exact match expands.
 pub fn Composer.expand(c: Composer, text: str) -> str {
     let out = ""
     let at: u64 = 0
-    while at < text.len() {
-        let start = text.find_from("[paste ", at) ?? text.len()
+    while text.find_sub_in(at, text.len(), PASTE_PREFIX) is .Some(start) {
         out.push(text[at..start])
-        at = start
-        if start == text.len() { break }
-        for i in 0..c.pastes.len() {
-            let mark = label(i, c.pastes[i])
-            if text[start..].starts_with(mark) {
-                out.push(c.pastes[i])
-                at = start + mark.len()
-                break
-            }
-        }
-        if at == start {
-            out.push("[")
-            at += 1
+        at = start + PASTE_PREFIX.len()
+        let n = std.bytes.parse_u64(text, 10, mut at) ?? 0
+        if n > 0 && c.pastes.get_view(n - 1) is .Some(paste) && text.matches_at(start, paste.label) {
+            out.push(paste.text)
+            at = start + paste.label.len()
+        } else {
+            out.push(text[start..at])
         }
     }
+    out.push(text[at..])
     out
 }
 

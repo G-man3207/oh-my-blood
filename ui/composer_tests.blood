@@ -1,0 +1,50 @@
+namespace omb.ui
+
+test "eight lines and 1000 bytes after newline normalization stay inline" {
+    let c = Composer {}
+    let row = "x".repeat(124)
+    c.paste("$row\r\n".repeat(8))
+    assert c.input.text() == "$row\n".repeat(8)
+}
+
+test "pasting and expanding many short lines does not allocate a string per line" {
+    let c = Composer {}
+    let text = "x\n".repeat(131_072)
+    let before = std.perf.heap_bytes()
+    c.paste(text)
+    let shown = c.input.text()
+    let expanded = c.expand(shown)
+    let allocated = std.perf.heap_bytes() - before
+    assert shown == "[paste 1: 131072 lines]" && expanded == text
+    // Even one Vec<str> would take 24 bytes per two-byte line.
+    assert allocated < 8 * text.len()
+}
+
+test "a long single line is stored once and skipped when expanding another paste" {
+    let c = Composer {}
+    let long = "x".repeat(262_144)
+    let before = std.perf.heap_bytes()
+    c.paste(long)
+    let pasted = std.perf.heap_bytes() - before
+    assert c.take() == "[paste 1: 1 lines]"
+    assert pasted < 2 * long.len()
+
+    let rows = "b\n".repeat(9)
+    c.paste(rows)
+    let start = std.perf.heap_bytes()
+    let expanded = c.expand(c.input.text())
+    let allocated = std.perf.heap_bytes() - start
+    assert expanded == rows
+    assert allocated < long.len()
+}
+
+test "only exact paste labels expand, in prompt order and without recursion" {
+    let c = Composer {}
+    let tail = "${"\n".repeat(8)}[paste 1: 9 lines]"
+    for i in 1..=10 { c.paste("$i$tail") }
+    let literal = "[paste 0: 9 lines][paste 01: 9 lines][paste 11: 9 lines][paste 1: 2 lines]"
+    assert c.expand(literal) == literal
+    let broken = "[paste 18446744073709551616: [paste "
+    let prompt = "$broken[paste 10: 9 lines]水[paste 1: 9 lines][paste 10: 9 lines]"
+    assert c.expand(prompt) == "${broken}10${tail}水1${tail}10$tail"
+}
