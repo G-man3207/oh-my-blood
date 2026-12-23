@@ -184,11 +184,12 @@ priv fn says_any(text: str, words: [str]) -> bool {
     false
 }
 
-priv fn error_kind(status: u64, code: str, message: str) -> ErrorKind {
+priv fn error_kind(status: u64, raw_code: str, message: str) -> ErrorKind {
     let limited = status == 429 || status == 402
-    let text = std.text.ascii_lower_str("$code $message")
+    let code = std.text.ascii_lower_str(raw_code)
+    let text = "$code ${std.text.ascii_lower_str(message)}"
     if status == 413 || (!limited && says_any(text, OVERFLOW)) { return .ContextOverflow }
-    if status == 429 || says_any(code, ["rate_limit", "usage_limit", "insufficient_quota"]) { return .RateLimit }
+    if status == 429 || says_any(code, ["rate_limit", "ratelimit", "usage_limit", "insufficient_quota"]) { return .RateLimit }
     // xAI answers a wrong key with a plain 400.
     if status == 401 || status == 403 || says_any(code, ["authentication", "permission", "invalid_api_key"]) || text.contains("incorrect api key") {
         return .Auth
