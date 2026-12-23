@@ -255,6 +255,37 @@ test "a failed turn keeps the prompt and lets the user go on" {
     }
 }
 
+priv layer FailToolResults: Link needs { Link } {
+    fn record(m: omb.llm.Message) fails { std.sys.IoError } {
+        if m.parts.any({ p => p is .ToolResult { .. } }) { fail std.sys.io(.Denied, "/session") }
+        Link.record(m)?
+    }
+    ..
+}
+
+test "a failed tool result save leaves every call answered in the next request" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Fake([.Call(["a", "b"]), .Say("done")]), EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept
+    } {
+        provide { Link.Live(test_config()), FailToolResults } {
+            let seen = play([say("first"), say("again")])
+            assert seen.contains(.Failed("Can't save the session. /session: Permission denied"))
+            assert seen[seen.len() - 1] is .TurnEnded { .. }
+            let asked = Probe.requests()
+            assert asked.len() == 2 && asked[1] == [
+                user_text("first")
+                omb.llm.Message { role: .Assistant, parts: calls_of(["a", "b"]) }
+                omb.llm.Message { role: .User, parts: [
+                    .ToolResult { id: "id-a", text: "ran a", is_error: false }
+                    .ToolResult { id: "id-b", text: "ran b", is_error: false }
+                ] }
+                user_text("again")
+            ]
+        }
+    }
+}
+
 test "a loop starts fresh each round, switches models and ends when a round fails" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
