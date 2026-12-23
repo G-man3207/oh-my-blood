@@ -81,7 +81,10 @@ priv const ROW: tui.TextOptions = tui.TextOptions { width: .Fill, height: .Fixed
 pub fn App.draw(a: App, mut v: tui.View<Msg>) {
     v.col(tui.Box.fill()) { mut v =>
         v.col(tui.Box { width: .Fill, height: tui.Sizing.fixed(a.view_rows.to_u16()), clip: true }) { mut v =>
-            if a.entries.is_empty() { a.draw_intro(mut v) } else { a.draw_transcript(mut v) }
+            if a.entries.len() == a.startup_notices && a.list.total_rows() <= a.view_rows.saturating_sub(2).to_i64() {
+                a.draw_intro(mut v)
+            }
+            a.draw_transcript(mut v)
         }
         if a.airy { blank(mut v) }
         if a.menu_rows > 0 {
@@ -101,7 +104,6 @@ priv fn App.ink(a: App, hue: Hue) -> tui.Style { a.palette.style(Ink { hue }, 25
 priv fn App.draw_intro(a: App, mut v: tui.View<Msg>) {
     v.rich(ROW) { mut v => v.span("  oh my blood", a.palette.style(Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }, 255)) }
     v.rich(ROW) { mut v => v.span("  / commands   esc stop   ctrl-o expand   ctrl-c twice to quit", a.ink(.Faint)) }
-    if !a.news.is_empty() { v.rich(ROW) { mut v => v.span("  ${a.news}", a.ink(.Soft)) } }
 }
 
 priv fn App.draw_transcript(a: App, mut v: tui.View<Msg>) {
