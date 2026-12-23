@@ -28,7 +28,10 @@ pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.T
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if Workspace.file(name, args, cancel) is .Some(o) { return run_then(id, args, move o, cancel) }
+        if Workspace.file(name, args, cancel) is .Some(o) {
+            if name == "edit" || name == "write" { return run_then(id, args, move o, cancel) }
+            return move o
+        }
         if run_process(id, name, args, cancel) is .Some(o) { return move o }
         Workspace.web_or_ask(id, name, args, cancel)
     }
