@@ -19,7 +19,7 @@ pub layer Llm.Live(temp: str): Llm needs {
         }
         let cred = omb.auth.Creds.resolve(req.model.provider)?
         // `http.Tls` and `Tasks` aren't shareable, so a shareable layer has to bring its own.
-        provide { std.tasks.Tasks.Deterministic, http.tls.Live } {
+        provide { std.tasks.Tasks.Deterministic, http.tls.Live, ProviderLookup } {
             try {
                 exchange(req, cred, out, cancel)?
             } catch {
@@ -38,8 +38,7 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
     fails { Error }
 {
     let call = http_request(req, cred)?
-    let local = is_local(req.model.base_url)
-    let config = http.StreamConfig { allow_http: local, allow_private_ips: local }
+    let config = stream_config(call.url)
     let s = try {
         http.HttpStream.open_with_cancel(call, config, cancel)?
     } catch {
@@ -124,10 +123,24 @@ priv fn http_request(req: Request, cred: omb.auth.Cred) -> http.ClientRequest fa
     }
 }
 
-/// Whether a base URL names this machine or a private network, as a local model's does.
-priv fn is_local(base_url: str) -> bool {
-    let url = http.parse_url(base_url) ?? return false
-    url.host == "localhost" || http.is_private(url.host)
+/// A provider on a private network still needs HTTPS to keep the key off the wire.
+priv fn stream_config(url: str) -> http.StreamConfig {
+    let parsed = http.parse_url(url) ?? return http.StreamConfig {}
+    let host: view str = if parsed.host.starts_with("[") { parsed.host[1..parsed.host.len() - 1] } else { parsed.host }
+    let loopback = match http.parse_ip(host) {
+        .Some(.V4 { addr }) => addr >> 24 == 127
+        .Some(.V6 { hi, lo }) => hi == 0 && lo == 1
+        .None => host == "localhost"
+    }
+    http.StreamConfig { allow_http: loopback, allow_private_ips: loopback || http.is_private(host) }
+}
+
+/// Don't let DNS send a request for localhost off this machine.
+priv layer ProviderLookup: http.HostLookup needs { http.HostLookup } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host == "localhost" { return ["127.0.0.1"] }
+        http.HostLookup.resolve(host)?
+    }
 }
 
 priv fn retry_after_ms(ms: Option<str>, after: Option<str>, now: std.time.Timestamp) -> u64 {
@@ -142,7 +155,7 @@ priv fn transport_error(e: http.ClientError) -> Error {
     let (kind, message): (ErrorKind, str) = match e {
         .Request { kind, .. } => match kind {
             .Cancelled => (.Cancelled, "cancelled"),
-            .Insecure => (.BadRequest, "plain http is only allowed for a model on this machine or a private network"),
+            .Insecure => (.BadRequest, "use HTTPS for the provider's base URL; plain HTTP is only allowed on loopback"),
             .InvalidUrl { detail } => (.BadRequest, "the provider's base URL is wrong: $detail"),
             .Timeout { phase } => (.Network, if phase is .Connect { "the provider can't be reached" } else { "the provider went silent" }),
             .Dns { host, .. } => (.Network, "can't find $host"),
