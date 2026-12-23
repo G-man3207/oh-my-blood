@@ -45,6 +45,12 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
         for message in agent_messages() { all.push(user_text(message)) }
         all
     }
+    fn requeue(move messages: Vec<omb.llm.Message>) {
+        state.with_mutex { mut s =>
+            let newer = std.mem.replace(mut s.waiting, move messages)
+            s.waiting.append_move(move newer)
+        }
+    }
     fn config() -> TurnConfig { Shared.with_mutex(state, { s => s.config.clone() }) }
 
     fn steer(m: omb.llm.Message) { Shared.with_mutex(state, { mut s => s.waiting.push(m.clone()) }) }
@@ -295,13 +301,8 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
 
 /// No next request will pick up what the user typed while the turn was ending.
 priv fn save_waiting(mut history: Vec<omb.llm.Message>) needs { Desk, Link, Display } {
-    let waiting = Desk.take_prompts()
-    for i in 0..waiting.len() {
-        if (try add(mut history, waiting[i].clone())) is .Err(e) {
-            for j in i..waiting.len() { Desk.steer(waiting[j]) }
-            Display.show(.Notice("Can't save the remaining prompts. ${e.path}: ${e.kind.message()}"))
-            return
-        }
+    if (try add_steering(mut history, Desk.take_prompts())) is .Err(e) {
+        Display.show(.Notice("Can't save the remaining prompts. ${e.path}: ${e.kind.message()}"))
     }
 }
 
