@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import results from "../../bench/results.json";
 import { Copy } from "./copy";
 
 const REPO = "https://github.com/G-man3207/oh-my-blood";
-const INSTALL = "curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh";
+const [, INSTALL] = readFileSync("../README.md", "utf8").match(/## Install\s+```sh\n([\s\S]*?)\n```/);
 
 const seconds = ms => (ms < 100 ? `${ms.toFixed(ms < 10 ? 1 : 0)} ms` : `${(ms / 1000).toFixed(2)} s`);
 const megabytes = mb => `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;

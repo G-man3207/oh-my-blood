@@ -6,15 +6,16 @@ struct Source {
     /// Leads to a page whose address ends in `/v` and the newest version.
     latest: str
     installer: str
+    sha256: str
+    protocol: str = "https"
 }
 
 const CHECK_EVERY_NS: i64 = 86_400_000_000_000
 
 /// Saves the newest version at `$1` in the file `$0`.
-const CHECK: str = r#"page="$(curl -fsSIL --max-time 5 -o /dev/null -w '%{url_effective}' "$1")" && printf '%s\n' "${page##*/v}" > "$0""#
+const CHECK: str = r#"page="$(curl -qfsSIL --proto "=$2" --proto-redir '=https' --max-time 5 -o /dev/null -w '%{url_effective}' "$1")" && printf '%s\n' "${page##*/v}" > "$0""#
 
-/// Runs the installer at `$1` for the program that was started as `$0`. It checks the download and
-/// that it starts before it replaces anything.
+/// Verify the exact bytes from `$1` against `$3` before running them beside `$0`.
 const INSTALL: str = r#"set -e
 omb="$(command -v -- "$0")"
 omb="$(readlink -f -- "$omb")"
@@ -23,22 +24,47 @@ if [ "${omb##*/}" != omb ] || [ -e "$dir/package.blood" ]; then
   echo "$omb didn't come from install.sh, so update it the way you installed it." >&2
   exit 1
 fi
-script="$(curl -fsSL "$1")"
-OMB_INSTALL_DIR="$dir" sh -c "$script" > /dev/null"#
+installer="$(mktemp)"
+trap 'rm -f "$installer"' EXIT
+curl -qfsSL --proto "=$2" --proto-redir '=https' "$1" -o "$installer"
+if command -v sha256sum > /dev/null; then
+  sum="$(sha256sum < "$installer")"
+else
+  sum="$(shasum -a 256 < "$installer")"
+fi
+if [ "${sum%% *}" != "$3" ]; then
+  echo "The installer checksum doesn't match, so nothing was installed." >&2
+  exit 1
+fi
+OMB_INSTALL_DIR="$dir" sh "$installer" > /dev/null"#
 
 fn official() -> Source {
     Source {
         latest: "https://github.com/G-man3207/oh-my-blood/releases/latest"
-        installer: "https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh"
+        installer: "https://raw.githubusercontent.com/G-man3207/oh-my-blood/256a0cceb740584a593115db130985a3d9a849ad/install.sh"
+        sha256: "bd6b094baf0a8289d276c4e105ca50552f73086434ddb2a664afc1d0b407f98f"
     }
+}
+
+fn Source.check(s: Source, file: str) -> std.sys.Command {
+    let cmd = script(CHECK, file, s.latest)
+    std.sys.arg(mut cmd, s.protocol)
+    cmd
+}
+
+fn Source.install(s: Source, program: str) -> std.sys.Command {
+    let cmd = script(INSTALL, program, s.installer)
+    std.sys.arg(mut cmd, s.protocol)
+    std.sys.arg(mut cmd, s.sha256)
+    cmd
 }
 
 /// `omb update`, where `program` is what the user typed to start omb.
 fn update(from: Source, home: str, program: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
     let file = latest_file(home)?
-    run_script(CHECK, file, from.latest)?
+    run_script(from.check(file))?
     let .Some(version) = newer_version(file) else { return "omb $VERSION is the newest version." }
-    run_script(INSTALL, program, from.installer)?
+    run_script(from.install(program))?
     "Updated omb from $VERSION to $version."
 }
 
@@ -48,10 +74,10 @@ fn update_in_background(from: Source, home: str, program: str, install: bool, ov
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let file = latest_file(home)?
     let due = is_due(file)
-    if due && !finishes(CHECK, file, from.latest, false, over)? { return .None }
+    if due && !finishes(from.check(file), false, over)? { return .None }
     let version = newer_version(file)?
     if install && due {
-        if finishes(INSTALL, program, from.installer, true, over)? {
+        if finishes(from.install(program), true, over)? {
             return .Some("omb $version is installed. The next start uses it.")
         }
         return .Some("omb $version is available, but it couldn't install itself. Run `omb update` to see why.")
@@ -108,17 +134,17 @@ fn script(text: str, first: str, second: str) -> std.sys.Command {
     cmd
 }
 
-fn run_script(text: str, first: str, second: str) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
-    let out = std.sys.Process.run_status(script(text, first, second))?
+fn run_script(cmd: std.sys.Command) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let out = std.sys.Process.run_status(cmd)?
     if out.status != .Code(0) { fail Refused { message: "Can't update omb. ${out.stderr.trim()}" } }
 }
 
 /// Whether the script succeeded. If the session ends first, the script is stopped, or left to end
 /// by itself if it `outlives` the session.
-fn finishes(text: str, first: str, second: str, outlives: bool, over: std.tasks.CancelToken) -> bool
+fn finishes(cmd: std.sys.Command, outlives: bool, over: std.tasks.CancelToken) -> bool
     needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
-    let io = std.sys.spawn_io(script(text, first, second), quiet)?
+    let io = std.sys.spawn_io(cmd, quiet)?
     let status: Option<std.sys.Exit> = .None
     loop {
         status = io.try_wait() ?? .Some(.Unknown)
