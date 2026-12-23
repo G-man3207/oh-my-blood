@@ -28,8 +28,8 @@ pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.T
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if Workspace.file(name, args, cancel) is .Some(o) { return run_then(id, args, o, cancel) }
-        if run_process(id, name, args, cancel) is .Some(o) { return o.clone() }
+        if Workspace.file(name, args, cancel) is .Some(o) { return run_then(id, args, move o, cancel) }
+        if run_process(id, name, args, cancel) is .Some(o) { return move o }
         Workspace.web_or_ask(id, name, args, cancel)
     }
 }
@@ -43,7 +43,7 @@ pub layer Workspace.Live(folder: str): Workspace
         snaps.with_mutex { mut s => omb.tools.run_file_tool(name, args, folder, mut s, cancel) }
     }
     fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if omb.tools.run_web_tool(name, args, cancel) is .Some(o) { return o.clone() }
+        if omb.tools.run_web_tool(name, args, cancel) is .Some(o) { return move o }
         if name != "ask" { return omb.tools.Output.error("There is no tool called $name.") }
         let .Ok(a) = try std.json.decode<AskArgs>(args) else {
             return omb.tools.Output.error("ask needs {\"question\": \"...\", \"options\": [\"...\"]}")
@@ -60,12 +60,12 @@ pub layer Workspace.Live(folder: str): Workspace
 priv struct ThenArgs { then: str = "" }
 
 /// Adds the output of the command in `then`, which saves the model a request for every checked edit.
-priv fn run_then(id: str, args: str, changed: omb.tools.Output, cancel: std.tasks.CancelToken) -> omb.tools.Output
+priv fn run_then(id: str, args: str, move changed: omb.tools.Output, cancel: std.tasks.CancelToken) -> omb.tools.Output
     needs { Workspace, Link, omb.tools.Jobs, std.tasks.Tasks } {
     let command = ((try std.json.decode<ThenArgs>(args)).ok() ?? ThenArgs {}).then
-    if changed.is_error || command.trim().is_empty() { return changed.clone() }
-    let .Some(ran) = run_process(id, "bash", std.json.encode(omb.tools.BashArgs { command: command.clone() }), cancel) else { return changed.clone() }
-    omb.tools.Output { text: "${changed.text.trim_end()}\n$$ $command\n${ran.text}", is_error: ran.is_error, diff: changed.diff.clone() }
+    if changed.is_error || command.trim().is_empty() { return changed }
+    let .Some(ran) = run_process(id, "bash", std.json.encode(omb.tools.BashArgs { command: command.clone() }), cancel) else { return changed }
+    omb.tools.Output { text: "${changed.text.trim_end()}\n$$ $command\n${ran.text}", is_error: ran.is_error, diff: move changed.diff }
 }
 
 /// Runs a process tool and shows its output as it arrives.
@@ -85,5 +85,5 @@ priv fn run_process(id: str, name: str, args: str, cancel: std.tasks.CancelToken
 }
 
 priv fn forward_lines(id: str, lines: std.sync.Channel<str>) needs { Link } {
-    while (try lines.recv()).ok() is .Some(text) { Link.emit(.ToolProgress { id: id.clone(), text: text.clone() }) }
+    while (try lines.recv()).ok() is .Some(text) { Link.emit(.ToolProgress { id: id.clone(), text: move text }) }
 }
