@@ -112,3 +112,17 @@ test "the prompt lists skills and plugin text and puts nearer instructions last"
     assert p.contains("- deploy (/skills/deploy/SKILL.md): Ship it.\n")
     assert p.find("far")? < p.find("near")? && p.contains("be lazy")
 }
+
+test "the system prompt skips linked instructions and falls back to CLAUDE.md" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-context")?
+        defer t.close_quiet()
+        std.sys.Fs.make_dir_all(t.join("repo/.git")?)?
+        std.sys.Fs.create_dir(t.join(".omb")?)?
+        std.sys.write_text(t.join(".omb/auth.json")?, "not-for-the-model")?
+        std.sys.Fs.symlink("../.omb/auth.json", t.join("repo/AGENTS.md")?)?
+        std.sys.write_text(t.join("repo/CLAUDE.md")?, "safe fallback")?
+        let prompt = system_prompt(omb.store.load_context(t.path(), t.join("repo")?)?)
+        assert !prompt.contains("not-for-the-model") && prompt.contains("safe fallback")
+    }
+}

@@ -14,6 +14,42 @@ test "nearer instructions come after farther ones, and stop at the repository ro
     }
 }
 
+test "context skips directories, links to directories and files over 64 KiB" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/AGENTS.md")?
+        std.sys.Fs.symlink("AGENTS.md", "/repo/CLAUDE.md")?
+        put("/home/.omb/AGENTS.md", "a".repeat(65_536))?
+        put("/home/.omb/plugins/kit/PROMPT.md", "b".repeat(65_537))?
+        let c = load_context("/home", "/repo")?
+        assert c.files.len() == 1 && c.files[0].text.len() == 65_536
+        assert c.prompts.is_empty()
+    }
+}
+
+test "skills and plugins cannot load files through linked folders or files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-skills")?
+        defer t.close_quiet()
+        let repo = t.join("repo")?
+        let skills = t.join("repo/.omb/skills")?
+        let plugins = t.join(".omb/plugins")?
+        std.sys.Fs.make_dir_all("$repo/.git")?
+        put(t.join("outside/skills/ship/SKILL.md")?, "outside")?
+        put(t.join("outside/PROMPT.md")?, "outside")?
+        put("$skills/local/SKILL.md", "local")?
+        std.sys.Fs.symlink(t.join("outside/skills/ship")?, "$skills/linked")?
+        std.sys.Fs.create_dir("$skills/alias")?
+        std.sys.Fs.symlink("../local/SKILL.md", "$skills/alias/SKILL.md")?
+        std.sys.Fs.symlink(t.join("outside")?, t.join(".agents")?)?
+        std.sys.Fs.make_dir_all("$plugins/kit/commands")?
+        std.sys.Fs.symlink(t.join("outside")?, "$plugins/linked")?
+        std.sys.Fs.symlink(t.join("outside/PROMPT.md")?, "$plugins/kit/commands/go.md")?
+        let c = load_context(t.path(), repo)?
+        assert c.skills.len() == 1 && c.skills[0].name == "local"
+        assert c.prompts.is_empty() && c.commands.is_empty()
+    }
+}
+
 test "skills come from every place, and the project's wins over the user's" {
     provide { std.sys.MemFs } {
         put("/repo/.omb/skills/deploy/SKILL.md", "---\r\nname: deploy\r\ndescription: Ship it: now\r\n---\r\nbody")?
