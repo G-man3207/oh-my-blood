@@ -1,0 +1,90 @@
+/// Where `omb` keeps API keys and sign-ins: `~/.omb/auth.json`.
+namespace omb.auth
+
+/// One entry of `auth.json`. `Json` is for that file alone: never encode this anywhere else.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+priv enum Stored {
+    ApiKey { key: str }
+    SignIn { access: str, refresh: str, expires_ms: i64, account_id: str }
+}
+
+/// 0700
+priv const DIR_MODE: u32 = 448
+/// 0600
+priv const FILE_MODE: u32 = 384
+/// 0077
+priv const OTHERS: u16 = 63
+
+priv fn denied(message: str) -> omb.llm.Error {
+    omb.llm.Error { kind: .Auth, message: message.clone() }
+}
+
+priv fn state_dir(home: Option<str>) -> str fails { omb.llm.Error } {
+    let path = home ?? ""
+    if path.is_empty() { fail denied("HOME is not set, so omb can't find ~/.omb.") }
+    std.path.join(path, ".omb")
+}
+
+/// Every saved credential by provider id, empty when none was ever saved.
+priv fn load_saved(dir: str) -> Map<str, Stored> needs { std.sys.Fs } fails { omb.llm.Error } {
+    let path = std.path.join(dir, "auth.json")
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd)?
+        if st.mode & OTHERS != 0 {
+            fail denied("$path can be read by other users. Fix it with: chmod 600 $path")
+        }
+        let bytes = std.sys.Fs.read_exact_at(fd, 0, st.len)?
+        std.json.decode<Map<str, Stored>>(std.text.from_utf8(bytes)?)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => Map.new()
+        std.sys.IoError { kind, .. } => fail denied("Can't read $path: $kind")
+        std.Malformed { .. } | std.json.Bad { .. } => fail denied("$path is damaged. Fix it, or delete it and sign in again.")
+        _ => ?
+    }
+}
+
+/// Replaces `auth.json` in one step, so a crash leaves the old file or the new one.
+priv fn save_all(dir: str, all: Map<str, Stored>) needs { std.sys.Fs } fails { omb.llm.Error } {
+    let path = std.path.join(dir, "auth.json")
+    try {
+        let file = std.sys.AtomicFile.create(path, FILE_MODE)?
+        if (try file.write_all(std.json.encode(all))) is .Err(e) {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        }
+        std.sys.AtomicFile.commit_durable(move file, .Stable)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail denied("Can't save $path: $kind")
+    }
+}
+
+/// Keeps every other `omb` from changing `auth.json` until the result is closed.
+priv fn lock_saved(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { omb.llm.Error } {
+    try {
+        if (try std.sys.Fs.create_dir_mode(dir, DIR_MODE)) is .Err(e) {
+            if !(e.kind is .Exists) { fail e.clone() }
+        }
+        let lock = std.sys.Fs.open(std.path.join(dir, "auth.lock"), .ReadWriteCreateNoFollow)?
+        errdefer std.sys.Fs.close_quiet(move lock)
+        std.sys.Fs.lock(lock, .Exclusive)?
+        lock
+    } catch {
+        std.sys.IoError { kind, .. } => fail denied("Can't lock $dir: $kind")
+    }
+}
+
+priv fn save_one(dir: str, provider: str, entry: Stored) needs { std.sys.Fs } fails { omb.llm.Error } {
+    let lock = lock_saved(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let all = load_saved(dir)?
+    all.insert(provider.clone(), entry.clone())
+    save_all(dir, all)?
+}
+
+/// `my-proxy` reads `MY_PROXY_API_KEY`.
+priv fn env_name(provider: str) -> str {
+    "${std.text.upper(provider).replace("-", "_")}_API_KEY"
+}

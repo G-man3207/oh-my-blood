@@ -1,0 +1,204 @@
+/// OpenAI-compatible chat completions, for custom providers and local models.
+namespace omb.llm
+
+/// Encodes a request for `POST /chat/completions`.
+pub fn completions_body(req: Request) -> str {
+    let m: view Model = req.model
+    let b = std.bytes.Bytes.new()
+    b.push_str(r#"{"stream":true,"stream_options":{"include_usage":true}"#)
+    push_field(mut b, "model", m.id)
+    // A model configured with no limit gets the server's own.
+    if m.max_tokens > 0 {
+        b.push_str(",\"max_tokens\":")
+        b.push_u64(m.max_tokens)
+    }
+    if effort_for(m, req.effort) is .Some(e) { push_field(mut b, "reasoning_effort", effort_name(e)) }
+    if req.tools.len() > 0 {
+        b.push_str(",\"tools\":[")
+        for i in 0..req.tools.len() {
+            let t: view ToolSpec = req.tools[i]
+            if i > 0 { b.push_byte(',') }
+            b.push_str(r#"{"type":"function","function":{"parameters":"#)
+            b.push_str(t.schema)
+            push_field(mut b, "name", t.name)
+            push_field(mut b, "description", t.description)
+            b.push_str("}}")
+        }
+        b.push_byte(']')
+    }
+    b.push_str(",\"messages\":[")
+    let empty = b.len()
+    if !req.system.is_empty() {
+        b.push_str(r#"{"role":"system""#)
+        push_field(mut b, "content", req.system)
+        b.push_byte('}')
+    }
+    for msg in req.messages {
+        if msg.role is .User { push_user_chat(mut b, m, msg, empty) } else { push_assistant_chat(mut b, m, msg, empty) }
+    }
+    b.push_str("]}")
+    b.to_str() ?? ""
+}
+
+priv fn push_user_chat(mut b: std.bytes.Bytes, m: Model, msg: Message, empty: u64) {
+    let has_image = false
+    for p in msg.parts {
+        if p is .ToolResult { id, text, .. } {
+            if b.len() > empty { b.push_byte(',') }
+            b.push_str(r#"{"role":"tool""#)
+            push_field(mut b, "tool_call_id", id)
+            push_field(mut b, "content", text)
+            b.push_byte('}')
+        } else if p is .Image { .. } {
+            has_image = true
+        }
+    }
+    let text = msg.text()
+    if text.is_empty() && !has_image { return }
+    if b.len() > empty { b.push_byte(',') }
+    b.push_str(r#"{"role":"user""#)
+    // Some local servers read only a plain string.
+    if !has_image {
+        push_field(mut b, "content", text)
+        b.push_byte('}')
+        return
+    }
+    b.push_str(",\"content\":[")
+    let none = b.len()
+    for p in msg.parts {
+        if p is .ToolResult { .. } { continue }
+        if b.len() > none { b.push_byte(',') }
+        if p is .Image { mime, data } && m.images {
+            b.push_str(r#"{"type":"image_url","image_url":{"url":"#)
+            std.json.push_str(mut b, "data:$mime;base64,$data")
+            b.push_str("}}")
+        } else {
+            b.push_str(r#"{"type":"text""#)
+            push_field(mut b, "text", if p is .Text(t) { t } else { IMAGE_OMITTED })
+            b.push_byte('}')
+        }
+    }
+    b.push_str("]}")
+}
+
+priv fn push_assistant_chat(mut b: std.bytes.Bytes, m: Model, msg: Message, empty: u64) {
+    let start = b.len()
+    if start > empty { b.push_byte(',') }
+    let text = msg.text()
+    b.push_str(r#"{"role":"assistant""#)
+    push_field(mut b, "content", text)
+    let field = ""
+    let thinking = ""
+    let calls: u64 = 0
+    for p in msg.parts {
+        if p is .Thinking { text: t, signature } {
+            // The proof is the name of the field this server used, so it gets back what it sent.
+            if proof_for(signature, m.provider) is .Some(name) {
+                field = name.to_owned()
+                thinking.push(t)
+            }
+        } else if p is .ToolCall { .. } {
+            calls += 1
+        }
+    }
+    if text.is_empty() && calls == 0 {
+        b.truncate(start)
+        return
+    }
+    if !field.is_empty() { push_field(mut b, field, thinking) }
+    if calls > 0 {
+        b.push_str(",\"tool_calls\":[")
+        let none = b.len()
+        for p in msg.parts {
+            if p is .ToolCall { id, name, args } {
+                if b.len() > none { b.push_byte(',') }
+                b.push_str(r#"{"type":"function""#)
+                push_field(mut b, "id", id)
+                b.push_str(r#","function":{"name":"#)
+                std.json.push_str(mut b, name)
+                push_field(mut b, "arguments", valid_args(args))
+                b.push_str("}}")
+            }
+        }
+        b.push_byte(']')
+    }
+    b.push_byte('}')
+}
+
+/// Reads one event into `d`, adding what it brought to `out`. True after the reply's last event.
+pub fn completions_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
+    if data.trim() == "[DONE]" {
+        d.complete = true
+        return true
+    }
+    try {
+        chat_chunk(mut d, data, mut out)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_event(at, expected),
+        e => fail e,
+    }
+    false
+}
+
+priv fn chat_chunk(mut d: Draft, data: str, mut out: Vec<Delta>) fails { Error, std.json.Bad } {
+    let ev = std.json.Cursor.new(data)
+    if ev.opt_field("error")? is .Some(_) { fail error_from(0, data) }
+    if ev.opt_field("usage")? is .Some(u) { d.usage = openai_usage(u, "prompt_tokens", "completion_tokens", "prompt_tokens_details")? }
+    let .Some(choices) = ev.opt_field("choices")? else { return }
+    // The chunk that carries the usage has no choices.
+    let .Some(choice) = choices.next_elem()? else { return }
+    if choice.opt_field("delta")? is .Some(delta) {
+        for name in ["reasoning_content", "reasoning"] {
+            let thought = delta.str_or(name, "")?
+            if thought.is_empty() { continue }
+            add_thinking(mut d, 0, move thought, mut out)
+            let i = find_block(d, 0, .Thinking)
+            if d.blocks[i].signature.is_empty() { d.blocks[i].signature = sign(d.provider, name) }
+            // A server that fills both fields repeats the same text.
+            break
+        }
+        add_text(mut d, 0, delta.str_or("content", "")?, mut out)
+        if delta.opt_field("tool_calls")? is .Some(calls) { chat_calls(mut d, ev, calls, mut out)? }
+    }
+    let reason = choice.str_or("finish_reason", "")?
+    if reason.is_empty() { return }
+    if reason == "error" || reason == "network_error" || reason == "insufficient_system_resource" {
+        fail Error { kind: .Overloaded, message: "the provider gave up on this reply: $reason" }
+    }
+    if reason == "model_context_window_exceeded" && d.blocks.len() == 0 {
+        fail Error { kind: .ContextOverflow, message: "the conversation fills the model's context window" }
+    }
+    d.stop = if reason == "tool_calls" || reason == "function_call" {
+        .ToolUse
+    } else if reason == "length" || reason == "model_context_window_exceeded" {
+        .MaxTokens
+    } else if reason == "content_filter" {
+        .Refusal
+    } else {
+        .End
+    }
+    // Not every server follows this with `[DONE]`.
+    d.complete = true
+}
+
+priv fn chat_calls(mut d: Draft, ev: std.json.Cursor, move calls: std.json.Cursor, mut out: Vec<Delta>) fails { std.json.Bad } {
+    let at: u64 = 0
+    while calls.next_elem()? is .Some(call) {
+        let key = call.u64_or("index", at)?
+        at += 1
+        let id = call.str_or("id", "")?
+        let name = ""
+        let args = ""
+        if call.opt_field("function")? is .Some(f) {
+            name = f.str_or("name", "")?
+            args = f.str_or("arguments", "")?
+        }
+        let i = find_block(d, key, .Tool)
+        // A new id under an old index is another call: some servers number every call 0.
+        if i == d.blocks.len() || (!id.is_empty() && id != d.blocks[i].id) {
+            if id.is_empty() { id = "call_${ev.str_or("id", "")?}_$key" }
+            open_tool(mut d, key, move id, move name, mut out)
+        }
+        add_args(mut d, key, move args, mut out)
+    }
+}

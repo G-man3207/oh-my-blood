@@ -1,0 +1,146 @@
+namespace omb.agent
+
+enum Step {
+    Say { text: str }
+    Call { names: Vec<str> }
+    Raw { part: omb.llm.Part }
+    /// A reply that reports a nearly full context along with its tool call.
+    CallWhenFull { name: str }
+    Fail { kind: omb.llm.ErrorKind }
+}
+
+service Probe {
+    fn requests() -> Vec<Vec<omb.llm.Message>>;
+    fn recorded() -> u64;
+    fn events() -> Vec<Event>;
+}
+
+/// A model that follows a script, and tools that echo their name. The tool `stop` cancels the turn.
+layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks.Tasks } {
+    let at: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<Vec<omb.llm.Message>>>> = std.sync.Shared.new_mutex<Vec<Vec<omb.llm.Message>>>([])
+    let saved: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let seen: std.sync.Shared<std.sync.Mutex<Vec<Event>>> = std.sync.Shared.new_mutex<Vec<Event>>([])
+
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        std.sync.Shared.with_mutex(asked, { mut a => a.push(req.messages.clone()) })
+        let i = std.sync.Shared.with_mutex(at, { mut n => { n += 1; n - 1 } })
+        match script[i] {
+            .Say(text) => {
+                let _ = out.send(.Text(text.clone()))
+                omb.llm.Reply { parts: [.Text(text.clone())], usage: omb.llm.Usage { input: 10 }, stop: .End }
+            }
+            .Call(names) => omb.llm.Reply { parts: calls_of(names), usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
+            .Raw(part) => omb.llm.Reply { parts: [part.clone()], usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
+            .CallWhenFull(name) => omb.llm.Reply { parts: calls_of([name.clone()]), usage: omb.llm.Usage { input: 10, cache_read: 890 }, stop: .ToolUse }
+            .Fail(kind) => fail omb.llm.Error { kind, message: "scripted", retry_after_ms: 1 }
+        }
+    }
+
+    fn specs() -> Vec<omb.llm.ToolSpec> { [] }
+
+    fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
+        if name == "stop" { cancel.cancel() }
+        omb.tools.Output.ok("ran $name")
+    }
+
+    fn emit(move e: Event) { std.sync.Shared.with_mutex(seen, { mut s => s.push(e.clone()) }) }
+    fn record(m: omb.llm.Message) fails { std.sys.IoError } { std.sync.Shared.with_mutex(saved, { mut n => { n += 1 } }) }
+    fn compacted(summary: str) fails { std.sys.IoError } {}
+    fn steering() -> Vec<omb.llm.Message> { [] }
+    fn config() -> TurnConfig { omb.agent.test_config() }
+
+    fn requests() -> Vec<Vec<omb.llm.Message>> { std.sync.Shared.with_mutex(asked, { a => a.clone() }) }
+    fn recorded() -> u64 { std.sync.Shared.with_mutex(saved, { n => n }) }
+    fn events() -> Vec<Event> { std.sync.Shared.with_mutex(seen, { s => s.clone() }) }
+}
+
+fn calls_of(names: Vec<str>) -> Vec<omb.llm.Part> {
+    let out: Vec<omb.llm.Part> = []
+    for n in names { out.push(.ToolCall { id: "id-$n", name: n.clone(), args: "{}" }) }
+    out
+}
+
+fn test_config() -> TurnConfig {
+    TurnConfig {
+        model: omb.llm.Model { provider: "p", id: "m", name: "M", api: .Anthropic, base_url: "", context_window: 1000, max_tokens: 100 }
+        effort: .Off
+        system: ""
+        session_id: "s"
+        compact_at_percent: 80
+    }
+}
+
+fn failure_of(mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> Option<omb.llm.ErrorKind>
+    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
+    try {
+        let _ = run_turn(test_config(), mut history, cancel)?
+        .None
+    } catch {
+        omb.llm.Error { kind, .. } => .Some(kind)
+        std.sys.IoError { .. } => .None
+    }
+}
+
+fn results(m: omb.llm.Message) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in m.parts {
+        if p is .ToolResult { id, text, .. } { out.push("$id: $text") }
+    }
+    out
+}
+
+test "tool results go back to the model in the order it called them" {
+    provide { std.tasks.PoolTasks, Fake([.Call(["a", "b", "c"]), .Say("done")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        run_turn(test_config(), mut history, source.token())?
+        let asked = Probe.requests()
+        assert asked.len() == 2
+        assert results(asked[1][2]) == ["id-a: ran a", "id-b: ran b", "id-c: ran c"]
+        assert history.len() == 4 && history[3].text() == "done"
+        assert Probe.recorded() == 3
+        assert Probe.events().contains(.Delta(.Text("done")))
+    }
+}
+
+test "stopping mid-turn still answers every tool call" {
+    provide { std.tasks.PoolTasks, Fake([.Call(["stop", "b"])]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .Some(.Cancelled)
+        assert history.len() == 3 && results(history[2]).len() == 2
+    }
+}
+
+test "a busy provider is asked again, a bad key is not" {
+    provide { std.tasks.PoolTasks, Fake([.Fail(.Overloaded), .Fail(.Network), .Say("ok")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        run_turn(test_config(), mut history, source.token())?
+        assert Probe.requests().len() == 3 && history.len() == 2
+    }
+    provide { std.tasks.PoolTasks, Fake([.Fail(.Auth), .Say("never")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .Some(.Auth)
+        assert Probe.requests().len() == 1
+    }
+}
+
+test "a full context is summarized and the turn carries on" {
+    provide { std.tasks.PoolTasks, Fake([.CallWhenFull("a"), .Say("the summary"), .Say("done")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        run_turn(test_config(), mut history, source.token())?
+        let asked = Probe.requests()
+        assert asked.len() == 3
+        assert asked[2] == [summary_message("the summary")]
+        assert history.len() == 2
+    }
+}

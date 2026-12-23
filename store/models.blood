@@ -1,0 +1,123 @@
+/// The models omb knows, and how a user names one.
+namespace omb.store
+
+/// A name that fits no model or session, or more than one.
+@derive(Eq, Show)
+pub struct NoMatch {
+    pub query: str
+    /// Everything `query` could mean; empty when nothing fits.
+    pub candidates: Vec<str>
+}
+
+pub fn NoMatch.message(e: NoMatch) -> str {
+    if e.candidates.is_empty() { return "nothing matches `${e.query}`" }
+    "`${e.query}` could be any of: ${std.text.join(e.candidates, ", ")}"
+}
+
+/// The built-in models, with the user's own added; one with the same provider and id replaces ours.
+pub fn models(settings: Settings) -> Vec<omb.llm.Model> {
+    let out = builtin_models()
+    for p in settings.providers {
+        for m in p.models {
+            out.retain { have => have.provider != p.name || have.id != m.id }
+            out.push(omb.llm.Model {
+                provider: p.name.clone()
+                id: m.id.clone()
+                name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }
+                api: p.api
+                base_url: p.base_url.clone()
+                context_window: m.context_window
+                max_tokens: m.max_tokens
+                efforts: m.efforts.clone()
+                images: m.images
+            })
+        }
+    }
+    out
+}
+
+/// The model called `provider/id`, or a bare `id` that only one provider has.
+pub fn find_model(models: Vec<omb.llm.Model>, query: str) -> omb.llm.Model fails { NoMatch } {
+    let hits: Vec<u64> = []
+    for i in 0..models.len() {
+        let m = models[i]
+        if "${m.provider}/${m.id}" == query { return m.clone() }
+        if m.id == query { hits.push(i) }
+    }
+    if hits.len() == 1 { return models[hits[0]].clone() }
+    fail NoMatch { query: query.clone(), candidates: ["${models[i].provider}/${models[i].id}" for i in hits] }
+}
+
+// Limits and effort levels come from omp's catalog (models.json).
+priv fn builtin_models() -> Vec<omb.llm.Model> {
+    [
+        claude("claude-opus-5-6", "Claude Opus 5.6")
+        claude("claude-opus-5-5", "Claude Opus 5.5")
+        claude("claude-fable-5-2", "Claude Fable 5.2")
+        claude("claude-haiku-5-5", "Claude Haiku 5.5")
+        omb.llm.Model {
+            provider: "openai-codex"
+            id: "gpt-6.3-astra"
+            name: "GPT-6.3 Astra"
+            api: .Responses
+            base_url: "https://chatgpt.com/backend-api"
+            context_window: 272_000
+            max_tokens: 128_000
+            efforts: [.Low, .Medium, .High, .Xhigh, .Max]
+            images: true
+        }
+        omb.llm.Model {
+            provider: "openai"
+            id: "gpt-6.3-astra"
+            name: "GPT-6.3 Astra"
+            api: .Responses
+            base_url: "https://api.openai.com/v1"
+            context_window: 1_050_000
+            max_tokens: 128_000
+            efforts: [.Low, .Medium, .High, .Xhigh, .Max]
+            images: true
+        }
+        omb.llm.Model {
+            provider: "xai-oauth"
+            id: "grok-4.7"
+            name: "Grok 4.7"
+            api: .Responses
+            base_url: "https://api.x.ai/v1"
+            context_window: 500_000
+            // The catalog repeats the context size here; omp never asked for more than this.
+            max_tokens: 64_000
+            efforts: [.Low, .Medium, .High, .Xhigh]
+            images: true
+        }
+        glm("glm-5.4", "GLM-5.4", true)
+        glm("glm-5.3", "GLM-5.3", false)
+    ]
+}
+
+priv fn claude(id: str, name: str) -> omb.llm.Model {
+    omb.llm.Model {
+        provider: "anthropic"
+        id: id.clone()
+        name: name.clone()
+        api: .Anthropic
+        base_url: "https://api.anthropic.com"
+        context_window: 1_000_000
+        max_tokens: 128_000
+        efforts: [.Low, .Medium, .High, .Xhigh, .Max]
+        images: true
+    }
+}
+
+priv fn glm(id: str, name: str, images: bool) -> omb.llm.Model {
+    omb.llm.Model {
+        provider: "zai"
+        id: id.clone()
+        name: name.clone()
+        api: .Anthropic
+        base_url: "https://api.z.ai/api/anthropic"
+        context_window: 1_000_000
+        max_tokens: 131_072
+        efforts: [.Low, .High, .Max]
+        images
+    }
+}

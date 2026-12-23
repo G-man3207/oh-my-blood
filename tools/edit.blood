@@ -1,0 +1,337 @@
+/// The `edit` tool: line edits against the file as the model last saw it.
+namespace omb.tools
+
+priv const EDIT_DESCRIPTION: str = """
+    Edits, moves and deletes files by line number. `input` holds one section per file:
+    ```
+    [src/a.txt#1A2B]
+    PUT 3.=5:
+    +new line
+    +another
+    PUT >9:
+    +added after line 9
+    ```
+    Copy the `[path#TAG]` header from the latest `read`, `grep`, `write` or `edit` of that file. All line numbers mean the file as shown there, however many operations a section has. After an edit, use the new tag and read again before you rely on line numbers.
+    - `PUT N.=M:` replaces lines N to M with the `+` rows below it. `PUT <N:` inserts before line N, `PUT >N:` after it, `PUT >$:` at the end.
+    - `CUT N.=M` deletes lines. `CUT N.=M @name` also keeps them, and `PUT <N @name`, `PUT >N @name` or `PUT N.=M @name` pastes them, in any file. Without a name, `PUT >N` pastes the one unnamed cut before it.
+    - `REM` deletes the file. `MV new/path` renames it after its edits.
+    Every body row starts with `+` and is otherwise verbatim; a lone `+` is a blank line. Never send old or unchanged lines. If any section is wrong, no file changes.
+    """
+priv const EDIT_SCHEMA: str = r#"{"type":"object","properties":{"input":{"type":"string","description":"The sections, each a [path#TAG] line and its operations"}},"required":["input"],"additionalProperties":false}"#
+
+@derive(std.Json)
+priv struct EditArgs { input: str }
+
+/// Stands for the end of the file in `Hunk.at`.
+priv const AT_END: u64 = std.u64.MAX
+
+@derive(Copy)
+priv enum HunkOp { Put, Paste, Cut }
+
+/// Drops `gone` lines after the first `at`, and puts new ones there.
+priv struct Hunk {
+    /// Its line in the input.
+    row: u64
+    op: HunkOp
+    at: u64
+    gone: u64
+    /// Empty for the unnamed register.
+    register: str
+    rows: Vec<str> = []
+}
+
+priv struct Section {
+    row: u64
+    path: str
+    tag: str
+    hunks: Vec<Hunk> = []
+    remove: bool = false
+    /// Empty unless the file moves.
+    dest: str = ""
+}
+
+priv struct Clipboard {
+    named: Map<str, Vec<str>>
+    unnamed: Vec<str> = []
+    /// Unnamed cuts that nothing pasted yet.
+    waiting: u64 = 0
+}
+
+/// A validated section, ready to apply.
+priv struct FileChange { shown: str, path: str, old: str, new: str, remove: bool, dest: str, dest_path: str }
+
+priv fn bad_row(row: u64, why: str) -> FileError { FileError { message: "Input line $row: $why Nothing was edited." } }
+
+priv fn run_edit(args: EditArgs, cwd: str, mut snaps: Snapshots) -> Output
+    needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
+    let clip = Clipboard { named: snaps.registers.clone() }
+    let changes: Vec<FileChange> = []
+    for s in parse_patch(args.input)? {
+        let change = check_section(s, cwd, mut snaps, mut clip)?
+        for c in changes {
+            if c.path == change.path { fail bad_row(s.row, "${s.path} already has a section. Put all its operations under one header.") }
+            if !change.dest.is_empty() && c.dest_path == change.dest_path { fail bad_row(s.row, "two files cannot both move to ${s.dest}.") }
+        }
+        changes.push(change)
+    }
+    let out = Output.ok("")
+    for c in changes {
+        try { apply_change(c, mut snaps, mut out)? } catch {
+            std.sys.IoError { kind, path } => fail FileError {
+                message: "${out.text}Changing ${c.shown} failed: $path: ${kind.message()}. The sections before it were applied; it and those after it were not finished."
+            }
+        }
+    }
+    snaps.registers = clip.named
+    out
+}
+
+/// Checks one section against the disk and works out the new text, changing nothing.
+priv fn check_section(s: Section, cwd: str, mut snaps: Snapshots, mut clip: Clipboard) -> FileChange
+    needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
+    let path = locate_file(cwd, s.path)?
+    if !std.sys.Fs.exists(path)? { fail bad_row(s.row, "${s.path} does not exist. Create files with `write`.") }
+    let old = load_text(path, s.path)?
+    let current = if snaps.files.get_view(path) is .Some(seen) { seen.tag == s.tag && seen.text == old } else { false }
+    if !current { fail FileError { message: stale_message(s, old, take_snapshot(mut snaps, path, old)) } }
+    let dest_path = ""
+    if s.remove || !s.dest.is_empty() {
+        if std.sys.Fs.stat(std.path.join(cwd, s.path))?.kind is .Symlink {
+            fail bad_row(s.row, "${s.path} is a symbolic link. Remove or rename it with bash.")
+        }
+    }
+    if s.remove {
+        for h in s.hunks {
+            if !(h.op is .Cut) { fail bad_row(h.row, "a section with REM can only CUT.") }
+        }
+    }
+    if !s.dest.is_empty() {
+        dest_path = locate_file(cwd, s.dest)?
+        if std.sys.Fs.exists(dest_path)? { fail bad_row(s.row, "${s.dest} already exists, so ${s.path} cannot move there.") }
+    }
+    let new = apply_hunks(old, s.hunks, mut clip)?
+    FileChange { shown: s.path.clone(), path, old, new, remove: s.remove, dest: s.dest.clone(), dest_path }
+}
+
+priv fn stale_message(s: Section, text: str, tag: str) -> str {
+    let out = "#${s.tag} is not the current version of ${s.path}: the file changed, or was never read. Nothing was edited. Check your edit against the current lines, then send it again with this tag:\n[${s.path}#$tag]\n"
+    let starts = line_starts(text)
+    let total = starts.len() - 1
+    let spans: Vec<LineSpan> = []
+    if total > 0 {
+        for h in s.hunks {
+            let first = std.num.min(h.at, total - 1) + 1
+            let last = first + std.num.min(h.gone, total - first)
+            spans.push(LineSpan { from: std.num.max(first, 4) - 3, to: std.num.min(last + 3, total) })
+        }
+    }
+    let _ = push_lines(mut out, text, starts, join_spans(mut spans), false)
+    out
+}
+
+priv fn apply_change(c: FileChange, mut snaps: Snapshots, mut out: Output) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if c.remove {
+        std.sys.Fs.remove(c.path)?
+        let _ = snaps.files.remove(c.path)
+        out.text.push("${c.shown} deleted\n")
+        out.diff.push(unified_diff(c.old, "", c.shown, "/dev/null"))
+        return
+    }
+    if c.new != c.old { save_text(c.path, c.new)? }
+    let shown = c.shown
+    let path = c.path
+    if !c.dest.is_empty() {
+        make_parent(c.dest_path)?
+        std.sys.Fs.rename(c.path, c.dest_path)?
+        let _ = snaps.files.remove(c.path)
+        shown = c.dest
+        path = c.dest_path
+    }
+    let tag = take_snapshot(mut snaps, path, c.new)
+    out.text.push("[$shown#$tag] ")
+    if c.new == c.old && c.dest.is_empty() {
+        out.text.push("unchanged: the edit leaves the same text\n")
+    } else {
+        out.text.push("${line_starts(c.new).len() - 1} lines\n")
+    }
+    out.diff.push(unified_diff(c.old, c.new, c.shown, shown))
+}
+
+/// `text` with every hunk applied. Hunks count lines in `text`, whatever their order.
+priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fails { FileError } {
+    let starts = line_starts(text)
+    let total = starts.len() - 1
+    let bodies: Vec<Vec<str>> = []
+    let order: Vec<u64> = []
+    for i in 0..hunks.len() {
+        let h = hunks[i]
+        if h.at != AT_END && h.at + h.gone > total {
+            fail bad_row(h.row, "it reaches past the end of the file, which has $total lines.")
+        }
+        order.push(i)
+        bodies.push(hunk_rows(h, text, starts, mut clip)?)
+    }
+    // At one place, what is inserted before a line comes ahead of what replaces the line.
+    order.sort_by { a, b =>
+        hunks[a].at.cmp(hunks[b].at).then(std.num.min(hunks[a].gone, 1).cmp(std.num.min(hunks[b].gone, 1))).then(a.cmp(b))
+    }
+    let eol = if total > 0 && text[..starts[1]].ends_with("\r\n") { "\r\n" } else { "\n" }
+    let out = text[..starts[0]].clone()
+    let done: u64 = 0
+    let last_row: u64 = 0
+    for i in order {
+        let h = hunks[i]
+        let at = std.num.min(h.at, total)
+        if at < done { fail bad_row(h.row, "it touches lines that line $last_row of the input already changes.") }
+        out.push(text[starts[done]..starts[at]])
+        for row in bodies[i] {
+            if out.len() > starts[0] && !out.ends_with("\n") { out.push(eol) }
+            out.push(row)
+            out.push(eol)
+        }
+        done = at + h.gone
+        last_row = h.row
+    }
+    out.push(text[starts[done]..])
+    if total > 0 && !text.ends_with("\n") {
+        if out.ends_with("\r\n") { return out[..out.len() - 2].clone() }
+        if out.ends_with("\n") { return out[..out.len() - 1].clone() }
+    }
+    out
+}
+
+/// The lines a hunk puts in place, reading or filling its register.
+priv fn hunk_rows(h: Hunk, text: str, starts: Vec<u64>, mut clip: Clipboard) -> Vec<str> fails { FileError } {
+    let register = h.register
+    match h.op {
+        .Put => h.rows.clone()
+        .Cut => {
+            let lines: Vec<str> = []
+            for n in h.at + 1..=h.at + h.gone { lines.push(line_at(text, starts, n).to_owned()) }
+            if register.is_empty() {
+                clip.unnamed = lines
+                clip.waiting += 1
+            } else {
+                clip.named.insert(register.clone(), lines)
+            }
+            []
+        }
+        .Paste => {
+            if !register.is_empty() {
+                let .Some(lines) = clip.named.lookup(register) else {
+                    fail bad_row(h.row, "nothing was cut to @$register before this line.")
+                }
+                return lines
+            }
+            if clip.waiting != 1 {
+                fail bad_row(h.row, "a paste without a name needs exactly one unnamed CUT before it, not ${clip.waiting}. Name them: `CUT 1.=2 @a`, `PUT >9 @a`.")
+            }
+            clip.waiting = 0
+            std.mem.take(mut clip.unnamed)
+        }
+    }
+}
+
+priv fn parse_patch(input: str) -> Vec<Section> fails { FileError } {
+    let sections: Vec<Section> = []
+    let row: u64 = 0
+    // Blank rows count only when a body goes on after them.
+    let blanks: u64 = 0
+    let in_body = false
+    for full in input.split("\n") {
+        row += 1
+        let line = if full.ends_with("\r") { full[..full.len() - 1] } else { full }
+        if line.starts_with("+") {
+            if !in_body { fail bad_row(row, "a `+` row needs a `PUT ...:` line above it.") }
+            let s = sections.len() - 1
+            let h = sections[s].hunks.len() - 1
+            for _ in 0..blanks { sections[s].hunks[h].rows.push("") }
+            sections[s].hunks[h].rows.push(line[1..].clone())
+            blanks = 0
+            continue
+        }
+        let op = line.trim()
+        if op.is_empty() {
+            blanks += 1
+            continue
+        }
+        blanks = 0
+        if op == "*** Begin Patch" || op == "*** End Patch" { continue }
+        if op.starts_with("[") {
+            sections.push(parse_header(op, row)?)
+            in_body = false
+            continue
+        }
+        if sections.is_empty() { fail bad_row(row, "start with a `[path#TAG]` line from `read` or `grep`.") }
+        let s = sections.len() - 1
+        if op == "REM" || op.starts_with("MV ") {
+            if sections[s].remove || !sections[s].dest.is_empty() { fail bad_row(row, "a section takes one REM or MV.") }
+            if op == "REM" { sections[s].remove = true } else { sections[s].dest = op[3..].trim() }
+            in_body = false
+        } else if op.starts_with("PUT ") || op.starts_with("CUT ") {
+            let hunk = parse_hunk(op, row)?
+            in_body = hunk.op is .Put
+            sections[s].hunks.push(hunk)
+        } else {
+            fail bad_row(row, "`${op[..op.floor_char_boundary(60)]}` is not PUT, CUT, REM or MV. New lines start with `+`; leave out old and unchanged ones.")
+        }
+    }
+    if sections.is_empty() { fail FileError { message: "The input is empty. Start with a `[path#TAG]` line from `read` or `grep`." } }
+    for s in sections {
+        if s.hunks.is_empty() && !s.remove && s.dest.is_empty() { fail bad_row(s.row, "${s.path} has no operations.") }
+        for h in s.hunks {
+            if h.op is .Put && h.rows.is_empty() {
+                fail bad_row(h.row, "this PUT has no `+` rows below it. Delete lines with `CUT N.=M`.")
+            }
+        }
+    }
+    sections
+}
+
+priv fn parse_header(op: str, row: u64) -> Section fails { FileError } {
+    let wrong = "a header looks like `[path#1A2B]`, with the tag from the latest `read` or `grep`."
+    if !op.ends_with("]") { fail bad_row(row, wrong) }
+    let inner = op[1..op.len() - 1]
+    let parts = try { inner.rsplit_once("#")? } catch { NotFound {} => fail bad_row(row, wrong) }
+    if parts.before.is_empty() || parts.after.len() != 4 { fail bad_row(row, wrong) }
+    Section { row, path: parts.before, tag: std.text.ascii_upper_str(parts.after) }
+}
+
+/// Parses `PUT 3.=5:`, `PUT >9 @name`, `CUT 3.=5` and their like.
+priv fn parse_hunk(op: str, row: u64) -> Hunk fails { FileError } {
+    let wrong = "`$op` is not an operation. Use `PUT N.=M:`, `PUT <N:`, `PUT >N:`, `PUT >$:` or `CUT N.=M`, and `@name` in place of `:` to paste."
+    if op.contains("*") { fail bad_row(row, "block forms like `N*` are not supported. Give a line range: `PUT N.=M:` or `CUT N.=M`.") }
+    let cut = op.starts_with("CUT")
+    let has_body = op.ends_with(":") && !cut
+    let target = op[4..if op.ends_with(":") { op.len() - 1 } else { op.len() }].trim()
+    let register = ""
+    if (try target.split_once("@")).ok() is .Some(parts) {
+        register = parts.after.trim()
+        target = parts.before.trim()
+        if has_body || register.is_empty() || register.contains(" ") { fail bad_row(row, wrong) }
+    }
+    let at: u64 = 0
+    let gone: u64 = 0
+    let gap = !cut && (target.starts_with("<") || target.starts_with(">"))
+    if target == ">$" && gap {
+        at = AT_END
+    } else if gap {
+        let .Some(n) = line_number(target[1..].trim()) else { fail bad_row(row, wrong) }
+        at = if target.starts_with("<") { n - 1 } else { n }
+    } else {
+        let split = target.skip_bytes(0) { b => std.text.is_ascii_digit(b) }
+        let next = target.skip_bytes(split) { b => b == '.' || b == '=' || b == '-' || b == ' ' }
+        let .Some(from) = line_number(target[..split]) else { fail bad_row(row, wrong) }
+        let .Some(to) = (if next == target.len() { Option.Some(from) } else { line_number(target[next..]) }) else { fail bad_row(row, wrong) }
+        if to < from { fail bad_row(row, "the range ends before it starts.") }
+        at = from - 1
+        gone = to - at
+    }
+    if !cut && !has_body && register.is_empty() && !gap { fail bad_row(row, wrong) }
+    Hunk { row, op: if cut { .Cut } else if has_body { .Put } else { .Paste }, at, gone, register }
+}
+
+priv fn line_number(s: str) -> Option<u64> {
+    let n = (try std.num.parse_u64(s)).ok() ?? 0
+    if n == 0 || n == AT_END { .None } else { .Some(n) }
+}

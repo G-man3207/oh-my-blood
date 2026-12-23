@@ -1,0 +1,84 @@
+namespace omb.tools
+
+test "reads whole files and the lines a path names" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a.txt", "1\n2\n3\n4\n5\n6")?
+        let tag = tag_of(mut snaps, "a.txt")
+        assert call_tool(mut snaps, "read", [("path", "a.txt")]).text == "[a.txt#$tag]\n1:1\n2:2\n3:3\n4:4\n5:5\n6:6\n"
+        assert call_tool(mut snaps, "read", [("path", "a.txt:2-3")]).text == "[a.txt#$tag]\n2:2\n3:3\n[6 lines in all]"
+        assert call_tool(mut snaps, "read", [("path", "a.txt:-2:raw")]).text == "5\n6\n"
+        assert call_tool(mut snaps, "read", [("path", "a.txt:raw:5-")]).text == "5\n6\n"
+        assert call_tool(mut snaps, "read", [("path", "a.txt:5+1,1-2,2+1:raw")]).text == "1\n2\n5\n"
+    }
+}
+
+test "ranges past the end of a file do not trap" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a.txt", "1\n2\n")?
+        put_file("/w/empty", "")?
+        let max = "18446744073709551615"
+        for sel in ["2-900", "2+18446744073709551614", "2-$max", "-1", "2,7", "2-"] {
+            assert call_tool(mut snaps, "read", [("path", "a.txt:$sel:raw")]).text == "2\n"
+        }
+        for sel in ["3", "$max", "0", "2-1", "1+0", "-0", "-", "99999999999999999999", "2+$max", ","] {
+            assert call_tool(mut snaps, "read", [("path", "a.txt:$sel")]).is_error
+        }
+        assert call_tool(mut snaps, "read", [("path", "empty:-5")]).is_error
+        assert call_tool(mut snaps, "read", [("path", "empty")]).text.ends_with("[empty file]")
+    }
+}
+
+test "a colon in a file's name is not a line range" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/log:12", "x\ny\n")?
+        assert call_tool(mut snaps, "read", [("path", "log:12")]).text.ends_with("]\n1:x\n2:y\n")
+        assert call_tool(mut snaps, "read", [("path", "log:12:2:raw")]).text == "y\n"
+    }
+}
+
+test "long output names the path that reads the rest" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        let line = std.text.repeat("x", 99)
+        put_file("/w/big.txt", std.text.repeat("$line\n", 1000))?
+        let raw = call_tool(mut snaps, "read", [("path", "big.txt:raw")]).text
+        let note = (try raw.find("[Stopped here, of 1000 lines. Read on with big.txt:")).ok() ?? 0
+        assert note == 40_000
+        assert raw.ends_with(" big.txt:401-1000:raw]")
+        let rest = call_tool(mut snaps, "read", [("path", "big.txt:1-600,900-950")]).text
+        assert rest.contains("-600,900-950]") && rest.len() < 50_000
+    }
+}
+
+test "a cap inside a character keeps the text valid" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        // Every character is three bytes, and neither cap is a multiple of three.
+        put_file("/w/wide.txt", std.text.repeat("€", 20_000))?
+        let numbered = call_tool(mut snaps, "read", [("path", "wide.txt")]).text
+        assert numbered.ends_with("€… [59001 more bytes]\n")
+        assert std.bytes.is_valid_utf8(numbered)
+        let raw = call_tool(mut snaps, "read", [("path", "wide.txt:raw")]).text
+        assert raw == "${std.text.repeat("€", 13_333)}… [20001 more bytes]\n"
+    }
+}
+
+test "folders, images and binary files" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/sub/a.txt", "x")?
+        put_file("/w/b.txt", "x")?
+        assert call_tool(mut snaps, "read", [("path", ".")]).text == "b.txt\nsub/\n"
+        std.sys.Fs.write("/w/p.png", b"\x89PNG\r\n\x1a\n\x00")?
+        let image = call_tool(mut snaps, "read", [("path", "p.png")])
+        assert image.images == [Image { mime: "image/png", data: "iVBORw0KGgoA" }]
+        std.sys.Fs.write("/w/x.bin", b"ab\x00c")?
+        let binary = call_tool(mut snaps, "read", [("path", "x.bin")])
+        assert binary.is_error && binary.text.contains("binary")
+        std.sys.Fs.write("/w/latin", b"caf\xe9\n")?
+        assert call_tool(mut snaps, "read", [("path", "latin")]).is_error
+    }
+}

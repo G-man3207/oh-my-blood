@@ -1,0 +1,64 @@
+/// Credentials from `~/.omb/auth.json`, then from the environment.
+namespace omb.auth
+
+priv const REFRESH_EARLY_MS: i64 = 300_000
+
+/// `env` is a copy (`std.sys.Env.snapshot()`), because subagents run in parallel and `std.sys.Env`
+/// can't be shared between them.
+pub layer Creds.Live(move env: std.sys.EnvMap): Creds needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    fn resolve(provider: str) -> Cred fails { omb.llm.Error } { find_cred(env, provider)? }
+}
+
+priv fn find_cred(env: std.sys.EnvMap, provider: str) -> Cred
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { omb.llm.Error } {
+    let dir = state_dir(env.get("HOME"))?
+    let saved = load_saved(dir)?
+    if saved.get_view(provider) is .Some(entry) {
+        return if is_expiring(entry) { refresh_saved(dir, provider)? } else { cred_of(entry) }
+    }
+    if oauth_app(provider).is_some() {
+        fail denied("Not signed in to $provider. Run `omb login $provider`.")
+    }
+    let name = env_name(provider)
+    let token = env.get(name) ?? ""
+    if token.is_empty() { fail denied("No API key for $provider. Run `omb login $provider` or set $name.") }
+    Cred { token }
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn is_expiring(entry: Stored) -> bool needs { std.sys.Clock } {
+    if entry is .SignIn { expires_ms, .. } { expires_ms <= now_ms() + REFRESH_EARLY_MS } else { false }
+}
+
+priv fn cred_of(entry: Stored) -> Cred {
+    match entry {
+        .ApiKey(key) => Cred { token: key.clone() }
+        .SignIn { access, account_id, .. } => Cred { token: access.clone(), oauth: true, account_id: account_id.clone() }
+    }
+}
+
+/// Refresh tokens work once, so only the lock's holder may spend one, and only after re-reading
+/// the file: another agent may have just refreshed it.
+priv fn refresh_saved(dir: str, provider: str) -> Cred
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { omb.llm.Error } {
+    let lock = lock_saved(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let all = load_saved(dir)?
+    let .Some(entry) = all.lookup(provider) else {
+        fail denied("Not signed in to $provider. Run `omb login $provider`.")
+    }
+    if !is_expiring(entry) { return cred_of(entry) }
+    let .Some(app) = oauth_app(provider) else { fail denied("$provider takes an API key. Run `omb login $provider`.") }
+    let .SignIn { refresh, account_id, .. } = entry else { fail denied("$provider takes a sign-in. Run `omb login $provider`.") }
+    let reply = ask_for_tokens(provider, app, [
+        ("grant_type", "refresh_token"),
+        ("client_id", app.client_id),
+        ("refresh_token", refresh),
+    ])?
+    let fresh = read_tokens(provider, reply, refresh, account_id)?
+    let cred = cred_of(fresh)
+    all.insert(provider.clone(), move fresh)
+    save_all(dir, all)?
+    cred
+}

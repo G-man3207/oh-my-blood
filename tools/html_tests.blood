@@ -1,0 +1,111 @@
+namespace omb.tools
+
+priv fn markdown(html: str) -> str {
+    html_to_markdown(html, std.url.parse("https://example.org/docs/page.html") ?? return "bad base", 100_000)
+}
+
+test "a page keeps its headings, lists, links, tables and code" {
+    let page = """
+        <!DOCTYPE html>
+        <html><head><title>Not shown</title><style>p { color: red }</style>
+        <script>if (a < b) { document.write("<p>injected</p>") }</script></head>
+        <body><nav><a href="/">Home</a></nav>
+        <h1>Caf&eacute; &amp; <em>friends</em></h1>
+        <p>See the <a href="../guide?a=1&amp;b=2">user
+           guide</a>, or run <code>ls &lt;dir&gt;</code>.<br>Next line&hellip;</p>
+        <ul>
+          <li>One
+            <ol start="3"><li>Three<li>Four</ol>
+          </li>
+          <li><p>Two</p><p>More on two</p></li>
+          <li></li>
+        </ul>
+        <blockquote><p>Quoted</p><p>Twice</p></blockquote>
+        <table><thead><tr><th>Name</th><th>Use</th></tr></thead>
+        <tbody><tr><td>a|b</td><td><a href="#x">either</a><br>or</td></tr></tbody></table>
+        <pre><code class="language-rust">fn main() {
+            let x = 1 &lt; 2;
+
+        }
+        </code></pre>
+        <p hidden>secret</p><div style="display: none">also <b>secret</b></div>
+        <p>End.</p></body></html>
+        """
+    let want = """
+        # Café & friends
+
+        See the [user guide](https://example.org/guide?a=1&b=2), or run `ls <dir>`.
+        Next line…
+
+        - One
+          3. Three
+          4. Four
+        - Two
+
+          More on two
+
+        > Quoted
+        >
+        > Twice
+
+        | Name | Use |
+        | --- | --- |
+        | a\\|b | either or |
+
+        ```rust
+        fn main() {
+            let x = 1 < 2;
+
+        }
+        ```
+
+        End.
+        """
+    assert markdown(page) == want.trim_end()
+}
+
+test "text in scripts, styles, navigation and hidden parts never shows" {
+    let hidden = [
+        "<script>X</script>", "<SCRIPT type=module>'</p>X'</Script >", "<style>X</style>", "<script>X", "<nav><ul><li>X</ul></nav>",
+        "<noscript><p>X</p></noscript>", "<template><p>X</p></template>", "<svg><path/><text>X</text></svg>", "<!-- <p>X</p> -->",
+        "<div role=navigation>X</div>", "<div aria-hidden='true'><div>X</div>X</div>", "<p style='color:red; DISPLAY : none'>X</p>",
+        "<span hidden><span>X</span>X</span>", "<textarea>X</textarea>", "<p title='>'><img alt='' src='X'></p>",
+    ]
+    for h in hidden {
+        assert !markdown("<p>before</p>$h").contains("X")
+    }
+    assert markdown("<p>a</p><nav>X</nav><p>b</p>") == "a\n\nb"
+    assert markdown("<p hidden>X<div>b</div>") == "b"
+}
+
+test "every way of cutting or shuffling a page still converts" {
+    let page = "<ul><li>é<table><tr><td>a<table><td>b</table><pre class='lang-x'>\n```c</pre></td></tr></table></p></li></ol><h2><a href='/é?q=\"1\"'><div>t</div></a></h2><blockquote><!-- x --><p>&#x1F600;&bogus;&#0;&amp</b>"
+    for i in 0..page.len() + 1 {
+        if !page.is_char_boundary(i) { continue }
+        let _ = markdown(page[..i])
+        let swapped = page[i..].clone()
+        swapped.push(page[..i])
+        let _ = markdown(swapped)
+    }
+    assert markdown("a < b &bogus; &amp c <") == "a < b &bogus; &amp c <"
+    assert markdown("<p>a</b></div></table>b") == "ab"
+    assert markdown("") == ""
+}
+
+test "a hostile page can't cost much" {
+    let deep = ""
+    for _ in 0..20_000 { deep.push("<blockquote><li><table><td>x") }
+    assert markdown(deep).len() < 200_000
+    let ticks = "<pre>"
+    for _ in 0..200_000 { ticks.push("`") }
+    assert markdown(ticks).len() == 600_004
+}
+
+test "code that holds a fence gets a longer one" {
+    assert markdown("<pre>a\n```\nb</pre>") == "````\na\n```\nb\n````"
+}
+
+test "tables used for layout come out as text" {
+    assert markdown("<table><tr><td>Menu</td></tr><tr><td><table><tr><td>1</td><td>one</td></tr></table></td></tr></table>")
+        == "Menu\n\n| 1 | one |\n| --- | --- |"
+}

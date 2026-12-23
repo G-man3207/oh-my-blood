@@ -1,0 +1,93 @@
+namespace omb.llm
+
+priv fn test_model(provider: str, api: Api, id: str, efforts: Vec<Effort>) -> Model {
+    Model {
+        provider: provider.clone()
+        id: id.clone()
+        name: id.clone()
+        api
+        base_url: "https://api.example.com/v1"
+        context_window: 200_000
+        max_tokens: 32_000
+        efforts: efforts.clone()
+        images: true
+    }
+}
+
+/// Decodes `events` in order; the deltas land in `out`.
+priv fn check_reply(api: Api, provider: str, events: Vec<str>, mut out: Vec<Delta>) -> Reply fails { Error } {
+    let d = Draft.new(provider)
+    for data in events {
+        let last = match api {
+            .Anthropic => anthropic_event(mut d, data, mut out)?,
+            .Responses => responses_event(mut d, data, mut out)?,
+            .Completions => completions_event(mut d, data, mut out)?,
+        }
+        if last { break }
+    }
+    d.reply()?
+}
+
+/// The kind of failure `events` end in, or `.None` when they make a reply.
+priv fn failure_of(api: Api, events: Vec<str>) -> Option<ErrorKind> {
+    let out: Vec<Delta> = []
+    match (try check_reply(api, "p", events, mut out)) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e.kind),
+    }
+}
+
+/// A finished turn that called a tool, its result, and a request for the next turn.
+priv fn next_turn(m: Model, move reply: Reply) -> Request {
+    Request {
+        model: m.clone()
+        system: "Be brief."
+        messages: [
+            Message { role: .User, parts: [.Text("list files"), .Image { mime: "image/png", data: "aW1n" }] }
+            Message { role: .Assistant, parts: reply.parts }
+            Message { role: .User, parts: [.Text("go on"), .ToolResult { id: "call_1", text: "a.txt", is_error: true }] }
+        ]
+        tools: [ToolSpec { name: "bash", description: "Runs a command", schema: r#"{"type":"object"}"# }]
+        effort: .High
+        session_id: "s-1"
+    }
+}
+
+/// One field of an encoded body, as JSON text. Fails when the body isn't valid JSON.
+priv fn body_field(body: str, key: str) -> str fails { std.json.Bad, std.Malformed } {
+    let c = std.json.Cursor.new(body)
+    std.bytes.to_str(c.field(key)?.raw()?)?
+}
+
+test "effort stays within what the model takes" {
+    let m = test_model("p", .Completions, "x", [.Low, .High])
+    assert effort_for(m, .Max) == .Some(.High)
+    assert effort_for(m, .Medium) == .Some(.Low)
+    assert effort_for(m, .Off) == .Some(.Low)
+    m.efforts = []
+    assert effort_for(m, .High) == .None
+}
+
+test "each provider's errors get the right kind and keep their message" {
+    let e = error_from(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 213462 tokens > 200000 maximum"}}"#)
+    assert e.kind == .ContextOverflow
+    assert e.message == "prompt is too long: 213462 tokens > 200000 maximum"
+    assert error_from(400, r#"{"error":{"message":"Your input exceeds the context window of this model.","type":"invalid_request_error","code":"context_length_exceeded"}}"#).kind == .ContextOverflow
+    assert error_from(400, r#"{"code":"invalid-argument","error":"This model's maximum prompt length is 131072"}"#).kind == .ContextOverflow
+    assert error_from(429, r#"{"error":{"type":"rate_limit_error","message":"too many tokens; prompt is too long"}}"#).kind == .RateLimit
+    assert error_from(529, r#"{"error":{"type":"overloaded_error","message":"Overloaded"}}"#).kind == .Overloaded
+    assert error_from(401, r#"{"detail":"Unauthorized"}"#) == Error { kind: .Auth, message: "Unauthorized" }
+    assert error_from(400, r#"{"code":"invalid-argument","error":"Incorrect API key provided."}"#).kind == .Auth
+    assert error_from(400, r#"{"error":{"type":"invalid_request_error","message":"bad tool"}}"#).kind == .BadRequest
+    assert error_from(502, "<html>bad gateway</html>") == Error { kind: .Overloaded, message: "HTTP 502 <html>bad gateway</html>" }
+    let codex = error_from(429, r#"{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":90}}"#)
+    assert codex.kind == .RateLimit && codex.retry_after_ms == 90_000
+}
+
+test "arguments a model broke don't poison later requests" {
+    assert valid_args(r#"{"a":[1]}"#) == r#"{"a":[1]}"#
+    assert valid_args(r#"{"a":"#) == "{}"
+    assert valid_args("{} {}") == "{}"
+    assert valid_args("[1]") == "{}"
+    assert valid_args("") == "{}"
+}

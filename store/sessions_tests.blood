@@ -1,0 +1,113 @@
+namespace omb.store
+
+priv fn user(text: str) -> omb.llm.Message { omb.llm.Message { role: .User, parts: [.Text(text.clone())] } }
+
+bundle Memory = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live }
+
+test "a session reloads equal to what was appended" {
+    provide { Memory } {
+        let s = create_session("/home", "/work/app")?
+        append_record(s.path, .Message(user("old")))?
+        append_record(s.path, .Compaction("the story so far"))?
+        let choice = ModelChoice { provider: "zai", id: "glm-5.4", effort: .Max }
+        append_record(s.path, .Model(choice.clone()))?
+        let turn: Vec<omb.llm.Message> = [
+            user("list it\n\"please\" é")
+            omb.llm.Message {
+                role: .Assistant
+                parts: [
+                    .Thinking { text: "hm", signature: "c2ln" }
+                    .ToolCall { id: "t1", name: "bash", args: r#"{"command":"ls"}"# }
+                ]
+            }
+            omb.llm.Message { role: .User, parts: [.ToolResult { id: "t1", text: "a\tb\n", is_error: true }] }
+        ]
+        for m in turn { append_record(s.path, .Message(m.clone()))? }
+        let usage = omb.llm.Usage { input: 7, output: 3 }
+        append_record(s.path, .Usage(usage))?
+        s.messages = [user("the story so far")]
+        s.messages.append_cloned(turn)
+        s.model = .Some(choice)
+        s.usage = usage
+        assert load_session(s.path)? == s
+    }
+}
+
+test "a record cut short by a crash is dropped, and the next one still lands" {
+    provide { Memory } {
+        let s = create_session("/home", "/work")?
+        append_record(s.path, .Message(user("one")))?
+        append_record(s.path, .Message(user("two")))?
+        let text = std.sys.Fs.read_text(s.path)?
+        std.sys.write_text(s.path, text[..text.len() - 9])?
+        assert load_session(s.path)?.messages == [user("one")]
+        append_record(s.path, .Message(user("three")))?
+        assert load_session(s.path)?.messages == [user("one"), user("three")]
+    }
+}
+
+priv fn bad_session_line(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { let _ = load_session(path)?; 0 } catch {
+        BadFile { line, .. } => line,
+        e => fail e,
+    }
+}
+
+test "a bad line in the middle is reported by number" {
+    provide { Memory } {
+        let s = create_session("/home", "/work")?
+        let text = std.sys.Fs.read_text(s.path)?
+        std.sys.write_text(s.path, "${text}{\"Message\"\n$text")?
+        assert bad_session_line(s.path)? == 2
+        std.sys.write_text(s.path, "")?
+        assert bad_session_line(s.path)? == 1
+    }
+}
+
+test "sessions are listed per folder, newest first, by their first prompt" {
+    provide { Memory } {
+        let first = create_session("/home", "/work/a-b")?
+        append_record(first.path, .Message(user("\nfix the bug\nin main")))?
+        std.sys.Clock.sleep(std.time.millis(5))
+        let second = create_session("/home", "/work/a-b")?
+        // Longer than one read.
+        append_record(second.path, .Message(user("x".repeat(9000))))?
+        let _ = create_session("/home", "/work/a/b")?
+        let found = list_sessions("/home", "/work/a-b")?
+        assert found.len() == 2
+        assert found[0].id == second.id && found[0].title.len() == 9000
+        assert found[1].id == first.id && found[1].title == "fix the bug"
+        assert list_sessions("/home", "/elsewhere")?.is_empty()
+
+        std.sys.write_text(first.path, "oops\n")?
+        assert list_sessions("/home", "/work/a-b")?[1].title == "(unreadable)"
+    }
+}
+
+priv fn candidates(prefix: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { let _ = find_session("/home", prefix)?; 1 } catch {
+        NoMatch { candidates, .. } => candidates.len(),
+        e => fail e,
+    }
+}
+
+test "a session is found by the start of its id" {
+    provide { Memory } {
+        let a = create_session("/home", "/work/a")?
+        let _ = create_session("/home", "/work/b")?
+        assert find_session("/home", a.id)? == a.path
+        assert candidates("0")? == 2
+        assert candidates("zz")? == 0
+    }
+}
+
+test "a session file on disk is readable only by its owner" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("omb-store")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let s = create_session(home.path(), "/work")?
+        append_record(s.path, .Message(user("hi")))?
+        assert std.sys.Fs.stat(s.path)?.mode & 511 == 384
+        assert load_session(s.path)?.messages == [user("hi")]
+    }
+}

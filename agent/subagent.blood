@@ -1,0 +1,54 @@
+/// The `task` tool: a subagent is this same loop with its own history and no `task` tool of its own.
+namespace omb.agent
+
+@derive(std.Json)
+priv struct TaskArgs {
+    task: str
+}
+
+pub layer Tools.WithTask: Tools needs { Tools, Link, omb.llm.Llm, std.tasks.Tasks } {
+    fn specs() -> Vec<omb.llm.ToolSpec> {
+        let all = Tools.specs()
+        all.push(omb.llm.ToolSpec {
+            name: "task"
+            description: "Give a self-contained piece of work to a subagent and get its report back. It has your tools but sees nothing of this conversation, so include the goal, the files, the limits and how to check the result. Call it several times in one reply to run independent pieces side by side, and give each its own files."
+            schema: r#"{"type":"object","properties":{"task":{"type":"string","description":"Everything the subagent needs to know"}},"required":["task"],"additionalProperties":false}"#
+        })
+        all
+    }
+
+    fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
+        if name != "task" { return Tools.run(id, name, args, cancel) }
+        let .Ok(parsed) = try std.json.decode<TaskArgs>(args) else {
+            return omb.tools.Output.error("task needs {\"task\": \"...\"}")
+        }
+        provide { Link.Quiet(id.clone()) } { run_subagent(parsed.task, cancel) }
+    }
+}
+
+/// Shows a subagent's work as progress of the call that started it, and keeps it out of the session.
+priv layer Link.Quiet(call_id: str): Link needs { Link } {
+    fn emit(move e: Event) {
+        match e {
+            .ToolStarted { name, args, .. } => Link.emit(.ToolProgress { id: call_id.clone(), text: "$name $args\n" })
+            .Notice(text) => Link.emit(.ToolProgress { id: call_id.clone(), text: "$text\n" })
+            _ => {}
+        }
+    }
+    fn record(m: omb.llm.Message) fails { std.sys.IoError } {}
+    fn compacted(summary: str) fails { std.sys.IoError } {}
+    fn steering() -> Vec<omb.llm.Message> { [] }
+    fn config() -> TurnConfig { Link.config() }
+}
+
+priv fn run_subagent(task: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
+    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
+    let history: Vec<omb.llm.Message> = [user_text(task)]
+    try {
+        let _ = run_turn(Link.config(), mut history, cancel)?
+        omb.tools.Output.ok(history[history.len() - 1].text())
+    } catch {
+        omb.llm.Error { message, .. } => omb.tools.Output.error("The subagent failed: $message")
+        std.sys.IoError { .. } => omb.tools.Output.error("The subagent failed to save its work")
+    }
+}

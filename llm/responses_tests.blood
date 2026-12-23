@@ -1,0 +1,84 @@
+namespace omb.llm
+
+priv fn openai_turn() -> Vec<str> {
+    [
+        r#"{"type":"response.created","response":{"id":"resp_1","status":"in_progress","usage":null}}"#
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}"#
+        r#"{"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}"#
+        r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Look."}"#
+        r#"{"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":1,"part":{"type":"summary_text","text":""}}"#
+        r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"Act."}"#
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"Look."},{"type":"summary_text","text":"Act."}],"encrypted_content":"gAAA/+=="}}"#
+        r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}"#
+        r#"{"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"On it"}"#
+        r#"{"type":"response.output_item.added","output_index":2,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"bash","arguments":""}}"#
+        r#"{"type":"response.function_call_arguments.delta","output_index":2,"item_id":"fc_1","delta":"{\"command\":"}"#
+        r#"{"type":"response.function_call_arguments.delta","output_index":2,"item_id":"fc_1","delta":"\"ls\"}"}"#
+        r#"{"type":"response.output_item.done","output_index":2,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"bash","arguments":"{\"command\":\"ls\"}"}}"#
+        r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":500,"input_tokens_details":{"cached_tokens":400},"output_tokens":57}}}"#
+    ]
+}
+
+test "Responses: a turn decodes in order and goes back unchanged" {
+    let out: Vec<Delta> = []
+    let reply = check_reply(.Responses, "openai", openai_turn(), mut out)?
+    assert out == [
+        .Thinking("Look.")
+        .Thinking("\n\n")
+        .Thinking("Act.")
+        .Text("On it")
+        .ToolCall { id: "call_1", name: "bash" }
+        .ToolArgs { id: "call_1", json: r#"{"command":"# }
+        .ToolArgs { id: "call_1", json: r#""ls"}"# }
+    ]
+    assert reply.stop == .ToolUse
+    assert reply.usage == Usage { input: 100, output: 57, cache_read: 400 }
+
+    let m = test_model("openai", .Responses, "gpt-6.2-sol", [.Off, .High])
+    let req = next_turn(m, move reply)
+    let body = responses_body(req)
+    let expected: Vec<str> = [
+        r#"[{"role":"system","content":"Be brief."}"#
+        r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"list files"},{"type":"input_image","image_url":"data:image/png;base64,aW1n"}]}"#
+        r#"{"type":"reasoning","summary":[{"type":"summary_text","text":"Look."},{"type":"summary_text","text":"Act."}],"encrypted_content":"gAAA/+=="}"#
+        r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"On it"}]}"#
+        r#"{"type":"function_call","call_id":"call_1","name":"bash","arguments":"{\"command\":\"ls\"}"}"#
+        r#"{"type":"function_call_output","call_id":"call_1","output":"a.txt"}"#
+        r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]"#
+    ]
+    assert body_field(body, "input")? == std.text.join(expected, ",")
+    assert body_field(body, "prompt_cache_key")? == r#""s-1""#
+    assert body_field(body, "reasoning")? == r#"{"effort":"high","summary":"auto"}"#
+
+    // The Codex backend wants `instructions`, refuses an output limit and can't read OpenAI's reasoning.
+    req.model.provider = "openai-codex"
+    let codex = responses_body(req)
+    assert body_field(codex, "instructions")? == r#""Be brief.""#
+    assert body_field(codex, "input")?.starts_with(r#"[{"type":"message","role":"user""#)
+    assert !codex.contains("max_output_tokens") && !codex.contains("gAAA")
+}
+
+test "Responses: arguments that arrive whole are kept" {
+    let out: Vec<Delta> = []
+    let reply = check_reply(.Responses, "xai", [
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"c","name":"ls","arguments":"{\"p\":1}"}}"#
+        r#"{"type":"response.completed","response":{"status":"completed"}}"#
+    ], mut out)?
+    assert reply.parts == [.ToolCall { id: "c", name: "ls", args: r#"{"p":1}"# }]
+    assert out == [.ToolCall { id: "c", name: "ls" }, .ToolArgs { id: "c", json: r#"{"p":1}"# }]
+}
+
+test "Responses: unfinished and failed replies" {
+    let cut = openai_turn()
+    let _ = cut.pop()?
+    assert failure_of(.Responses, cut) == .Some(.BadReply)
+    assert failure_of(.Responses, [r#"{"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}}"#]) == .Some(.ContextOverflow)
+    assert failure_of(.Responses, [r#"{"type":"error","code":"rate_limit_exceeded","message":"Slow down"}"#]) == .Some(.RateLimit)
+    assert failure_of(.Responses, [r#"{"type":"response.failed","response":{"error":{"code":"server_error","message":"Oops"}}}"#]) == .Some(.Overloaded)
+    let out: Vec<Delta> = []
+    let short = check_reply(.Responses, "openai", [
+        r#"{"type":"response.output_text.delta","output_index":0,"delta":"half"}"#
+        r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"#
+    ], mut out)?
+    assert short.stop == .MaxTokens && short.parts == [.Text("half")]
+}

@@ -1,0 +1,68 @@
+namespace omb.llm
+
+priv fn chat_turn() -> Vec<str> {
+    [
+        r#"{"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":"Look "},"finish_reason":null}],"usage":null}"#
+        r#"{"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"first."},"finish_reason":null}]}"#
+        r#"{"id":"c1","choices":[{"index":0,"delta":{"content":"On it"},"finish_reason":null}]}"#
+        r#"{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"bash","arguments":""}}]}}]}"#
+        r#"{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"comm"}}]}}]}"#
+        r#"{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_2","function":{"name":"read","arguments":"{\"p\":"}}]}}]}"#
+        r#"{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"and\":\"ls\"}"}},{"index":1,"function":{"arguments":"1}"}}]}}]}"#
+        r#"{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#
+        r#"{"id":"c1","choices":[],"usage":{"prompt_tokens":500,"completion_tokens":57,"prompt_tokens_details":{"cached_tokens":400}}}"#
+        "[DONE]"
+    ]
+}
+
+test "Completions: a turn with interleaved calls decodes in order and goes back unchanged" {
+    let out: Vec<Delta> = []
+    let reply = check_reply(.Completions, "local", chat_turn(), mut out)?
+    assert out == [
+        .Thinking("Look ")
+        .Thinking("first.")
+        .Text("On it")
+        .ToolCall { id: "call_1", name: "bash" }
+        .ToolArgs { id: "call_1", json: r#"{"comm"# }
+        .ToolCall { id: "call_2", name: "read" }
+        .ToolArgs { id: "call_2", json: r#"{"p":"# }
+        .ToolArgs { id: "call_1", json: r#"and":"ls"}"# }
+        .ToolArgs { id: "call_2", json: "1}" }
+    ]
+    assert reply.stop == .ToolUse
+    assert reply.usage == Usage { input: 100, output: 57, cache_read: 400 }
+
+    let m = test_model("local", .Completions, "qwen", [.Low, .High])
+    let req = next_turn(m, move reply)
+    let body = completions_body(req)
+    let expected: Vec<str> = [
+        r#"[{"role":"system","content":"Be brief."}"#
+        r#"{"role":"user","content":[{"type":"text","text":"list files"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aW1n"}}]}"#
+        r#"{"role":"assistant","content":"On it","reasoning_content":"Look first.","tool_calls":[{"type":"function","id":"call_1","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}"#
+        r#"{"type":"function","id":"call_2","function":{"name":"read","arguments":"{\"p\":1}"}}]}"#
+        r#"{"role":"tool","tool_call_id":"call_1","content":"a.txt"}"#
+        r#"{"role":"user","content":"go on"}]"#
+    ]
+    assert body_field(body, "messages")? == std.text.join(expected, ",")
+    assert body_field(body, "reasoning_effort")? == r#""high""#
+}
+
+test "Completions: two calls that share an index and have no usable numbering stay apart" {
+    let out: Vec<Delta> = []
+    let reply = check_reply(.Completions, "p", [
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"x","arguments":"{}"}}]}}]}"#
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"y","arguments":"{\"k\":1}"}}]}}]}"#
+        r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#
+    ], mut out)?
+    assert reply.stop == .ToolUse
+    assert reply.parts == [.ToolCall { id: "a", name: "x", args: "{}" }, .ToolCall { id: "b", name: "y", args: r#"{"k":1}"# }]
+}
+
+test "Completions: failures inside the stream" {
+    let turn = chat_turn()
+    assert failure_of(.Completions, turn.slice(0, 7)) == .Some(.BadReply)
+    // Some servers close after the finish reason instead of sending `[DONE]`.
+    assert failure_of(.Completions, turn.slice(0, 8)) == .None
+    assert failure_of(.Completions, [r#"{"error":{"message":"upstream died","code":502}}"#]) == .Some(.Overloaded)
+    assert failure_of(.Completions, [r#"{"error":{"message":"This model's maximum context length is 8192 tokens","type":"invalid_request_error"}}"#]) == .Some(.ContextOverflow)
+}

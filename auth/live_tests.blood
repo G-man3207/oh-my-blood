@@ -1,0 +1,99 @@
+namespace omb.auth
+
+const HOUR_MS: i64 = 3_600_000
+
+/// An unsigned token whose claims name the account `acct-9`.
+priv fn chatgpt_token() -> str {
+    let claims = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-9"}}"#
+    "h.${std.enc.base64_str(claims, .UrlNoPad)}.s"
+}
+
+priv fn old_sign_in(expires_ms: i64) -> Stored {
+    .SignIn { access: "old-access", refresh: "old-refresh", expires_ms, account_id: "acct-1" }
+}
+
+priv fn env_of(home: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("HOME", home.clone()), ("OPENAI_API_KEY", "from-env"), ("MY_PROXY_API_KEY", "proxy-key")])?
+}
+
+test "agents asking at once refresh an expired sign-in once and save the new tokens" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        std.r#test.with_temp_dir("auth") { home =>
+            let dir = state_dir(.Some(home.clone()))?
+            save_one(dir, "openai", .ApiKey("untouched"))?
+            save_one(dir, "openai-codex", old_sign_in(now_ms()))?
+            let access = chatgpt_token()
+            http.ClientStubCtrl.on_post("/oauth/token", 200,
+                "{\"access_token\":\"$access\",\"refresh_token\":\"new-refresh\",\"expires_in\":864000}")
+            provide { Creds.Live(env_of(home)?) } {
+                let agents: Vec<u64> = [1, 2, 3, 4]
+                let creds = std.tasks.par_map(agents, { _ => try Creds.resolve("openai-codex") })
+                for cred in creds {
+                    assert cred is .Ok(c) && c.token == access && c.oauth && c.account_id == "acct-9"
+                }
+            }
+            assert http.ClientStubCtrl.request_count() == 1
+            let .Text(sent) = http.ClientStubCtrl.requests()[0].body else { fail std.NotFound {} }
+            assert sent.contains("grant_type=refresh_token") && sent.contains("refresh_token=old-refresh")
+            let saved = load_saved(dir)?
+            assert saved.get_view("openai-codex") is .Some(.SignIn { refresh, .. }) && refresh == "new-refresh"
+            assert saved.get_view("openai") is .Some(.ApiKey("untouched"))
+        }?
+    }
+}
+
+/// The error of a refresh the server answers with `status` and `body`.
+priv fn failed_refresh(status: u16, body: str) -> omb.llm.Error
+    needs { std.sys.Fs, std.sys.Clock, http.Client, http.ClientStubCtrl }
+    fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let before = std.sys.Fs.read_text("/h/.omb/auth.json")?
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_post("/oauth2/token", status, body)
+    let .Err(e) = try find_cred(env_of("/h")?, "xai-oauth") else { fail std.NotFound {} }
+    assert std.sys.Fs.read_text("/h/.omb/auth.json")? == before
+    assert !e.message.contains("old-refresh") && !e.message.contains("old-access")
+    e.clone()
+}
+
+test "a failed refresh keeps the saved sign-in and never shows a token" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        std.sys.Fs.make_dir_all("/h")?
+        save_one("/h/.omb", "xai-oauth", old_sign_in(1))?
+        let refused = failed_refresh(400, r#"{"error":"invalid_grant","token":"old-refresh"}"#)?
+        assert refused.kind is .Auth && refused.message.contains("omb login xai-oauth")
+        assert failed_refresh(503, "old-refresh")?.kind is .Network
+        assert failed_refresh(200, r#"{"refresh_token":"old-refresh"}"#)?.kind is .BadReply
+    }
+}
+
+test "a refresh that sends no new refresh token or an absurd lifetime still works" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        std.sys.Fs.make_dir_all("/h")?
+        save_one("/h/.omb", "xai-oauth", old_sign_in(1))?
+        http.ClientStubCtrl.on_post("/oauth2/token", 200, r#"{"access_token":"a2","expires_in":18446744073709551615}"#)
+        provide { Creds.Live(env_of("/h")?) } {
+            assert Creds.resolve("xai-oauth")?.token == "a2"
+            assert Creds.resolve("xai-oauth")?.token == "a2"
+        }
+        assert http.ClientStubCtrl.request_count() == 1
+        assert load_saved("/h/.omb")?.get_view("xai-oauth") is .Some(.SignIn { refresh, .. }) && refresh == "old-refresh"
+    }
+}
+
+test "the saved file wins over the environment, and a missing credential says what to run" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        provide { Creds.Live(env_of("/h")?) } {
+            std.sys.Fs.make_dir_all("/h")?
+            assert Creds.resolve("openai")?.token == "from-env"
+            assert Creds.resolve("my-proxy")?.token == "proxy-key"
+            save_one("/h/.omb", "openai", .ApiKey("from-file"))?
+            save_one("/h/.omb", "xai-oauth", old_sign_in(HOUR_MS))?
+            assert Creds.resolve("openai")?.token == "from-file"
+            assert Creds.resolve("xai-oauth")?.token == "old-access"
+            for provider in ["anthropic", "openai-codex"] {
+                let .Err(e) = try Creds.resolve(provider) else { fail std.NotFound {} }
+                assert e.kind is .Auth && e.message.contains("omb login $provider")
+            }
+        }
+    }
+}

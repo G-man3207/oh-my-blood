@@ -1,0 +1,34 @@
+# Oh My Blood
+
+A minimal terminal coding agent written in [Blood](https://github.com/anomalyco/blood). The command is `omb`; its state lives in `~/.omb`. It started as a fork of oh-my-pi, whose copyright notices in `LICENSE` must stay.
+
+## Commands
+
+- `blood test`: the inner loop. Checks and tests what your edit reaches.
+- `blood check && blood lint && blood build omb.main -o ./omb`: once, before you call work done.
+- `blood guide list`, `blood show SYM`, `blood map --sig 'http.*'`: look up the language and packages instead of guessing.
+
+The compiler version is pinned in `package.blood`. Blood has no backward compatibility yet: change the pin on purpose, then run `blood pkg update`.
+
+## Scope
+
+Minimal is the point. Leave out MCP, language servers, debuggers, memory, voice, shared sessions, a stats dashboard, binary analysis, plan mode, goals and todos. Don't add a feature nobody asked for.
+
+## Layout
+
+| Folder | Namespace | Owns |
+|---|---|---|
+| `llm/` | `omb.llm` | Shared message types and the three provider protocols |
+| `auth/` | `omb.auth` | API keys and sign-in |
+| `tools/` | `omb.tools` | What the model can call |
+| `agent/` | `omb.agent` | The turn loop, prompts, compaction, subagents |
+| `store/` | `omb.store` | Settings and session files |
+| `ui/` | `omb.ui` | The terminal interface |
+
+## Rules
+
+- Anything outside the program goes through a service in `needs`, so tests can replace it. Tests never touch the network or the real home folder.
+- Use Blood's packages before writing your own: `http`, `tui`, `md`, `syntax`, `fuzzy`, `regex`.
+- Never log, print or store an API key or token outside `~/.omb/auth.json`, which is readable only by its owner.
+- Clean text from models, files and commands with `terminal.sanitize` before drawing it.
+- The UI uses the terminal's own background, grey for secondary text and one red accent. Motion is short, and `"motion": false` turns it off.

@@ -1,0 +1,218 @@
+/// One append-only JSONL file per conversation, in a folder per working directory.
+namespace omb.store
+
+@derive(Eq, Show, std.Json)
+pub struct ModelChoice {
+    pub provider: str
+    pub id: str
+    pub effort: omb.llm.Effort
+}
+
+/// One line of a session file.
+@derive(Eq, Show, std.Json)
+pub enum Record {
+    Header { id: str, cwd: str, created_ms: i64 }
+    Message { message: omb.llm.Message }
+    Model { choice: ModelChoice }
+    Usage { usage: omb.llm.Usage }
+    /// Replaces everything before it; the conversation goes on from `summary` as a user message.
+    Compaction { summary: str }
+}
+
+@derive(Eq, Show)
+pub struct Session {
+    pub path: str
+    pub id: str
+    pub cwd: str
+    pub created_ms: i64
+    pub messages: Vec<omb.llm.Message> = []
+    pub model: Option<ModelChoice> = .None
+    /// Of the last request; zero when none was made since the last compaction.
+    pub usage: omb.llm.Usage = omb.llm.Usage {}
+}
+
+@derive(Eq, Show)
+pub struct SessionInfo {
+    pub path: str
+    pub id: str
+    pub created_ms: i64
+    /// The first line of the first prompt.
+    pub title: str
+}
+
+pub fn create_session(home: str, cwd: str) -> Session needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let dir = session_dir(home, cwd)
+    std.sys.Fs.make_dir_all(dir)?
+    let id = try { std.Uuid.v7()?.text() } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, dir),
+    }
+    let path = std.path.join(dir, "$id.jsonl")
+    let created_ms = std.sys.Clock.wall().ns / 1_000_000
+    // 384 is 0600: a session holds the user's code.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    std.sys.Fs.close(move fd)?
+    append_record(path, .Header { id: id.clone(), cwd: cwd.clone(), created_ms })?
+    Session { path, id, cwd: cwd.clone(), created_ms }
+}
+
+pub fn append_record(path: str, record: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let line = std.json.encode(record)
+    line.push("\n")
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        // Two omb processes may have the same session open.
+        std.sys.Fs.lock(fd, .Exclusive)?
+        let size = std.sys.Fs.size(fd)?
+        let end = last_line_end(fd, size)?
+        if end < size { std.sys.Fs.truncate(fd, end)? }
+        let _ = std.sys.Fs.write_at(fd, end, line)?
+    } catch {
+        e => fail e.with_path(path),
+    }
+}
+
+/// Where the last whole line ends: a crash can leave half a record, which must not run into the next.
+priv fn last_line_end(fd: std.os.Fd, size: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if size == 0 { return 0 }
+    let buf = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, size - 1, 1, mut buf)?
+    if buf.view_of() == b"\n" { return size }
+    buf.clear()
+    let _ = std.sys.Fs.read_at(fd, 0, size, mut buf)?
+    let bytes = buf.view_of()
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != '\n' { end -= 1 }
+    end
+}
+
+/// Rebuilds a session. A last line without its newline is a write that a crash cut short, and is left out.
+pub fn load_session(path: str) -> Session needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    let bytes = std.sys.Fs.read(path)?
+    let session: Option<Session> = .None
+    let line: u64 = 1
+    let start: u64 = 0
+    while next_line(bytes, start) is .Some(end) {
+        let record = decode_record(path, line, bytes[start..end])?
+        if record is .Header { id, cwd, created_ms } {
+            if session.is_some() { fail BadFile { path: path.clone(), line, reason: "a second session header" } }
+            session = .Some(Session { path: path.clone(), id: id.clone(), cwd: cwd.clone(), created_ms })
+        } else {
+            let .Some(s) = session else { fail no_header(path) }
+            s.apply(record)
+            session = .Some(s)
+        }
+        line += 1
+        start = end + 1
+    }
+    let .Some(s) = session else { fail no_header(path) }
+    s
+}
+
+priv fn Session.apply(mut s: Session, record: Record) {
+    match record {
+        .Header { .. } => {}
+        .Message(message) => s.messages.push(message.clone())
+        .Model(choice) => s.model = .Some(choice.clone())
+        .Usage(usage) => s.usage = usage
+        .Compaction(summary) => {
+            s.messages = [omb.llm.Message { role: .User, parts: [.Text(summary.clone())] }]
+            s.usage = omb.llm.Usage {}
+        }
+    }
+}
+
+/// The sessions of the folder `cwd`, newest first.
+pub fn list_sessions(home: str, cwd: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = session_dir(home, cwd)
+    let names = list_names(dir)?
+    // Ids start with their creation time, so names sort by age.
+    names.reverse()
+    let out: Vec<SessionInfo> = []
+    for name in names {
+        let id = name.strip_suffix(".jsonl") catch { NotFound {} => continue }
+        let path = std.path.join(dir, name)
+        let info = try { session_info(path, cwd)? } catch {
+            // Listed anyway, so that opening it says what is wrong.
+            BadFile { .. } => .Some(SessionInfo { path, id, created_ms: 0, title: "(unreadable)" }),
+            e => fail e,
+        }
+        if info is .Some(i) { out.push(i.clone()) }
+    }
+    out
+}
+
+/// Reads only as far as the first prompt; `.None` when the session belongs to another folder.
+priv fn session_info(path: str, cwd: str) -> Option<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.new()
+    let info: Option<SessionInfo> = .None
+    let line: u64 = 1
+    let start: u64 = 0
+    let seen: u64 = 0
+    while std.sys.Fs.read_some(fd, mut buf)? > 0 {
+        while next_line(buf.view_of(), std.num.max(start, seen)) is .Some(end) {
+            match decode_record(path, line, buf.view_range(start, end))? {
+                .Header { id, cwd: of, created_ms } => {
+                    // Two folders can share a slug.
+                    if of != cwd { return .None }
+                    info = .Some(SessionInfo { path: path.clone(), id: id.clone(), created_ms, title: "" })
+                }
+                .Message(m) if m.role is .User => {
+                    let .Some(i) = info else { fail no_header(path) }
+                    let text = m.text()
+                    i.title = text.trim().split("\n")[0].trim()
+                    return .Some(i)
+                }
+                _ => {}
+            }
+            line += 1
+            start = end + 1
+        }
+        seen = buf.len()
+    }
+    if info.is_none() { fail no_header(path) }
+    info
+}
+
+/// The file of the one session, of any folder, whose id starts with `prefix`.
+pub fn find_session(home: str, prefix: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, NoMatch } {
+    let root = std.path.join(home, ".omb/sessions")
+    let ids: Vec<str> = []
+    let path = ""
+    for folder in list_names(root)? {
+        let dir = std.path.join(root, folder)
+        for name in list_names(dir)? {
+            let id = name.strip_suffix(".jsonl") catch { NotFound {} => continue }
+            if id.starts_with(prefix) {
+                ids.push(id)
+                path = std.path.join(dir, name)
+            }
+        }
+    }
+    if ids.len() != 1 { fail NoMatch { query: prefix.clone(), candidates: ids } }
+    path
+}
+
+priv fn session_dir(home: str, cwd: str) -> str {
+    let slug = cwd.replace("/", "-")
+    // A file name holds at most 255 bytes.
+    let from = if slug.len() > 200 { slug.floor_char_boundary(slug.len() - 200) } else { 0 }
+    std.path.join(home, ".omb/sessions/${slug[from..]}")
+}
+
+priv fn next_line(bytes: [u8], from: u64) -> Option<u64> {
+    let end = std.bytes.find_byte(bytes, from, bytes.len(), '\n')
+    if end < bytes.len() { .Some(end) } else { .None }
+}
+
+priv fn decode_record(path: str, line: u64, bytes: [u8]) -> Record fails { BadFile } {
+    try { std.json.decode_bytes<Record>(bytes)? } catch {
+        e => fail BadFile { path: path.clone(), line, reason: json_reason(e) },
+    }
+}
+
+priv fn no_header(path: str) -> BadFile {
+    BadFile { path: path.clone(), line: 1, reason: "no session header" }
+}

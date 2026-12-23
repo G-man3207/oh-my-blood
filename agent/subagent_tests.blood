@@ -1,0 +1,30 @@
+namespace omb.agent
+
+fn ask_for_task(cancel: std.tasks.CancelToken) -> Vec<omb.llm.Message>
+    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
+    fails { omb.llm.Error, std.sys.IoError } {
+    let history: Vec<omb.llm.Message> = [user_text("go")]
+    run_turn(test_config(), mut history, cancel)?
+    history
+}
+
+test "a subagent starts fresh, reports back and stays out of the session" {
+    let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"count files"}"# }
+    provide { std.tasks.PoolTasks, Fake([.Raw(task), .Call(["a"]), .Say("7 files"), .Say("done")]), Tools.WithTask } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history = ask_for_task(source.token())?
+        let asked = Probe.requests()
+        assert asked[1] == [user_text("count files")]
+        assert results(history[2]) == ["t: 7 files"]
+        assert Probe.recorded() == 3
+        let events = Probe.events()
+        assert events.contains(.ToolProgress { id: "t", text: "a {}\n" })
+        assert !events.contains(.Delta(.Text("7 files")))
+    }
+}
+
+test "nearer instruction files come last and plugin text is included" {
+    let p = system_prompt(PromptInput { cwd: "/w", os: "linux", files: [("/AGENTS.md", "far"), ("/w/AGENTS.md", "near")], skills: [], plugins: ["be lazy"] })
+    assert p.find("far")? < p.find("near")? && p.contains("be lazy")
+}

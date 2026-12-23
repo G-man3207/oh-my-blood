@@ -1,0 +1,396 @@
+/// Persistent Python and JavaScript interpreters. Each reads cells from descriptor 3 and answers on
+/// descriptor 4, which a cell's own output never touches: that goes to stdout and stderr.
+namespace omb.tools
+
+const DEFAULT_EVAL_TIMEOUT_S: u64 = 30
+/// How long an interrupted cell gets to stop before its interpreter is killed.
+const INTERRUPT_GRACE_NS: u64 = 2 * SECOND
+
+const EVAL_DESCRIPTION: str = "Run a cell of Python or JavaScript in a persistent interpreter, one per language. Variables, imports and functions stay for later cells, and an error doesn't lose them. Top-level `await` works, and the value of the last expression is shown. In JavaScript, use `await import()` or `require()` instead of an import statement.\n\nJavaScript cells can drive a headless Chrome, which starts signed out: `const tab = await browser.open(url)`, then `await` any of `tab.goto(url)`, `tab.text(selector?)`, `tab.evaluate(functionOrCode, ...args)`, `tab.click(selector)`, `tab.fill(selector, text)`, `tab.press(key)`, `tab.waitFor(selector, ms?)`, `tab.screenshot(path?)` and `tab.close()`. Selectors are CSS. A screenshot returns the path of a PNG, which the read tool shows you."
+
+@derive(std.Json)
+pub struct EvalArgs {
+    pub language: str
+    pub code: str
+    pub timeout: Option<u64> = .None
+    pub reset: bool = false
+}
+
+/// A line to the interpreter: a cell, or an interrupt when `code` is null.
+@derive(std.Json)
+priv struct CellLine { id: u64, code: Option<str> }
+
+priv linear struct Kernel {
+    language: str
+    io: std.sys.IoChild
+    chunk: std.bytes.Bytes
+    out: Stream
+    /// Bytes of the answer that is arriving.
+    answer: std.bytes.Bytes
+    cells: u64
+    busy: bool
+}
+
+priv enum CellStep {
+    Running { busy: bool, live: str }
+    Finished { text: str, ok: bool }
+    Died { text: str, exit: std.sys.Exit }
+}
+
+priv fn drop_kernel(move k: Kernel) needs { std.sys.Process } {
+    let Kernel { io, .. } = move k
+    io.abort()
+}
+
+priv fn start_kernel(mut s: State, language: str, cwd: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    make_dir(mut s)?
+    let (find, flags, script) = if language == "python" {
+        ("command -v python3", "-u -c", PYTHON_KERNEL)
+    } else {
+        ("command -v bun || command -v node", "-e", "$JAVASCRIPT_KERNEL$BROWSER")
+    }
+    let cmd = std.sys.command("bash")
+    let launch = "export OMB_TMP=\"$$1\"; exe=$$($find) || exit 127; exec 3<&0 4>&1 </dev/null >&2; exec \"$$exe\" $flags \"$$0\""
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, launch)
+    std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, s.dir)
+    cmd.cwd = cwd.clone()
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions { detached: true, ..std.sys.SpawnOptions.piped() })?
+    s.kernels.push_linear(Kernel {
+        language: language.clone()
+        io: move io
+        chunk: std.bytes.Bytes.new()
+        out: new_stream()
+        answer: std.bytes.Bytes.new()
+        cells: 0
+        busy: false
+    })
+}
+
+priv fn find_kernel(s: State, language: str) -> Option<u64> { s.kernels.find_index({ k => k.language == language }) }
+
+priv fn kill_kernel(mut s: State, language: str) needs { std.sys.Process } {
+    if find_kernel(s, language) is .Some(at) {
+        match move (try s.kernels.remove(at)) {
+            .Ok(k) => drop_kernel(move k)
+            .Err(_) => {}
+        }
+    }
+}
+
+/// Writes to an interpreter. One that died is found out by the read that follows.
+priv fn send_line(mut k: Kernel, line: CellLine) {
+    let text = std.json.encode(line)
+    text.push("\n")
+    k.io.write_all(text) ?? ()
+}
+
+/// Starts a cell and returns true, or returns false while another call's cell is running.
+priv fn start_cell(mut s: State, call: EvalArgs, cwd: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    if find_kernel(s, call.language) is .Some(at) {
+        if s.kernels[at].busy { return false }
+        if call.reset { kill_kernel(mut s, call.language) }
+    }
+    if find_kernel(s, call.language) is .None { start_kernel(mut s, call.language, cwd)? }
+    let at = find_kernel(s, call.language) ?? 0
+    s.kernels[at].busy = true
+    s.kernels[at].cells += 1
+    let line = CellLine { id: s.kernels[at].cells, code: .Some(call.code.clone()) }
+    send_line(mut s.kernels[at], line)
+    true
+}
+
+priv fn step_cell(mut s: State, language: str, now: u64) -> CellStep needs { std.sys.Process } {
+    let .Some(at) = find_kernel(s, language) else { return .Died { text: "", exit: .Unknown } }
+    let more = pump_kernel(mut s.kernels[at])
+    // Read last, so the output a cell wrote before its answer is read before the cell is over.
+    let answered = read_ready(mut s.kernels[at].io, false, mut s.kernels[at].chunk)
+    if answered { s.kernels[at].answer.push_bytes(s.kernels[at].chunk) }
+    let whole = s.kernels[at].answer.view_of().ends_with("\n")
+    if whole {
+        while pump_kernel(mut s.kernels[at]) {}
+        let ok = s.kernels[at].answer.view_of().ends_with(" ok\n")
+        s.kernels[at].answer.clear()
+        s.kernels[at].busy = false
+        return .Finished { text: take_text(mut s.kernels[at].out, ""), ok }
+    }
+    let exit: Option<std.sys.Exit> = s.kernels[at].io.try_wait() ?? .Some(.Unknown)
+    if exit is .Some(exit) {
+        while pump_kernel(mut s.kernels[at]) {}
+        let text = take_text(mut s.kernels[at].out, "")
+        kill_kernel(mut s, language)
+        return .Died { text, exit }
+    }
+    .Running { busy: more || answered, live: take_live(mut s.kernels[at].out, !more, now) }
+}
+
+priv fn pump_kernel(mut k: Kernel) -> bool {
+    if !read_ready(mut k.io, true, mut k.chunk) { return false }
+    push_stream(mut k.out, k.chunk)
+    true
+}
+
+priv fn run_eval(state: Shared<Mutex<State>>, call: EvalArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let language = call.language
+    if language != "python" && language != "javascript" {
+        return Output.error("Unknown language $language: use python or javascript.")
+    }
+    loop {
+        let started: Result<bool, std.sys.IoError> = try {
+            .Ok(state.with_mutex({ mut s => start_cell(mut s, call, cwd)? }))
+        } catch {
+            e => .Err(e)
+        }
+        match started {
+            .Ok(true) => break
+            .Ok(false) => {
+                if cancel.wait_timeout(IDLE_NS) || stopped(cancel) { return Output.error("[interrupted by the user before it started]") }
+            }
+            .Err(e) => return Output.error("Can't start $language in $cwd: ${e.kind}")
+        }
+    }
+    let timeout_s = clamp_timeout(call.timeout ?? DEFAULT_EVAL_TIMEOUT_S)
+    let begun = std.sys.Clock.now()
+    let interrupted_at: u64 = 0
+    let why = ""
+    loop {
+        let now = std.sys.Clock.now()
+        match state.with_mutex({ mut s => step_cell(mut s, language, now) }) {
+            .Finished { text, ok } => return cell_output(text, ok && why.is_empty(), why)
+            .Died { text, exit } => {
+                if exit is .Code(127) && text.is_empty() {
+                    let wanted = if language == "python" { "python3 isn't" } else { "Neither bun nor node is" }
+                    return Output.error("$wanted installed, or not on PATH, so $language cells can't run.")
+                }
+                let ending = describe_exit(exit)
+                return cell_output(text, false, "the interpreter ended ($ending) and its variables are lost; the next cell starts a new one")
+            }
+            .Running { busy, live } => {
+                send_live(progress, live.clone())
+                if interrupted_at != 0 && now - interrupted_at > INTERRUPT_GRACE_NS {
+                    let text = state.with_mutex { mut s =>
+                        let rest = match find_kernel(s, language) {
+                            .Some(at) => take_text(mut s.kernels[at].out, "")
+                            .None => ""
+                        }
+                        kill_kernel(mut s, language)
+                        rest
+                    }
+                    return cell_output(text, false, "$why; it didn't stop, so the interpreter was killed and its variables are lost")
+                }
+                if interrupted_at == 0 {
+                    if stopped(cancel) {
+                        why = "interrupted by the user"
+                    } else if now - begun >= timeout_s * SECOND {
+                        why = "interrupted after $timeout_s s"
+                    }
+                    if !why.is_empty() {
+                        interrupted_at = now
+                        state.with_mutex { mut s =>
+                            if find_kernel(s, language) is .Some(at) { send_line(mut s.kernels[at], CellLine { id: 0, code: .None }) }
+                        }
+                    }
+                }
+                // A cancelled token no longer waits, and the cell still needs time to stop.
+                if !busy {
+                    if interrupted_at == 0 { let _ = cancel.wait_timeout(IDLE_NS) } else { std.sys.Clock.sleep(std.time.millis(10)) }
+                }
+            }
+        }
+    }
+}
+
+priv fn cell_output(move text: str, ok: bool, note: str) -> Output {
+    let out = move text
+    if !note.is_empty() {
+        if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+        out.push("[$note]")
+    }
+    if out.is_empty() { out = if ok { "(no output)" } else { "(failed without output)" } }
+    Output { text: move out, is_error: !ok }
+}
+
+const PYTHON_KERNEL: str = r#"import ast, asyncio, inspect, json, linecache, os, queue, signal, sys, threading, traceback, types
+
+cells = queue.Queue()
+running = False
+loop = asyncio.new_event_loop()
+main = types.ModuleType("__main__")
+sys.modules["__main__"] = main
+
+def read():
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])
+    with os.fdopen(3, encoding="utf-8") as channel:
+        for line in channel:
+            cell = json.loads(line)
+            if cell["code"] is not None:
+                cells.put(cell)
+            elif running:
+                os.killpg(0, signal.SIGINT)
+    os.killpg(0, signal.SIGKILL)
+
+def evaluate(code):
+    value = eval(code, main.__dict__)
+    if not code.co_flags & inspect.CO_COROUTINE:
+        return value
+    task = loop.create_task(value)
+    try:
+        return loop.run_until_complete(task)
+    except KeyboardInterrupt:
+        task.cancel()
+        loop.run_until_complete(asyncio.wait([task]))
+        raise
+
+def execute(source, name):
+    linecache.cache[name] = (len(source), None, source.splitlines(True), name)
+    flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+    tree = compile(source, name, "exec", flags | ast.PyCF_ONLY_AST, True)
+    last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+    evaluate(compile(tree, name, "exec", flags, True))
+    if last:
+        value = evaluate(compile(ast.Expression(last.value), name, "eval", flags, True))
+        if value is not None:
+            main._ = value
+            print(repr(value))
+
+def run(cell):
+    global running
+    name = "<cell %d>" % cell["id"]
+    try:
+        try:
+            running = True
+            execute(cell["code"], name)
+        finally:
+            running = False
+        return "ok"
+    except BaseException as error:
+        frames = error.__traceback__
+        while frames and not frames.tb_frame.f_code.co_filename.startswith("<cell "):
+            frames = frames.tb_next
+        traceback.print_exception(type(error), error, frames)
+        return "error"
+
+os.set_inheritable(3, False)
+os.set_inheritable(4, False)
+threading.Thread(target=read, daemon=True).start()
+while True:
+    try:
+        cell = cells.get()
+        os.write(4, b"%d %s\n" % (cell["id"], run(cell).encode()))
+    except KeyboardInterrupt:
+        pass
+"#
+
+const JAVASCRIPT_KERNEL: str = r#"const { Worker } = require("node:worker_threads");
+const { Session } = require("node:inspector");
+const vm = require("node:vm");
+const fs = require("node:fs");
+
+// A busy cell blocks this thread, so a worker reads the channel.
+const channel = () => {
+  const { parentPort } = require("node:worker_threads");
+  const { Session } = require("node:inspector");
+  const fs = require("node:fs");
+  const stop = () => parentPort.postMessage({ code: null });
+  let interrupt = stop;
+  if (typeof Bun === "undefined") {
+    const session = new Session();
+    session.connectToMainThread();
+    interrupt = () => session.post("Runtime.terminateExecution", stop);
+  }
+  let rest = "";
+  fs.createReadStream(null, { fd: 3, encoding: "utf8" })
+    .on("data", (text) => {
+      const lines = (rest + text).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        const cell = JSON.parse(line);
+        if (cell.code !== null) {
+          parentPort.postMessage(cell);
+          continue;
+        }
+        process.kill(0, "SIGINT");
+        interrupt();
+      }
+    })
+    .on("close", () => process.kill(0, "SIGKILL"));
+};
+
+const inBun = async (code, name) => {
+  const source = new Bun.Transpiler({ loader: "tsx", replMode: true }).transformSync(code);
+  const importModuleDynamically = vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER;
+  const script = new vm.Script(source, { filename: name, importModuleDynamically });
+  const result = await script.runInThisContext({ breakOnSigint: true });
+  if (result?.value !== undefined) console.log(result.value);
+};
+
+const parses = (code) => {
+  try {
+    return !!new vm.Script("(async () => {" + code + "\n})");
+  } catch {
+    return false;
+  }
+};
+
+// The inspector can't run import(), so call our own. If breaking the word leaves the cell valid, it was in a string.
+const withImports = (code) =>
+  code.replace(/\bimport(?=\s*\()/g, (word, at) =>
+    parses(code) && !parses(code.slice(0, at) + "import @" + code.slice(at + 6)) ? "__import" : word);
+
+const session = new Session();
+const ask = (method, params) =>
+  new Promise((resolve, reject) => session.post(method, params, (error, reply) => (error ? reject(error) : resolve(reply))));
+
+const inNode = async (code, name) => {
+  const { result, exceptionDetails } = await ask("Runtime.evaluate", {
+    expression: withImports(code) + "\n//# sourceURL=" + name,
+    replMode: true,
+    awaitPromise: true,
+  });
+  if (exceptionDetails) {
+    const text = String(result.description ?? result.value);
+    if (text.includes(name)) throw text;
+    const { lineNumber, columnNumber } = exceptionDetails;
+    throw text.split("\n    at ")[0] + "\n    at " + name + ":" + (lineNumber + 1) + ":" + (columnNumber + 1);
+  }
+  if (result.type === "undefined") return;
+  const { objectId, unserializableValue, value } = result;
+  const scope = await ask("Runtime.evaluate", { expression: "globalThis" });
+  await ask("Runtime.callFunctionOn", {
+    objectId: scope.result.objectId,
+    functionDeclaration: "function (value) { console.log(value) }",
+    arguments: [objectId ? { objectId } : unserializableValue ? { unserializableValue } : { value }],
+  });
+};
+
+// Prints an error without this script's own stack frames.
+const report = (error) => {
+  const lines = String(error?.position ? Bun.inspect(error) : (error?.stack ?? error)).split("\n");
+  const own = lines.findIndex((line) => /^\s+at .*(\[eval\]|Session\.post|runInThisContext)/.test(line));
+  console.error((own < 0 ? lines : lines.slice(0, own)).join("\n"));
+};
+
+globalThis.require = require;
+globalThis.__import = (name, options) => import(name, options);
+process.on("uncaughtException", report);
+process.on("unhandledRejection", report);
+process.on("SIGINT", () => {});
+let stop = () => {};
+const evaluate = typeof Bun === "undefined" ? (session.connect(), inNode) : inBun;
+new Worker("(" + channel + ")()", { eval: true }).on("message", async ({ id, code }) => {
+  if (code === null) return stop("Interrupted");
+  let status = "ok";
+  try {
+    await Promise.race([evaluate(code, "cell-" + id), new Promise((_, reject) => (stop = reject))]);
+  } catch (error) {
+    const interrupted = /^ERR_(INSPECTOR_COMMAND|SCRIPT_EXECUTION_INTERRUPTED)$/.test(error?.code);
+    report(interrupted ? "Interrupted" : error);
+    // Bun can deliver the signal late, which would interrupt the next cell.
+    if (interrupted) await new Promise((resolve) => setTimeout(resolve, 50));
+    status = "error";
+  }
+  fs.writeSync(4, id + " " + status + "\n");
+});
+"#

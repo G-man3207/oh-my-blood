@@ -1,0 +1,145 @@
+/// Commands and interpreters that outlive one tool call, and the three tools that reach them.
+namespace omb.tools
+
+const MS: u64 = 1_000_000
+const SECOND: u64 = 1_000_000_000
+const IDLE_NS: u64 = 10 * MS
+const DEFAULT_WAIT_S: u64 = 60
+const MAX_TIMEOUT_S: u64 = 86_400
+
+/// Owns every process the model starts. Share one between the agent loop and its tools; all of
+/// them are killed when the layer closes.
+pub shareable service Jobs {
+    fn bash(call: BashArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output;
+    fn eval(call: EvalArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output;
+    fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> Output;
+    /// A report for each background job that ended since the last call or `wait`.
+    fn drain() -> Vec<str>;
+    /// Reads background output and enforces timeouts until cancelled. Fork it once, next to the
+    /// agent loop: without it a background job stalls when its pipe fills.
+    fn tend(cancel: std.tasks.CancelToken);
+}
+
+/// `temp` is the folder for saved output, such as `std.sys.temp_dir()`. A command still running
+/// after `background_after_ms` moves to the background.
+pub layer Jobs.Live(move temp: str, background_after_ms: u64): Jobs
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let state: Shared<Mutex<State>> = new_state(move temp)
+    defer close_state(move state)
+
+    fn bash(call: BashArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output {
+        run_bash(state, call, cwd, background_after_ms * MS, progress, cancel)
+    }
+    fn eval(call: EvalArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output {
+        run_eval(state, call, cwd, progress, cancel)
+    }
+    fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> Output { wait_jobs(state, timeout_s, cancel) }
+    fn drain() -> Vec<str> {
+        state.with_mutex { mut s =>
+            let _ = pump_jobs(mut s, std.sys.Clock.now())
+            take_reports(mut s)
+        }
+    }
+    fn tend(cancel: std.tasks.CancelToken) {
+        while !stopped(cancel) {
+            let (busy, idle) = state.with_mutex { mut s => (pump_jobs(mut s, std.sys.Clock.now()), s.jobs.is_empty()) }
+            if !busy { let _ = cancel.wait_timeout(if idle { SECOND / 2 } else { 5 * IDLE_NS }) }
+        }
+    }
+}
+
+priv linear struct State {
+    temp: str
+    /// Made when the first command runs; empty until then.
+    dir: str
+    next_id: u64
+    jobs: Vec<Job>
+    ended: Vec<Ended>
+    kernels: Vec<Kernel>
+}
+
+priv fn new_state(move temp: str) -> Shared<Mutex<State>> {
+    Shared.new_mutex(State { temp: move temp, dir: "", next_id: 1, jobs: Vec.new_linear(), ended: [], kernels: Vec.new_linear() })
+}
+
+priv fn close_state(move state: Shared<Mutex<State>>) needs { std.sys.Process, std.sys.Fs } {
+    state.release_mutex_with { move s =>
+        let State { temp: _, dir, next_id: _, jobs, ended: _, kernels } = move s
+        jobs.drain_with { move job => drop_job(move job) }
+        kernels.drain_with { move kernel => drop_kernel(move kernel) }
+        if !dir.is_empty() { std.sys.Fs.remove_tree(dir) ?? () }
+    }
+}
+
+priv fn stopped(cancel: std.tasks.CancelToken) -> bool needs { std.tasks.Tasks } {
+    cancel.is_cancelled() || std.tasks.scope_cancelled()
+}
+
+priv fn wait_jobs(state: Shared<Mutex<State>>, timeout_s: u64, cancel: std.tasks.CancelToken) -> Output
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let end = std.sys.Clock.now() + clamp_timeout(timeout_s) * SECOND
+    loop {
+        let stop = stopped(cancel)
+        let now = std.sys.Clock.now()
+        let done: Option<str> = state.with_mutex { mut s =>
+            let _ = pump_jobs(mut s, now)
+            let reports = take_reports(mut s)
+            let running = s.jobs.find_index({ job => job.background }).is_some()
+            if reports.is_empty() && running && !stop && now < end {
+                .None
+            } else {
+                if reports.is_empty() && !running { reports.push("No background jobs are running.") }
+                if stop { reports.push("The user interrupted the wait.") }
+                push_running(mut s, mut reports)
+                .Some(std.text.join(reports, "\n\n"))
+            }
+        }
+        if done is .Some(text) { return Output.ok(text.clone()) }
+        let _ = cancel.wait_timeout(IDLE_NS)
+    }
+}
+
+priv fn clamp_timeout(seconds: u64) -> u64 { std.num.clamp(seconds, 1, MAX_TIMEOUT_S) }
+
+/// Hands new output to the UI. It may miss some: the result carries the output that counts.
+priv fn send_live(progress: std.sync.Sink<str>, move text: str) {
+    if !text.is_empty() { let _ = progress.try_send(move text) }
+}
+
+@derive(Copy, std.Json)
+priv struct WaitArgs { timeout: Option<u64> = .None }
+
+pub fn process_specs() -> Vec<omb.llm.ToolSpec> {
+    [
+        omb.llm.ToolSpec {
+            name: "bash"
+            description: BASH_DESCRIPTION
+            schema: r#"{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Folder to run in; defaults to the session's folder"},"timeout":{"type":"integer","description":"Seconds before the command is killed; defaults to 300, or to no limit with background"},"background":{"type":"boolean","description":"Return at once and keep the command running as a job"}},"required":["command"]}"#
+        },
+        omb.llm.ToolSpec {
+            name: "wait"
+            description: "Wait until a background job ends, then return the output of all jobs since it was last reported. Call it only when you can't go on without a result: finished jobs are reported to you anyway."
+            schema: r#"{"type":"object","properties":{"timeout":{"type":"integer","description":"Seconds to wait at most; defaults to 60"}}}"#
+        },
+        omb.llm.ToolSpec {
+            name: "eval"
+            description: EVAL_DESCRIPTION
+            schema: r#"{"type":"object","properties":{"language":{"type":"string","enum":["python","javascript"]},"code":{"type":"string"},"timeout":{"type":"integer","description":"Seconds before the cell is interrupted; defaults to 30"},"reset":{"type":"boolean","description":"Start a fresh interpreter first"}},"required":["language","code"]}"#
+        },
+    ]
+}
+
+/// Runs `bash`, `wait` or `eval`; `.None` for any other name. Output goes to `progress` as it
+/// arrives, and is dropped when `progress` is full or closed.
+pub fn run_process_tool(name: str, args: str, cwd: str, cancel: std.tasks.CancelToken, progress: std.sync.Sink<str>) -> Option<Output> needs { Jobs } {
+    try {
+        match name {
+            "bash" => .Some(Jobs.bash(std.json.decode<BashArgs>(args)?, cwd, progress, cancel))
+            "eval" => .Some(Jobs.eval(std.json.decode<EvalArgs>(args)?, cwd, progress, cancel))
+            "wait" => .Some(Jobs.wait(std.json.decode<WaitArgs>(args)?.timeout ?? DEFAULT_WAIT_S, cancel))
+            _ => .None
+        }
+    } catch {
+        bad => .Some(Output.error("Bad arguments for $name: ${bad.format()}"))
+    }
+}

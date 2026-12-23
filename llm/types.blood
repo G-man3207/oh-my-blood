@@ -1,0 +1,140 @@
+/// The conversation and streaming types shared by providers, tools, sessions and the UI.
+namespace omb.llm
+
+/// The wire protocol a model speaks.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Api {
+    Anthropic
+    Responses
+    Completions
+}
+
+@derive(Copy, Eq, Ord, Show, std.Json)
+pub enum Effort {
+    Off
+    Minimal
+    Low
+    Medium
+    High
+    Xhigh
+    Max
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Model {
+    pub provider: str
+    pub id: str
+    pub name: str
+    pub api: Api
+    pub base_url: str
+    pub context_window: u64
+    pub max_tokens: u64
+    pub efforts: Vec<Effort> = []
+    pub images: bool = false
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Role {
+    User
+    Assistant
+}
+
+@derive(Eq, Show, std.Json)
+pub enum Part {
+    Text { text: str }
+    /// `signature` is the provider's opaque proof; it is sent back unchanged.
+    Thinking { text: str, signature: str }
+    /// `data` is base64.
+    Image { mime: str, data: str }
+    ToolCall { id: str, name: str, args: str }
+    ToolResult { id: str, text: str, is_error: bool }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Message {
+    pub role: Role
+    pub parts: Vec<Part>
+}
+
+@derive(Eq, Show)
+pub struct ToolSpec {
+    pub name: str
+    pub description: str
+    /// A JSON Schema object, already encoded.
+    pub schema: str
+}
+
+pub struct Request {
+    pub model: Model
+    pub system: str
+    pub messages: Vec<Message>
+    pub tools: Vec<ToolSpec>
+    pub effort: Effort
+    /// Stable per session, so providers can reuse their prompt cache.
+    pub session_id: str
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Stop {
+    End
+    ToolUse
+    MaxTokens
+    Refusal
+}
+
+pub struct Reply {
+    pub parts: Vec<Part>
+    pub usage: Usage
+    pub stop: Stop
+}
+
+/// One piece of a reply, in arrival order.
+@derive(Eq, Show)
+pub enum Delta {
+    Text { text: str }
+    Thinking { text: str }
+    ToolCall { id: str, name: str }
+    ToolArgs { id: str, json: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    Auth
+    RateLimit
+    Overloaded
+    ContextOverflow
+    Cancelled
+    Network
+    BadRequest
+    BadReply
+}
+
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: ErrorKind
+    pub message: str
+    /// How long the provider asked us to wait; 0 when it didn't say.
+    pub retry_after_ms: u64 = 0
+}
+
+/// Sends one request, streams its deltas to `out`, and returns the whole reply.
+pub shareable service Llm {
+    fn stream(req: Request, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply fails { Error };
+}
+
+/// The text of a message, without thinking, images or tool traffic.
+pub fn Message.text(m: Message) -> str {
+    let out = ""
+    for p in m.parts {
+        if p is .Text(t) { out.push(t) }
+    }
+    out
+}

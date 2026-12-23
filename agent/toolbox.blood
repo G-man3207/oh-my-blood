@@ -1,0 +1,60 @@
+/// Every tool the main agent has, except `task`, which wraps these.
+namespace omb.agent
+
+@derive(std.Json)
+priv struct AskArgs {
+    question: str
+    options: Vec<str> = []
+}
+
+pub layer Tools.Live(cwd: str): Tools
+    needs { Link, Desk, omb.tools.Jobs, omb.tools.Web, omb.auth.Creds, std.sys.Fs, std.tasks.Tasks } {
+    // One lock for all file tools, so two edits in the same reply can't race.
+    let snaps: Shared<Mutex<omb.tools.Snapshots>> = Shared.new_mutex<omb.tools.Snapshots>(omb.tools.Snapshots.new())
+
+    fn specs() -> Vec<omb.llm.ToolSpec> {
+        let all = omb.tools.file_specs()
+        all.append_move(omb.tools.process_specs())
+        all.append_move(omb.tools.web_specs())
+        all.push(omb.llm.ToolSpec {
+            name: "ask"
+            description: "Ask the user a question when only they can decide and a wrong guess would be costly. Offer short options when you can, best first; they can also type their own answer."
+            schema: r#"{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}"#
+        })
+        all
+    }
+
+    fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
+        if Shared.with_mutex(snaps, { mut s => omb.tools.run_file_tool(name, args, cwd, mut s) }) is .Some(o) { return o.clone() }
+        if run_process(id, name, args, cwd, cancel) is .Some(o) { return o.clone() }
+        if omb.tools.run_web_tool(name, args, cancel) is .Some(o) { return o.clone() }
+        if name != "ask" { return omb.tools.Output.error("There is no tool called $name.") }
+        let .Ok(a) = try std.json.decode<AskArgs>(args) else {
+            return omb.tools.Output.error("ask needs {\"question\": \"...\", \"options\": [\"...\"]}")
+        }
+        match Desk.ask(id, a.question, a.options, cancel) {
+            .Some(answer) => omb.tools.Output.ok(answer.clone())
+            .None => omb.tools.Output.error("The user stopped the turn without answering.")
+        }
+    }
+}
+
+/// Runs a process tool and shows its output as it arrives.
+priv fn run_process(id: str, name: str, args: str, cwd: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output>
+    needs { Link, omb.tools.Jobs, std.tasks.Tasks } {
+    let lines = std.sync.Channel.new<str>(256)
+    defer std.sync.Channel.release(move lines)
+    scope {
+        let shown = fork { forward_lines(id, lines) }
+        let sink = lines.sink()
+        let out = omb.tools.run_process_tool(name, args, cwd, cancel, sink)
+        std.sync.Sink.release(move sink)
+        std.sync.Channel.close(lines)
+        std.tasks.Task.join_ok(move shown)
+        out
+    }
+}
+
+priv fn forward_lines(id: str, lines: std.sync.Channel<str>) needs { Link } {
+    while (try lines.recv()).ok() is .Some(text) { Link.emit(.ToolProgress { id: id.clone(), text: text.clone() }) }
+}

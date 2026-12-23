@@ -1,0 +1,305 @@
+/// `omb login` and `omb logout`: API keys typed at the terminal, and sign-ins through the browser.
+namespace omb.auth
+
+/// How to sign in to one provider: its public OAuth client and the callback registered for it.
+priv struct OauthApp {
+    client_id: str
+    authorize_url: str
+    token_url: str
+    redirect: str
+    port: u16
+    path: str
+    scope: str
+}
+
+priv fn oauth_app(provider: str) -> Option<OauthApp> {
+    match provider {
+        "openai-codex" => .Some(OauthApp {
+            client_id: "app_EMoamEEZ73f0CkXaXp7hrann"
+            authorize_url: "https://auth.openai.com/oauth/authorize?id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=omb"
+            token_url: "https://auth.openai.com/oauth/token"
+            redirect: "http://localhost:1455/auth/callback"
+            port: 1455
+            path: "/auth/callback"
+            scope: "openid profile email offline_access"
+        })
+        "xai-oauth" => .Some(OauthApp {
+            client_id: "b1a00492-073a-47ea-816f-4c329264a828"
+            // Without `plan=generic`, xAI refuses a localhost callback.
+            authorize_url: "https://auth.x.ai/oauth2/authorize?plan=generic&referrer=omb"
+            token_url: "https://auth.x.ai/oauth2/token"
+            redirect: "http://127.0.0.1:56121/callback"
+            port: 56121
+            path: "/callback"
+            scope: "openid profile email offline_access grok-cli:access api:access"
+        })
+        _ => .None
+    }
+}
+
+/// Signs in to `provider`, or asks for its API key, and saves the result.
+pub fn login(provider: str)
+    needs {
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Tty,
+        std.sys.Net, std.sys.Poll, http.Client
+    } fails { omb.llm.Error } {
+    let entry = match oauth_app(provider) {
+        .Some(app) => sign_in(provider, app)?
+        .None => Stored.ApiKey { key: ask_for_key(provider)? }
+    }
+    save_one(state_dir(std.sys.home_dir())?, provider, entry)?
+    std.sys.Stdio.eprintln("Saved the login for $provider.")
+}
+
+/// Forgets what `login` saved for `provider`.
+pub fn logout(provider: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { omb.llm.Error } {
+    let dir = state_dir(std.sys.home_dir())?
+    let lock = lock_saved(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let all = load_saved(dir)?
+    if all.shift_remove(provider).is_none() { fail denied("No login is saved for $provider.") }
+    save_all(dir, all)?
+    std.sys.Stdio.eprintln("Removed the login for $provider.")
+}
+
+priv fn ask_for_key(provider: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { omb.llm.Error } {
+    let typed = try {
+        std.sys.Tty.prompt_no_echo("API key for $provider: ", 8192)?.to_str()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail denied("Can't read the API key from the terminal: $kind")
+        std.Malformed { .. } => fail denied("That API key isn't valid text.")
+    }
+    let key = typed.trim()
+    if key.is_empty() { fail denied("No API key was entered.") }
+    key
+}
+
+priv fn sign_in(provider: str, app: OauthApp) -> Stored
+    needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, http.Client }
+    fails { omb.llm.Error } {
+    let verifier = random_token()?
+    let state = random_token()?
+    let nonce = random_token()?
+    let listener = http.listen(app.port) catch {
+        std.sys.IoError { kind, .. } =>
+            fail denied("Can't listen on 127.0.0.1:${app.port}: $kind. Close the program that uses the port and try again.")
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let query = form([
+        ("response_type", "code"),
+        ("client_id", app.client_id),
+        ("redirect_uri", app.redirect),
+        ("scope", app.scope),
+        ("code_challenge", pkce_challenge(verifier)),
+        ("code_challenge_method", "S256"),
+        ("state", state),
+        ("nonce", nonce),
+    ])
+    std.sys.Stdio.eprintln("Open this URL to sign in:\n\n${app.authorize_url}&$query\n")
+    std.sys.Stdio.eprintln("Is the browser on another computer? Paste the address it ends on, or the code it shows, and press Enter.")
+    let code = wait_for_code(listener, app.path, state)?
+    let reply = ask_for_tokens(provider, app, [
+        ("grant_type", "authorization_code"),
+        ("client_id", app.client_id),
+        ("code", code),
+        ("code_verifier", verifier),
+        ("redirect_uri", app.redirect),
+    ])?
+    read_tokens(provider, reply, "", "")?
+}
+
+priv fn random_token() -> str needs { std.sys.Random } fails { omb.llm.Error } {
+    let bytes = std.sys.Random.bytes(32) catch {
+        std.os.Errno { .. } => fail denied("The system has no random numbers to offer.")
+    }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+priv fn pkce_challenge(verifier: str) -> str {
+    std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
+}
+
+priv fn form(fields: [(view str, view str)]) -> str {
+    let out = ""
+    for field in fields {
+        if !out.is_empty() { out.push("&") }
+        std.url.push_query(mut out, field.0, field.1)
+    }
+    out
+}
+
+/// What came back from the browser.
+priv enum Answer {
+    /// Not from this sign-in: a wrong or missing `state`.
+    Foreign
+    Refused
+    Code { code: str }
+}
+
+priv fn read_answer(query: str, state: str) -> Answer {
+    if !std.crypto.ct_eq(std.url.query_param(query, "state") ?? "", state) { return .Foreign }
+    let code = std.url.query_param(query, "code") ?? ""
+    if code.is_empty() { .Refused } else { .Code(code) }
+}
+
+/// Reads a pasted redirect URL, or the bare code xAI shows when it can't reach the callback. A bare
+/// code has no `state`, but the PKCE verifier still ties it to this sign-in.
+priv fn read_pasted(line: str, state: str) -> Answer {
+    let text = line.trim()
+    if (try text.find("?")).ok() is .Some(at) {
+        let query: view str = text[at + 1..]
+        let end = query.find("#") ?? query.len()
+        return read_answer(query[..end], state)
+    }
+    if text.is_empty() || text.contains("/") || text.contains("=") { return .Foreign }
+    .Code(text)
+}
+
+priv service Inbox {
+    fn take() -> Option<Answer>;
+}
+
+/// The page the browser is sent back to.
+priv layer Callback(path: str, state: str): http.App, Inbox {
+    let inbox: Shared<Mutex<Option<Answer>>> = Shared.new_mutex<Option<Answer>>(.None)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, path, 0)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        // xAI's page calls the callback with fetch, so the browser asks for permission first.
+        let cors = http.CorsConfig { allow_origins: ["https://accounts.x.ai", "https://auth.x.ai"], allow_methods: "GET" }
+        if req.cors_preflight(cors) is .Some(ok) {
+            return ok.with_header("Access-Control-Allow-Private-Network", "true")
+        }
+        if http.unmatched_response(req) is .Some(res) { return res }
+        let answer = read_answer(std.bytes.to_str(req.query()) ?? "", state)
+        let res = match answer {
+            .Foreign => http.Response.text(400, "This page belongs to another sign-in. Start again from the terminal.\n")
+            .Refused => http.Response.text(200, "The sign-in was refused. You can close this tab.\n")
+            .Code(_) => http.Response.text(200, "Done. Go back to the terminal; you can close this tab.\n")
+        }
+        if !(answer is .Foreign) { Shared.with_mutex(inbox, { mut slot => slot = .Some(answer.clone()) }) }
+        req.apply_cors(mut res, cors)
+        res
+    }
+
+    fn take() -> Option<Answer> { Shared.with_mutex(inbox, { mut slot => std.mem.replace(mut slot, .None) }) }
+}
+
+/// The authorization code, from the browser or pasted at the terminal, whichever is first.
+priv fn wait_for_code(listener: std.os.Fd, path: str, state: str) -> str
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { omb.llm.Error } {
+    let answer: Option<Answer> = .None
+    try {
+        let stdin = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut stdin) }
+        // A file or /dev/null can't be polled; then only the browser can answer.
+        std.sys.Poll.register(mut stdin, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) ?? ()
+        let typed = std.bytes.Bytes.new()
+        let deadline = std.sys.Clock.now() + 300_000_000_000
+        provide { Callback(path, state) } {
+            http.serve_on(listener, http.ServeOptions { tick_ms: .Some(100), drain_ms: 1000 }, { _ =>
+                answer = Inbox.take()
+                if answer.is_none() { answer = read_typed(mut stdin, mut typed, state) }
+                if answer.is_some() || std.sys.Clock.now() >= deadline { .Stop } else { .Continue }
+            })?
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail denied("Can't wait for the browser: $kind")
+        _ => fail denied("Can't wait for the browser.")
+    }
+    match answer {
+        .Some(.Code(code)) => code.clone()
+        .Some(_) => fail denied("The sign-in was refused in the browser.")
+        .None => fail denied("The sign-in timed out after 5 minutes.")
+    }
+}
+
+/// The answer in the line typed so far, once it is complete.
+priv fn read_typed(mut stdin: std.sys.Poller, mut typed: std.bytes.Bytes, state: str) -> Option<Answer>
+    needs { std.sys.Stdio, std.sys.Poll } {
+    let ready: Vec<std.sys.PollEvent> = []
+    if (std.sys.Poll.wait(mut stdin, mut ready, .Some(0)) ?? 0) == 0 { return .None }
+    if (std.sys.Stdio.read_in(mut typed) ?? 0) == 0 {
+        std.sys.Poll.deregister(mut stdin, 0) ?? ()
+        return .None
+    }
+    if std.bytes.find_byte(typed.view_of(), 0, typed.len(), '\n') == typed.len() { return .None }
+    let line = typed.to_str() ?? ""
+    typed.clear()
+    let answer = read_pasted(line, state)
+    if answer is .Foreign {
+        std.sys.Stdio.eprintln("That isn't from this sign-in. Paste the address the browser ends on after you sign in.")
+        return .None
+    }
+    .Some(answer)
+}
+
+/// Posts `fields` to the provider's token endpoint.
+priv fn ask_for_tokens(provider: str, app: OauthApp, fields: [(view str, view str)]) -> std.json.Value
+    needs { http.Client } fails { omb.llm.Error } {
+    let res = try {
+        let req = http.ClientRequest.post(app.token_url)
+            .with_text_body(form(fields))
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+            .with_header("Accept", "application/json")?
+            .with_header("User-Agent", "omb")?
+            .with_timeout(http.ClientTimeout { total_ms: 20_000 })
+        http.Client.execute(req)?
+    } catch {
+        http.ClientError.Request { kind: .Cancelled, .. } =>
+            fail omb.llm.Error { kind: .Cancelled, message: "The sign-in to $provider was cancelled." }
+        _ => fail omb.llm.Error { kind: .Network, message: "Can't reach the sign-in server of $provider." }
+    }
+    // Only the status: the body could repeat a token.
+    match res.status {
+        200 => std.json.Value.parse_bytes(res.body) catch { _ => fail bad_tokens(provider) }
+        400 | 401 | 403 => fail denied("$provider refused the sign-in (HTTP ${res.status}). Run `omb login $provider` again.")
+        _ => fail omb.llm.Error { kind: .Network, message: "The sign-in server of $provider answered HTTP ${res.status}. Try again later." }
+    }
+}
+
+priv fn bad_tokens(provider: str) -> omb.llm.Error {
+    omb.llm.Error { kind: .BadReply, message: "The sign-in server of $provider sent an answer omb can't use. Run `omb login $provider`." }
+}
+
+/// The sign-in in a token reply. A refresh may leave out what hasn't changed: `refresh` and
+/// `account_id` are the values from before.
+priv fn read_tokens(provider: str, reply: std.json.Value, refresh: str, account_id: str) -> Stored
+    needs { std.sys.Clock } fails { omb.llm.Error } {
+    let access = text_field(reply, "access_token")
+    let next = text_field(reply, "refresh_token")
+    if next.is_empty() { next = refresh.clone() }
+    if access.is_empty() || next.is_empty() { fail bad_tokens(provider) }
+    let account = ""
+    if provider == "openai-codex" {
+        account = chatgpt_account(access) ?? chatgpt_account(text_field(reply, "id_token")) ?? account_id.clone()
+        if account.is_empty() { fail denied("This ChatGPT login has no account that can use Codex.") }
+    }
+    let seconds: u64 = 3600
+    if reply.get_view("expires_in") is .Some(v) { seconds = v.as_u64() ?? 3600 }
+    Stored.SignIn {
+        access
+        refresh: next
+        expires_ms: now_ms() + std.num.min(seconds, 31_536_000).to_i64() * 1000
+        account_id: account
+    }
+}
+
+priv fn text_field(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(field) { field.as_str() ?? "" } else { "" }
+}
+
+/// The ChatGPT account named in a token's claims. The token came straight from OpenAI over TLS, so
+/// its signature isn't checked.
+priv fn chatgpt_account(jwt: str) -> Option<str> {
+    let parts = jwt.split(".")
+    if parts.len() != 3 { return .None }
+    let claims = try {
+        std.json.Value.parse_bytes(std.enc.base64_decode_vec(parts[1], .UrlNoPad)?)?
+    } catch {
+        std.Malformed { .. } | std.json.Bad { .. } => return .None
+    }
+    let account = text_field(claims.get_view("https://api.openai.com/auth")?, "chatgpt_account_id")
+    if account.is_empty() { .None } else { .Some(account) }
+}

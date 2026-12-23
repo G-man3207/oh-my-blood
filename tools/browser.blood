@@ -1,0 +1,153 @@
+/// The `browser` object of JavaScript cells.
+namespace omb.tools
+
+const BROWSER: str = r#"
+// Chrome is driven over a pipe, so it also ends when this process is killed.
+globalThis.browser = (() => {
+  const { spawn } = require("node:child_process");
+  const path = require("node:path");
+  const NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
+  const MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const KEYS = { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let chrome;
+  let shots = 0;
+
+  const start = () => {
+    const folders = process.env.PATH.split(":");
+    const exe = [...NAMES.flatMap((name) => folders.map((folder) => path.join(folder, name))), MAC].find((file) => fs.existsSync(file));
+    if (!exe) throw new Error("Chrome or Chromium isn't installed, or not on PATH.");
+    const profile = fs.mkdtempSync(path.join(process.env.OMB_TMP, "chrome-"));
+    const args = ["--headless=new", "--remote-debugging-pipe", "--user-data-dir=" + profile, "--no-first-run", "--window-size=1280,900"];
+    // Chrome refuses to run its sandbox as root.
+    if (process.getuid() === 0) args.push("--no-sandbox");
+    // Detached, so interrupting a cell doesn't end it.
+    const child = spawn(exe, args, { detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+    const calls = new Map();
+    const listeners = new Set();
+    const gone = () => {
+      chrome = undefined;
+      for (const { reject } of calls.values()) reject(new Error("The browser closed."));
+      calls.clear();
+    };
+    child.on("error", gone).on("exit", gone);
+    child.stdio[3].on("error", gone);
+    let rest = "";
+    child.stdio[4].setEncoding("utf8").on("data", (text) => {
+      const parts = text.split("\0");
+      parts[0] = rest + parts[0];
+      rest = parts.pop();
+      for (const part of parts) {
+        const { id, result, error, method, params, sessionId } = JSON.parse(part);
+        if (id === undefined) {
+          for (const listener of listeners) listener(sessionId, method, params);
+          continue;
+        }
+        const call = calls.get(id);
+        calls.delete(id);
+        if (error) call.reject(new Error(error.message));
+        else call.resolve(result);
+      }
+    });
+    let last = 0;
+    const send = (method, params, sessionId) =>
+      new Promise((resolve, reject) => {
+        calls.set(++last, { resolve, reject });
+        child.stdio[3].write(JSON.stringify({ id: last, method, params, sessionId }) + "\0");
+      });
+    return { send, listeners };
+  };
+
+  const open = async (url) => {
+    const { send, listeners } = (chrome ??= start());
+    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+    const page = (method, params = {}) => send(method, params, sessionId);
+    let loaded = () => {};
+    const listen = (from, method, params) => {
+      if (from !== sessionId) return;
+      if (method === "Page.loadEventFired") loaded();
+      // A dialog blocks the page until it is answered; only a question gets a no.
+      if (method === "Page.javascriptDialogOpening")
+        page("Page.handleJavaScriptDialog", { accept: params.type === "alert" || params.type === "beforeunload" }).catch(() => {});
+    };
+    listeners.add(listen);
+    await page("Page.enable");
+
+    const goto = async (to) => {
+      const load = new Promise((resolve) => (loaded = () => resolve(true)));
+      const { errorText, loaderId } = await page("Page.navigate", { url: to });
+      if (errorText) throw new Error("Can't open " + to + ": " + errorText);
+      // Without a loader only the #fragment changed.
+      if (loaderId && !(await Promise.race([load, sleep(20000)]))) throw new Error(to + " didn't finish loading in 20 s.");
+    };
+    const evaluate = async (code, ...args) => {
+      const list = args.map((arg) => JSON.stringify(arg) ?? "undefined").join();
+      const expression = typeof code === "function" ? "(" + code + ")(" + list + ")" : code;
+      const { result, exceptionDetails } = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    };
+    // Scrolls to the first match once it is visible, and returns its middle.
+    const waitFor = async (selector, ms = 10000) => {
+      const locate = (selector) => {
+        const element = document.querySelector(selector);
+        if (!element?.checkVisibility({ visibilityProperty: true })) return null;
+        element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return width && height ? { x: x + width / 2, y: y + height / 2 } : null;
+      };
+      for (const end = Date.now() + ms; ; await sleep(50)) {
+        const at = await evaluate(locate, selector).catch((error) => {
+          // The page is changing under us.
+          if (!/context|navigated/i.test(error.message)) throw error;
+        });
+        if (at) return at;
+        if (Date.now() > end) throw new Error("Nothing visible matches " + selector + " after " + ms + " ms.");
+      }
+    };
+    const click = async (selector) => {
+      const at = { ...(await waitFor(selector)), button: "left", clickCount: 1 };
+      await page("Input.dispatchMouseEvent", { ...at, type: "mouseMoved", button: "none" });
+      await page("Input.dispatchMouseEvent", { ...at, type: "mousePressed" });
+      await page("Input.dispatchMouseEvent", { ...at, type: "mouseReleased" });
+    };
+    const fill = async (selector, text) => {
+      await waitFor(selector);
+      await evaluate((selector) => {
+        const element = document.querySelector(selector);
+        element.focus();
+        if (element.select) element.select();
+        else getSelection().selectAllChildren(element);
+      }, selector);
+      if (text) await page("Input.insertText", { text });
+      else await press("Delete");
+    };
+    const press = async (key) => {
+      if (key.length > 1 && !KEYS[key]) throw new Error("Unknown key " + key + ". Use one character or: " + Object.keys(KEYS).join(", "));
+      const text = key === "Enter" ? "\r" : key.length === 1 ? key : undefined;
+      const event = { key, code: KEYS[key] ? key : undefined, windowsVirtualKeyCode: KEYS[key] };
+      await page("Input.dispatchKeyEvent", { ...event, type: text ? "keyDown" : "rawKeyDown", text });
+      await page("Input.dispatchKeyEvent", { ...event, type: "keyUp" });
+    };
+    const text = (selector = "body") =>
+      evaluate((selector) => {
+        const element = document.querySelector(selector);
+        if (!element) throw new Error("Nothing matches " + selector);
+        return element.innerText;
+      }, selector);
+    const screenshot = async (file = path.join(process.env.OMB_TMP, "page-" + ++shots + ".png")) => {
+      const { data } = await page("Page.captureScreenshot");
+      fs.writeFileSync(file, data, "base64");
+      return path.resolve(file);
+    };
+    const close = async () => {
+      listeners.delete(listen);
+      await send("Target.closeTarget", { targetId });
+    };
+    if (url) await goto(url);
+    return { goto, text, evaluate, click, fill, press, waitFor, screenshot, close };
+  };
+  return { open };
+})();
+"#

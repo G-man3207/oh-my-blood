@@ -1,0 +1,232 @@
+/// What the three protocols share: effort limits, thinking proofs, the reply under construction and errors.
+namespace omb.llm
+
+priv const IMAGE_OMITTED: str = "[image omitted: this model reads only text]"
+
+@derive(Copy, Eq)
+priv enum BlockKind {
+    Text
+    Thinking
+    Tool
+}
+
+priv struct Block {
+    /// The provider's index for this piece of the reply.
+    key: u64
+    kind: BlockKind
+    id: str = ""
+    name: str = ""
+    /// The visible text, the thinking, or the tool arguments received so far.
+    text: str = ""
+    signature: str = ""
+}
+
+/// A reply being assembled from stream events.
+pub struct Draft {
+    provider: str
+    blocks: Vec<Block> = []
+    usage: Usage = Usage {}
+    stop: Stop = .End
+    /// Set by the event that ends a reply; without it the stream was cut short.
+    complete: bool = false
+}
+
+pub fn Draft.new(provider: str) -> Draft { Draft { provider: provider.clone() } }
+
+/// The finished reply. Fails when the stream ended before its final event.
+pub fn Draft.reply(move d: Draft) -> Reply fails { Error } {
+    if !d.complete {
+        fail Error { kind: .BadReply, message: "the reply stopped before it was finished" }
+    }
+    let usage = d.usage
+    let stop = d.stop
+    let has_tool = false
+    let parts: Vec<Part> = []
+    for b in move d.blocks {
+        match b.kind {
+            .Text => if !b.text.is_empty() { parts.push(.Text(b.text)) },
+            .Thinking => if !b.text.is_empty() || !b.signature.is_empty() {
+                parts.push(.Thinking { text: b.text, signature: b.signature })
+            },
+            .Tool => {
+                has_tool = true
+                parts.push(.ToolCall { id: b.id, name: b.name, args: if b.text.trim().is_empty() { "{}" } else { b.text } })
+            },
+        }
+    }
+    // Some servers say `stop` after a tool call, or `tool_calls` without one.
+    if stop is .End && has_tool { stop = .ToolUse } else if stop is .ToolUse && !has_tool { stop = .End }
+    Reply { parts, usage, stop }
+}
+
+/// The newest block with this key, or `d.blocks.len()` when there is none.
+priv fn find_block(d: Draft, key: u64, kind: BlockKind) -> u64 {
+    let i = d.blocks.len()
+    while i > 0 {
+        i -= 1
+        if d.blocks[i].key == key && d.blocks[i].kind == kind { return i }
+    }
+    d.blocks.len()
+}
+
+priv fn open_block(mut d: Draft, key: u64, kind: BlockKind) -> u64 {
+    let i = find_block(d, key, kind)
+    if i == d.blocks.len() { d.blocks.push(Block { key, kind }) }
+    i
+}
+
+priv fn add_text(mut d: Draft, key: u64, move text: str, mut out: Vec<Delta>) {
+    if text.is_empty() { return }
+    let i = open_block(mut d, key, .Text)
+    d.blocks[i].text.push(text)
+    out.push(.Text(text))
+}
+
+priv fn add_thinking(mut d: Draft, key: u64, move text: str, mut out: Vec<Delta>) {
+    if text.is_empty() { return }
+    let i = open_block(mut d, key, .Thinking)
+    d.blocks[i].text.push(text)
+    out.push(.Thinking(text))
+}
+
+priv fn open_tool(mut d: Draft, key: u64, move id: str, move name: str, mut out: Vec<Delta>) {
+    out.push(.ToolCall { id: id.clone(), name: name.clone() })
+    d.blocks.push(Block { key, kind: .Tool, id, name })
+}
+
+priv fn add_args(mut d: Draft, key: u64, move json: str, mut out: Vec<Delta>) {
+    let i = find_block(d, key, .Tool)
+    if json.is_empty() || i == d.blocks.len() { return }
+    d.blocks[i].text.push(json)
+    out.push(.ToolArgs { id: d.blocks[i].id.clone(), json })
+}
+
+/// A provider rejects another provider's thinking, so each proof is stored with its owner's name.
+priv fn sign(provider: str, proof: str) -> str { "$provider\n$proof" }
+
+priv fn proof_for(signature: str, provider: str) -> Option<view str> from { signature } {
+    let n = provider.len()
+    if signature.len() <= n + 1 || !signature.starts_with(provider) || signature.byte(n) != '\n' { return .None }
+    .Some(signature[n + 1..])
+}
+
+/// The strongest effort the model takes that isn't above `want`, else its weakest one.
+priv fn effort_for(m: Model, want: Effort) -> Option<Effort> {
+    let best: Option<Effort> = .None
+    for e in m.efforts {
+        let better = match best {
+            .None => true,
+            .Some(b) => if b > want { e < b } else { e <= want && e > b },
+        }
+        if better { best = .Some(e) }
+    }
+    best
+}
+
+/// OpenAI's names, which Anthropic shares for the levels it has.
+priv fn effort_name(e: Effort) -> str {
+    match e {
+        .Off => "none",
+        .Minimal => "minimal",
+        .Low => "low",
+        .Medium => "medium",
+        .High => "high",
+        .Xhigh => "xhigh",
+        .Max => "max",
+    }
+}
+
+/// Appends `,"key":"value"`.
+priv fn push_field(mut b: std.bytes.Bytes, key: str, value: str) {
+    b.push_str(",\"$key\":")
+    std.json.push_str(mut b, value)
+}
+
+priv fn is_object(json: str) -> bool {
+    let c = std.json.Cursor.new(json)
+    try {
+        if !(c.kind()? is .Object) { return false }
+        c.skip_value()?
+        c.at_end()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// Models sometimes write broken arguments. Replaying those would make every later request fail.
+priv fn valid_args(args: str) -> view str from { args } { if is_object(args) { args } else { "{}" } }
+
+priv fn bad_event(at: u64, expected: str) -> Error {
+    Error { kind: .BadReply, message: "the provider sent an event omb can't read: expected $expected at byte $at" }
+}
+
+priv const OVERFLOW: [str; 14] = [
+    "prompt is too long",
+    "input is too long",
+    "exceed context limit",
+    "exceeds the context window",
+    "context window exceeds",
+    "exceeds the available context size",
+    "greater than the context length",
+    "maximum context length",
+    "maximum prompt length",
+    "prompt exceeds max length",
+    "exceeded model token limit",
+    "reduce the length of the messages",
+    "context_length_exceeded",
+    "context_window_exceeded",
+]
+
+priv fn says_any(text: str, words: [str]) -> bool {
+    for w in words {
+        if text.contains(w) { return true }
+    }
+    false
+}
+
+priv fn error_kind(status: u64, code: str, message: str) -> ErrorKind {
+    let limited = status == 429 || status == 402
+    let text = std.text.ascii_lower_str("$code $message")
+    if status == 413 || (!limited && says_any(text, OVERFLOW)) { return .ContextOverflow }
+    if status == 429 || says_any(code, ["rate_limit", "usage_limit", "insufficient_quota"]) { return .RateLimit }
+    // xAI answers a wrong key with a plain 400.
+    if status == 401 || status == 403 || says_any(code, ["authentication", "permission", "invalid_api_key"]) || text.contains("incorrect api key") {
+        return .Auth
+    }
+    if status == 408 || status >= 500 || says_any(code, ["overloaded", "server_error", "api_error", "slow_down", "unavailable"]) {
+        return .Overloaded
+    }
+    if status >= 400 || code.contains("invalid") { .BadRequest } else { .BadReply }
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_view(key) else { return "" }
+    found.as_str() ?? ""
+}
+
+/// Reads a provider's error, from a refused response (`status`) or from inside a stream (`status` 0).
+pub fn error_from(status: u16, body: str) -> Error {
+    let root = std.json.Value.parse(body) ?? std.json.Value.Null
+    let code = "${text_at(root, "type")} ${text_at(root, "code")}"
+    let message = ""
+    let wait_s: u64 = 0
+    let shown: u64 = status.to_u64()
+    if root.get_view("error") is .Some(inner) {
+        code = "${text_at(inner, "type")} ${text_at(inner, "code")} $code"
+        message = inner.as_str() ?? text_at(inner, "message")
+        // OpenRouter puts the upstream's HTTP status here.
+        if shown == 0 && inner.get_view("code") is .Some(c) { shown = c.as_u64() ?? 0 }
+        if inner.get_view("resets_in_seconds") is .Some(s) { wait_s = s.as_u64() ?? 0 }
+    }
+    if message.is_empty() { message = text_at(root, "message") }
+    if message.is_empty() { message = text_at(root, "detail") }
+    if message.is_empty() {
+        let end = body.floor_char_boundary(std.num.min(body.len(), 300))
+        message = if shown == 0 { body[..end].clone() } else { "HTTP $shown ${body[..end].trim()}" }
+    }
+    let kind = error_kind(shown, code, message)
+    Error { kind, message, retry_after_ms: millis(wait_s) }
+}
+
+/// Caps the wait at a year, so no provider's number can overflow.
+priv fn millis(seconds: u64) -> u64 { std.num.min(seconds, 31_536_000) * 1000 }

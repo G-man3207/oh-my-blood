@@ -1,0 +1,119 @@
+/// Process output on its way to the model and the UI.
+namespace omb.tools
+
+const HEAD_BYTES: u64 = 16_384
+const TAIL_BYTES: u64 = 32_768
+const LIVE_BYTES: u64 = 4_096
+const LIVE_EVERY_NS: u64 = 50 * MS
+
+/// Keeps the start and the end, so memory stays bounded however much arrives.
+priv struct Stream {
+    head: std.bytes.Bytes
+    tail: std.bytes.Bytes
+    cut: u64 = 0
+    /// The newest output the UI hasn't had.
+    live: std.bytes.Bytes
+    live_at: u64 = 0
+}
+
+priv fn new_stream() -> Stream {
+    Stream { head: std.bytes.Bytes.new(), tail: std.bytes.Bytes.new(), live: std.bytes.Bytes.new() }
+}
+
+/// Appends `bytes`, dropping from the front once `into` holds twice `keep`. Returns how many went.
+priv fn push_last(mut into: std.bytes.Bytes, bytes: [u8], keep: u64) -> u64 {
+    into.push_bytes(bytes)
+    if into.len() <= 2 * keep { return 0 }
+    let extra = into.len() - keep
+    into.consume(extra)
+    extra
+}
+
+priv fn push_stream(mut s: Stream, bytes: [u8]) {
+    let room = std.num.min(HEAD_BYTES - s.head.len(), bytes.len())
+    s.head.push_bytes(bytes[..room])
+    s.cut += push_last(mut s.tail, bytes[room..], TAIL_BYTES)
+    let _ = push_last(mut s.live, bytes, LIVE_BYTES)
+}
+
+/// All output since the last call. `saved` says where the whole output is, when it is anywhere.
+priv fn take_text(mut s: Stream, saved: str) -> str {
+    let old = std.mem.replace(mut s, Stream { live_at: s.live_at, ..new_stream() })
+    if old.cut == 0 {
+        old.head.push_bytes(old.tail)
+        return plain(old.head)
+    }
+    // Whole lines read better than two halves of one.
+    let start: u64 = match std.bytes.rfind_byte(old.head, '\n') {
+        .Some(at) => at + 1
+        .None => old.head.len()
+    }
+    let end: u64 = match std.bytes.find_byte_opt(old.tail, '\n') {
+        .Some(at) => at + 1
+        .None => 0
+    }
+    let cut = old.cut + old.head.len() - start + end
+    let text = plain(old.head.view_range(0, start))
+    if !text.ends_with("\n") { text.push("\n") }
+    text.push("[$cut bytes left out$saved]\n")
+    text.push(plain(old.tail.view_range(end, old.tail.len())))
+    text
+}
+
+/// New output for the UI, or "" when the last piece is too recent. A half-finished line waits
+/// until nothing more is arriving, so no character or escape sequence is split.
+priv fn take_live(mut s: Stream, idle: bool, now: u64) -> str {
+    if s.live.is_empty() || now - s.live_at < LIVE_EVERY_NS { return "" }
+    let end: u64 = if idle {
+        s.live.len()
+    } else {
+        match std.bytes.rfind_byte(s.live, '\n') {
+            .Some(at) => at + 1
+            .None => return ""
+        }
+    }
+    let text = plain(s.live.view_range(0, end))
+    s.live.consume(end)
+    s.live_at = now
+    text
+}
+
+/// Readable text: no escape sequences, valid UTF-8, and only the last state of a line that
+/// redraws itself with carriage returns.
+priv fn plain(bytes: [u8]) -> str {
+    let stripped = std.bytes.Bytes.with_capacity(bytes.len())
+    let pending: ansi.Pending = .None
+    ansi.strip_into(bytes, mut pending, .All, mut stripped)
+    let text = std.bytes.Bytes.into_str_lossy(move stripped)
+    if !text.contains("\r") { return text }
+    let lines: Vec<str> = []
+    for part in text.replace("\r\n", "\n").split("\n") {
+        let end = part.len()
+        while end > 0 && part.byte(end - 1) == '\r' { end -= 1 }
+        let from: u64 = match std.bytes.rfind_byte(part[..end], '\r') {
+            .Some(at) => at + 1
+            .None => 0
+        }
+        lines.push(part[from..end].clone())
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Moves what has already arrived on one of `io`'s pipes into `into`. False when nothing had.
+priv fn read_ready(mut io: std.sys.IoChild, stderr: bool, mut into: std.bytes.Bytes) -> bool {
+    into.clear()
+    try {
+        let n = if stderr { io.read_stderr_within(mut into, 0)? } else { io.read_stdout_within(mut into, 0)? }
+        n > 0
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn describe_exit(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code(code) => "exit code $code"
+        .Signal(number) => "killed by signal $number"
+        .Unknown => "exit code unknown"
+    }
+}

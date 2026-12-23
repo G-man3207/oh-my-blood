@@ -1,0 +1,81 @@
+namespace omb.ui
+
+priv const SAMPLE: str = """
+    # Plan
+
+    Some **bold** and `code` with a [link](https://a.b) and
+    a second line.
+
+    - one
+    - two
+      1. nested
+      2. more
+    - [x] done
+
+    ```rust
+    fn main() {
+
+        let s = "hi"; // note
+    }
+    ```
+
+    > quoted *text*
+
+    | a | b |
+    |---|--:|
+    | 1 | 22 |
+
+    Last ~~line~~.
+    """
+
+priv fn doc_text(d: Doc) -> str {
+    let out = ""
+    for r in 0..d.rows.len() {
+        out.push(d.text[d.row_start(r).text..d.rows[r].text])
+        out.push("\n")
+    }
+    out
+}
+
+priv fn whole(src: str, f: Format) -> Doc {
+    let doc = Doc {}
+    let tail = Doc {}
+    let _ = render_markdown(src, 0, .Text, f, mut doc, mut tail)
+    for r in 0..tail.rows.len() {
+        let from = tail.row_start(r)
+        let at = from.text
+        for k in from.runs..tail.rows[r].runs {
+            doc.put(tail.text[at..tail.runs[k].end], tail.runs[k].ink)
+            at = tail.runs[k].end
+        }
+        doc.end_row()
+    }
+    doc
+}
+
+test "markdown reads like a page" {
+    let got = doc_text(whole(SAMPLE, Format { width: 60 }))
+    assert got.contains("Some bold and `code` with a link (https://a.b) and a second")
+    assert got.contains("- one\n- two\n  1. nested\n  2. more\n- [x] done\n\n  fn main() {\n\n      let s")
+    assert got.contains("\n  quoted text\n\na   b\n1  22\n\nLast line.\n")
+}
+
+test "a document streamed byte by byte ends like the same document at once" {
+    let f = Format { width: 30 }
+    let doc = Doc {}
+    let tail = Doc {}
+    let from: u64 = 0
+    for n in 1..=SAMPLE.len() {
+        if !SAMPLE.is_char_boundary(n) { continue }
+        tail = Doc {}
+        from = render_markdown(SAMPLE[..n], from, .Text, f, mut doc, mut tail)
+    }
+    assert doc.rows.len() > 10
+    let streamed = "${doc_text(doc)}${doc_text(tail)}"
+    assert streamed == doc_text(whole(SAMPLE, f))
+}
+
+test "an entity cannot smuggle in an escape sequence" {
+    let got = doc_text(whole("a &#27;[31m red `\u{1b}[2J`", Format { width: 60 }))
+    assert !got.contains("\u{1b}")
+}

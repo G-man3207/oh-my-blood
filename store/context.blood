@@ -1,0 +1,145 @@
+/// What goes to the model beside the conversation: project instructions, skills and plugins.
+namespace omb.store
+
+@derive(Eq, Show)
+pub struct ContextFile {
+    pub path: str
+    pub text: str
+}
+
+/// The model reads the file at `path` when `description` fits its task.
+@derive(Eq, Show)
+pub struct Skill {
+    pub name: str
+    pub description: str
+    pub path: str
+}
+
+@derive(Eq, Show)
+pub struct SlashCommand {
+    /// The file's name, or `plugin:file` when another plugin already has that one.
+    pub name: str
+    pub description: str
+    pub body: str
+}
+
+@derive(Eq, Show)
+pub struct Context {
+    /// General before specific: the user's own file, then the repository root down to the working folder.
+    pub files: Vec<ContextFile> = []
+    pub skills: Vec<Skill> = []
+    pub commands: Vec<SlashCommand> = []
+    /// Each plugin's `PROMPT.md`.
+    pub prompts: Vec<ContextFile> = []
+}
+
+pub fn load_context(home: str, cwd: str) -> Context needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Context {}
+    let omb_dir = std.path.join(home, ".omb")
+    if read_context(omb_dir, "AGENTS.md")? is .Some(f) { out.files.push(f.clone()) }
+    let dirs = project_dirs(cwd)?
+    for i in 0..dirs.len() {
+        let dir = dirs[dirs.len() - 1 - i]
+        if read_context(dir, "AGENTS.md")? is .Some(f) {
+            out.files.push(f.clone())
+        } else if read_context(dir, "CLAUDE.md")? is .Some(f) {
+            out.files.push(f.clone())
+        }
+    }
+    for dir in dirs { out.add_skills(std.path.join(dir, ".omb/skills"))? }
+    out.add_skills(std.path.join(omb_dir, "skills"))?
+    out.add_skills(std.path.join(home, ".agents/skills"))?
+    let plugins = std.path.join(omb_dir, "plugins")
+    for name in list_names(plugins)? {
+        let dir = std.path.join(plugins, name)
+        out.add_skills(std.path.join(dir, "skills"))?
+        if read_context(dir, "PROMPT.md")? is .Some(f) { out.prompts.push(f.clone()) }
+        let commands = std.path.join(dir, "commands")
+        for file in list_names(commands)? {
+            let stem = file.strip_suffix(".md") catch { NotFound {} => continue }
+            if read_context(commands, file)? is .Some(f) {
+                let doc = Doc.parse(f.text)
+                let taken = out.commands.any({ c => c.name == stem })
+                out.commands.push(SlashCommand { name: if taken { "$name:$stem" } else { stem }, description: doc.field("description"), body: doc.body.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// The prompt a slash command stands for.
+pub fn SlashCommand.expand(c: SlashCommand, args: str) -> str {
+    let slot = r"$ARGUMENTS"
+    if args.is_empty() || c.body.contains(slot) { return c.body.replace(slot, args) }
+    "${c.body}\n\n$args"
+}
+
+/// `cwd` and its parents up to the repository root, nearest first; only `cwd` outside a repository.
+pub fn project_dirs(cwd: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dirs: Vec<str> = []
+    let dir = cwd.clone()
+    loop {
+        dirs.push(dir.clone())
+        if std.sys.Fs.exists(std.path.join(dir, ".git"))? { return dirs }
+        dir = std.path.parent(dir) catch { NotFound {} => return [cwd.clone()] }
+    }
+}
+
+priv fn read_context(dir: str, name: str) -> Option<ContextFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, name)
+    let .Some(bytes) = read_optional(path)? else { return .None }
+    .Some(ContextFile { path, text: std.text.from_utf8_lossy(bytes) })
+}
+
+/// Adds the skills in `dir`; one already found under the same name wins. Those kept for the user to
+/// call are left out, because the model picks from this list by itself.
+priv fn Context.add_skills(mut c: Context, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in list_names(dir)? {
+        let .Some(f) = read_context(std.path.join(dir, folder), "SKILL.md")? else { continue }
+        let doc = Doc.parse(f.text)
+        if doc.field("disable-model-invocation") == "true" { continue }
+        let name = doc.field("name")
+        if name.is_empty() { name = folder.clone() }
+        if c.skills.any({ s => s.name == name }) { continue }
+        c.skills.push(Skill { name, description: doc.field("description"), path: f.path.clone() })
+    }
+}
+
+/// A Markdown file split from its front matter.
+priv struct Doc {
+    head: Vec<str>
+    body: str
+}
+
+priv fn Doc.parse(text: str) -> Doc {
+    let t = text.replace("\r\n", "\n")
+    t.push("\n")
+    if !t.starts_with("---\n") { return Doc { head: [], body: t.trim() } }
+    let end = t.find_from("\n---\n", 3) catch { NotFound {} => return Doc { head: [], body: t.trim() } }
+    Doc { head: t[3..end].clone().split("\n"), body: t[end + 5..].clone().trim() }
+}
+
+/// shortcut: reads single, quoted and folded top-level values only; use the `yaml` package if nested ones matter.
+priv fn Doc.field(d: Doc, key: str) -> str {
+    let value = ""
+    let inside = false
+    for line in d.head {
+        if inside {
+            if !line.is_empty() && !line.starts_with(" ") && !line.starts_with("\t") { break }
+            let more = line.trim()
+            if !value.is_empty() && !more.is_empty() { value.push(" ") }
+            value.push(more)
+        } else if line.starts_with("$key:") {
+            inside = true
+            value = line[key.len() + 1..].trim()
+            if value.starts_with(">") || value.starts_with("|") { value = "" }
+        }
+    }
+    if value.len() < 2 { return value }
+    let inner = value[1..value.len() - 1].clone()
+    if value.starts_with("\"") && value.ends_with("\"") {
+        return std.json.decode<str>(value) catch { std.json.Bad { .. } => inner }
+    }
+    if value.starts_with("'") && value.ends_with("'") { return inner.replace("''", "'").clone() }
+    value
+}

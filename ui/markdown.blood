@@ -1,0 +1,275 @@
+/// Markdown to styled rows.
+namespace omb.ui
+
+/// Where the next block goes: the open lists and quotes around it.
+priv struct Flow {
+    /// Columns each open quote or list item adds.
+    pads: Vec<u64> = []
+    loose: Vec<bool> = []
+    /// A list marker waiting for the first row of its item.
+    lead: Option<str> = .None
+    gap: bool = false
+    hue: Hue
+}
+
+@derive(Copy)
+priv struct Emphasis {
+    strong: u64 = 0
+    em: u64 = 0
+    del: u64 = 0
+    link_from: u64 = 0
+}
+
+/// Renders `src[from..]`. Blocks that can no longer change go to `doc` and the open rest to `tail`;
+/// returns where that rest starts, to pass as `from` once `src` has grown.
+priv fn render_markdown(src: str, from: u64, hue: Hue, f: Format, mut doc: Doc, mut tail: Doc) -> u64 {
+    let stream = md.EventStream.new(.Gfm)
+    let next = from
+    stream.feed(src[from..]) { batch, mut inlines =>
+        push_blocks(mut doc, batch, mut inlines, Flow { gap: doc.rows.len() > 0, hue }, f)
+        for s in batch.sources { next = std.num.max(next, from + s.end) }
+    }
+    let gap = doc.rows.len() > 0
+    stream.finish { batch, mut inlines =>
+        push_blocks(mut tail, batch, mut inlines, Flow { gap: gap || tail.rows.len() > 0, hue }, f)
+    }
+    next
+}
+
+priv fn Flow.indent(w: Flow) -> str {
+    let n: u64 = 0
+    for p in w.pads { n += p }
+    " ".repeat(n)
+}
+
+/// What to put before the first row of the next block and before its other rows.
+priv fn Flow.open(mut w: Flow, mut d: Doc) -> (str, str) {
+    if w.gap { d.end_row() }
+    w.gap = w.loose.is_empty() || w.loose[w.loose.len() - 1]
+    let rest = w.indent()
+    let lead = std.mem.take(mut w.lead) ?? rest.clone()
+    (lead, rest)
+}
+
+priv fn Flow.close_item(mut w: Flow, mut d: Doc) {
+    if w.lead is .Some(_) {
+        let (lead, _) = w.open(mut d)
+        d.put(lead, Ink { hue: .Faint })
+        d.end_row()
+    }
+    let _ = try w.pads.pop()
+}
+
+priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, move flow: Flow, f: Format) {
+    let w = move flow
+    let bold = ui.tokens.ATTR_BOLD
+    for event in batch.events {
+        match event {
+            .Quote { count } => { for _ in 0..count { w.pads.push(2) } }
+            .EndQuote { count } => { for _ in 0..count { let _ = try w.pads.pop() } }
+            .Item { kind, position, task } => {
+                if position is .First { fit } {
+                    w.gap = w.gap && w.lead is .None
+                    if w.gap { d.end_row() }
+                    w.loose.push(fit is .Loose)
+                } else if w.loose.len() > 0 && w.loose[w.loose.len() - 1] {
+                    d.end_row()
+                }
+                w.gap = false
+                let marker = match kind {
+                    .Bullet => "- "
+                    .Ordered { start } => "$start. "
+                }
+                match task {
+                    .None => {}
+                    .Unchecked => marker.push("[ ] ")
+                    .Checked => marker.push("[x] ")
+                }
+                let before = std.mem.take(mut w.lead) ?? w.indent()
+                w.pads.push(marker.len())
+                w.lead = .Some("$before$marker")
+            }
+            .EndItem => w.close_item(mut d)
+            .EndList { count, .. } => {
+                for _ in 0..count {
+                    w.close_item(mut d)
+                    let _ = try w.loose.pop()
+                }
+                w.gap = w.loose.is_empty() || w.loose[w.loose.len() - 1]
+            }
+            .Heading { text, .. } => {
+                let line = inline_doc(text.slice(batch.text), mut inlines, Ink { hue: w.hue, attrs: bold }, false)
+                let (lead, rest) = w.open(mut d)
+                d.wrap(line, lead, rest, f)
+            }
+            .Para { text, .. } => {
+                let line = inline_doc(text.slice(batch.text), mut inlines, Ink { hue: w.hue }, false)
+                let (lead, rest) = w.open(mut d)
+                d.wrap(line, lead, rest, f)
+            }
+            .Rule => {
+                let (lead, _) = w.open(mut d)
+                d.put("$lead───", Ink { hue: .Faint })
+                d.end_row()
+            }
+            .Code { info, text } => {
+                let (lead, rest) = w.open(mut d)
+                push_code(mut d, utf8(info.slice(batch.text)), utf8(text.slice(batch.text)), "$lead  ", "$rest  ", f)
+            }
+            .Raw { text } => {
+                let (lead, rest) = w.open(mut d)
+                let line = Doc {}
+                line.put(utf8(text.slice(batch.text)).trim_end(), Ink { hue: .Soft })
+                d.wrap(line, lead, rest, f)
+            }
+            .Table { text, layout } => {
+                let (lead, rest) = w.open(mut d)
+                push_table(mut d, text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, mut inlines, w.hue, lead, rest, f)
+            }
+        }
+    }
+}
+
+/// Entities such as `&#27;` decode to control characters, so the parser's output is cleaned again.
+priv fn utf8(bytes: [u8]) -> str { clean(std.text.from_utf8_lossy(bytes)) }
+
+priv fn inline_doc(text: [u8], mut inlines: md.Inlines, base: Ink, cell: bool) -> Doc {
+    let line = Doc {}
+    let e = Emphasis {}
+    let dest = ""
+    if cell {
+        inlines.parse_cell(text) { ev => push_inline(mut line, ev, mut e, mut dest, base) }
+    } else {
+        inlines.parse(text) { ev => push_inline(mut line, ev, mut e, mut dest, base) }
+    }
+    line
+}
+
+priv fn push_inline(mut line: Doc, ev: md.Inline, mut e: Emphasis, mut dest: str, base: Ink) {
+    let faint = Ink { hue: .Faint }
+    let ink = Ink {
+        hue: base.hue
+        attrs: base.attrs
+            | (if e.strong > 0 { ui.tokens.ATTR_BOLD } else { 0 })
+            | (if e.em > 0 { ui.tokens.ATTR_ITALIC } else { 0 })
+            | (if e.del > 0 { ui.tokens.ATTR_STRIKE } else { 0 })
+    }
+    match ev {
+        .Text { text } => line.put(utf8(text), ink)
+        .Code { text } => {
+            line.put("`", faint)
+            line.put(utf8(text), ink)
+            line.put("`", faint)
+        }
+        .Html { text } => line.put(utf8(text), Ink { hue: .Soft })
+        .Autolink { text, .. } => line.put(utf8(text), Ink { hue: ink.hue, attrs: ink.attrs | ui.tokens.ATTR_UNDERLINE })
+        .Open { tag } => match tag {
+            .Strong => { e.strong += 1 }
+            .Em => { e.em += 1 }
+            .Del => { e.del += 1 }
+        }
+        .Close { tag } => match tag {
+            .Strong => { e.strong -= 1 }
+            .Em => { e.em -= 1 }
+            .Del => { e.del -= 1 }
+        }
+        .Link { dest: to, .. } | .Image { dest: to, .. } => {
+            dest = utf8(to)
+            e.link_from = line.text.len()
+        }
+        .EndLink | .EndImage => {
+            if !dest.is_empty() && line.text[e.link_from..] != dest { line.put(" ($dest)", faint) }
+            dest = ""
+        }
+        .Break { kind } => line.put(if kind is .Hard { "\n" } else { " " }, ink)
+    }
+}
+
+priv fn code_ink(tone: syntax.Tone) -> Ink {
+    match tone {
+        .Keyword => Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }
+        .StringLit | .Number | .Constant => Ink { hue: .Literal }
+        .Comment => Ink { hue: .Faint, attrs: ui.tokens.ATTR_ITALIC }
+        .Type => Ink { hue: .Type }
+        .Operator | .Punctuation | .Info => Ink { hue: .Soft }
+        .Addition => Ink { hue: .Added }
+        .Deletion => Ink { hue: .Removed }
+        _ => Ink { hue: .Text }
+    }
+}
+
+priv fn push_code(mut d: Doc, info: str, text: str, lead: str, rest: str, f: Format) {
+    let words = info.trim().split(" ")
+    let lexer = syntax.start(if words.is_empty() { "" } else { words[0] })
+    let spans: Vec<syntax.Span> = []
+    let first = true
+    for row in text.lines() {
+        syntax.lex_line(mut lexer, row, mut spans)
+        let line = Doc {}
+        for s in spans { line.put(row[s.start..s.end], code_ink(s.tone)) }
+        d.wrap(line, if first { lead } else { rest }, rest, f)
+        first = false
+    }
+}
+
+/// Aligned columns when they fit, else one `header: cell` row per cell.
+priv fn push_table(mut d: Doc, text: [u8], columns: [md.TableColumn], body: u64, mut inlines: md.Inlines, hue: Hue, lead: str, rest: str, f: Format) {
+    let bold = Ink { hue, attrs: ui.tokens.ATTR_BOLD }
+    let faint = Ink { hue: .Faint }
+    let table: Vec<Vec<Doc>> = [[inline_doc(c.cell.slice(text), mut inlines, bold, true) for c in columns]]
+    for row in utf8_rows(text, body) {
+        let spans: Vec<md.Span> = []
+        md.split_table_row(row, mut spans)
+        table.push([inline_doc(s.slice(row), mut inlines, Ink { hue }, true) for s in spans])
+    }
+    let widths = Vec.filled<u64>(columns.len, 0)
+    for row in table {
+        for i in 0..std.num.min(row.len(), widths.len()) {
+            widths[i] = std.num.max(widths[i], ui.tokens.str_width_with(row[i].text, f.method))
+        }
+    }
+    let total = ui.tokens.str_width_with(rest, f.method)
+    for w in widths { total += w + 2 }
+    let fits = total <= f.width + 2 || table.len() == 1
+    for r in 0..table.len() {
+        if !fits && r == 0 { continue }
+        let line = Doc {}
+        for i in 0..std.num.min(table[r].len(), widths.len()) {
+            if fits {
+                let pad = widths[i] - ui.tokens.str_width_with(table[r][i].text, f.method)
+                let before = match columns[i].align {
+                    .Right => pad
+                    .Center => pad / 2
+                    .None | .Left => 0
+                }
+                line.put(" ".repeat(before), faint)
+                line.append(table[r][i])
+                if i + 1 < widths.len() { line.put(" ".repeat(pad - before + 2), faint) }
+            } else {
+                if i > 0 { line.put("\n", faint) }
+                line.append(table[0][i])
+                line.put(": ", faint)
+                line.append(table[r][i])
+            }
+        }
+        if fits {
+            d.put(if r == 0 { lead } else { rest }, faint)
+            d.append(line)
+            d.end_row()
+        } else {
+            if r > 1 { d.end_row() }
+            d.wrap(line, if r == 1 { lead } else { rest }, rest, f)
+        }
+    }
+}
+
+priv fn utf8_rows(text: [u8], body: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at = body
+    while at < text.len {
+        let end = std.bytes.find_byte(text, at, text.len, '\n')
+        if end > at { out.push(std.slice.to_vec(text[at..end])) }
+        at = end + 1
+    }
+    out
+}

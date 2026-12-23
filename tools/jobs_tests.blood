@@ -1,0 +1,193 @@
+/// Real commands and interpreters, run in a temporary folder.
+namespace omb.tools
+
+priv fn tool(name: str, args: str, cwd: str, cancel: std.tasks.CancelToken) -> Output needs { Jobs } {
+    let updates: std.sync.Channel<str> = std.sync.Channel.new(16)
+    let progress = updates.sink()
+    let output = run_process_tool(name, args, cwd, cancel, progress) ?? Output.error("no such tool")
+    progress.release()
+    updates.release()
+    output
+}
+
+priv fn never() -> std.tasks.CancelSource { std.tasks.CancelSource.new() }
+
+priv fn gone(pid: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let id = std.num.parse_u64(pid.trim()) ?? 0
+    // A killed process stays visible until its parent collects it.
+    for _ in 0..200 {
+        let alive = try {
+            std.sys.Process.kill(id, 0)?
+            true
+        } catch {
+            std.os.Errno { .. } => false
+        }
+        if !alive { return id != 0 }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "bash reports merged output, exit code and escape-free text in the session's folder" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let mixed = tool("bash", r#"{"command":"echo one; echo two >&2; printf '\\033[31mthree\\033[0m\\n'; exit 3"}"#, t.path(), source.token())
+            assert mixed.text == "one\ntwo\nthree\n[exit code 3]"
+            assert mixed.is_error
+            let here = tool("bash", r#"{"command":"mkdir sub; cd sub; pwd"}"#, t.path(), source.token())
+            assert here.text.ends_with("/sub\n") && !here.is_error
+            let sub = tool("bash", r#"{"command":"pwd; cat","cwd":"sub"}"#, t.path(), source.token())
+            assert sub.text == here.text
+            let bytes = tool("bash", r#"{"command":"printf 'a\\377b'"}"#, t.path(), source.token())
+            assert bytes.text == "a\u{fffd}b"
+            assert tool("bash", r#"{"command":5}"#, t.path(), source.token()).is_error
+            assert tool("bash", r#"{"command":"pwd","cwd":"missing"}"#, t.path(), source.token()).text.contains("missing")
+        }
+    }
+}
+
+test "a timeout, or a command's own end, kills what it left running" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let out = tool("bash", r#"{"command":"bash -c 'sleep 60 & echo $! > pid; wait'; echo no","timeout":1}"#, t.path(), source.token())
+            assert out.text == "[timed out after 1 s and was killed]"
+            assert gone(std.sys.Fs.read_text(t.join("pid"))?)
+            assert gone(tool("bash", r#"{"command":"sleep 60 & echo $!"}"#, t.path(), source.token()).text)
+        }
+    }
+}
+
+test "cancelling returns at once and kills the command" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let token = source.token()
+            let began = std.sys.Clock.now()
+            let dir = t.path().clone()
+            let (out, _) = all {
+                tool("bash", r#"{"command":"echo $$ > pid; sleep 60"}"#, dir, token),
+                {
+                    std.sys.Clock.sleep(std.time.millis(300))
+                    token.cancel()
+                },
+            }
+            assert std.sys.Clock.now() - began < 5 * SECOND
+            assert out.text.contains("interrupted by the user")
+            assert gone(std.sys.Fs.read_text(t.join("pid"))?)
+        }
+    }
+}
+
+test "long output keeps its start and end, and the saved file has all of it" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let out = tool("bash", r#"{"command":"echo first; seq 1 3000000; echo last"}"#, t.path(), source.token())
+            assert out.text.starts_with("first\n1\n2\n") && out.text.ends_with("\n3000000\nlast\n")
+            assert out.text.len() < 2 * (HEAD_BYTES + TAIL_BYTES)
+            let after = out.text.find("full output in ")? + 15
+            let path = out.text[after..out.text.find_from("]", after)?]
+            assert std.sys.Fs.stat(path)?.len == 22_888_907
+        }
+        assert std.sys.Fs.list(t.path())?.is_empty()
+    }
+}
+
+test "a stream's memory stays bounded" {
+    let s = new_stream()
+    let chunk = std.bytes.of_str("0123456789abcde\n".repeat(4096))
+    for _ in 0..200 { push_stream(mut s, chunk) }
+    assert s.head.len() + s.tail.len() + s.live.len() <= HEAD_BYTES + 2 * TAIL_BYTES + 2 * LIVE_BYTES
+    assert take_text(mut s, "").ends_with("abcde\n")
+    assert take_text(mut s, "").is_empty()
+}
+
+test "a line redrawn with carriage returns keeps its last state" {
+    assert plain("\n10%\r50%\r100%\r\ndone\r\n90%\r") == "\n100%\ndone\n90%"
+}
+
+test "a background job is reported once, by wait or by drain" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 200) } {
+            let source = never()
+            defer source.close()
+            let started = tool("bash", r#"{"command":"sleep 0.3; echo late","background":true}"#, t.path(), source.token())
+            assert started.text.contains("background as job") && !started.is_error
+            let waited = tool("wait", "{}", t.path(), source.token())
+            assert waited.text.contains("ended") && waited.text.contains("late")
+            assert Jobs.drain().is_empty()
+            assert tool("wait", "{}", t.path(), source.token()).text == "No background jobs are running."
+
+            // Slower than the 200 ms this layer allows, so it moves by itself.
+            let moved = tool("bash", r#"{"command":"echo early; sleep 0.5; echo late; exit 2"}"#, t.path(), source.token())
+            assert moved.text.starts_with("early\n[running in the background")
+            let reports: Vec<str> = []
+            for _ in 0..500 {
+                reports = Jobs.drain()
+                if !reports.is_empty() { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+            assert reports.len() == 1
+            assert reports[0].ends_with("\nlate\n[exit code 2]")
+            assert Jobs.drain().is_empty()
+        }
+    }
+}
+
+test "closing the layer kills background jobs" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let _ = tool("bash", r#"{"command":"echo $$ > pid; sleep 60","background":true}"#, t.path(), source.token())
+            while !std.sys.Fs.exists(t.join("pid"))? || std.sys.Fs.stat(t.join("pid"))?.len == 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+        }
+        assert gone(std.sys.Fs.read_text(t.join("pid"))?)
+    }
+}
+
+test "tend keeps a background job writing more than a pipe holds" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let token = source.token()
+            let finished_path = t.join("finished")?
+            let _ = tool("bash", r#"{"command":"seq 1 100000; touch finished","background":true}"#, t.path(), token)
+            let (_, finished) = all {
+                Jobs.tend(token),
+                {
+                    let seen = false
+                    for _ in 0..500 {
+                        seen = std.sys.Fs.exists(finished_path) ?? false
+                        if seen { break }
+                        std.sys.Clock.sleep(std.time.millis(10))
+                    }
+                    token.cancel()
+                    seen
+                },
+            }
+            assert finished
+        }
+    }
+}

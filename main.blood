@@ -1,0 +1,191 @@
+/// The `omb` command.
+namespace omb
+
+const USAGE: str = """
+    omb                     start a new session in this folder
+    omb resume [id]         go on with the last session of this folder, or the one with this id
+    omb login <provider>    sign in, or save an API key
+    omb logout <provider>   forget a login
+
+    Providers: openai-codex (ChatGPT), xai-oauth (Grok), anthropic, openai, zai,
+    or a custom provider from ~/.omb/settings.json.
+    """
+
+/// How long a command may hold up the conversation before it moves to the background.
+const BACKGROUND_AFTER_MS: u64 = 60_000
+
+/// Something to tell the user before the interface starts.
+struct Refused { message: str }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.sys.FsSys, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
+        http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default())
+    } {
+        try {
+            let args = std.os.args()
+            let command: view str = if args.is_empty() { "" } else { args[0] }
+            match command {
+                "" => run_session(prepare(.None)?)
+                "resume" if args.len() <= 2 => run_session(prepare(.Some(if args.len() == 2 { args[1].clone() } else { "" }))?)
+                "login" if args.len() == 2 => {
+                    omb.auth.login(args[1])?
+                    0
+                }
+                "logout" if args.len() == 2 => {
+                    omb.auth.logout(args[1])?
+                    0
+                }
+                "help" | "--help" | "-h" => {
+                    std.sys.Stdio.write_out(USAGE)?
+                    0
+                }
+                _ => {
+                    std.sys.Stdio.eprintln(USAGE)
+                    2
+                }
+            }
+        } catch {
+            omb.llm.Error { message, .. } => complain(message)
+            Refused { message } => complain(message)
+            std.sys.IoError { path, kind } => complain("$path: ${kind.message()}")
+        }
+    }
+}
+
+fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+struct Ready {
+    setup: omb.agent.Setup
+    config: omb.agent.TurnConfig
+    start: omb.ui.Start
+}
+
+/// Reads everything a session needs. `resume` is a session id, or empty for this folder's last one.
+fn prepare(resume: Option<str>) -> Ready
+    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys }
+    fails { Refused, std.sys.IoError } {
+    let home = std.sys.home_dir() ?? ""
+    if home.is_empty() { fail Refused { message: "HOME is not set, so omb can't find ~/.omb." } }
+    let cwd = std.sys.cwd()?
+    try {
+        let settings = omb.store.load_settings(home)?
+        let models = omb.store.models(settings)
+        let session = match resume {
+            .None => omb.agent.empty_session(cwd)
+            .Some(id) => {
+                let path = if id.is_empty() {
+                    let past = omb.store.list_sessions(home, cwd)?
+                    if past.is_empty() { fail Refused { message: "There is no session to resume in $cwd." } }
+                    past[0].path.clone()
+                } else {
+                    omb.store.find_session(home, id)?
+                }
+                omb.store.load_session(path)?
+            }
+        }
+        let wanted = settings.model.clone()
+        let effort = settings.effort
+        if session.model is .Some(m) {
+            wanted = "${m.provider}/${m.id}"
+            effort = m.effort
+        }
+        let model = omb.store.find_model(models, wanted)?
+        let context = omb.store.load_context(home, session.cwd)?
+        let system = omb.agent.system_prompt(omb.agent.PromptInput {
+            cwd: session.cwd.clone()
+            os: "${std.os.target()}"
+            files: [(f.path.clone(), f.text.clone()) for f in context.files]
+            skills: [omb.agent.Skill { name: k.name.clone(), description: k.description.clone(), path: k.path.clone() } for k in context.skills]
+            plugins: [p.text.clone() for p in context.prompts]
+        })
+        Ready {
+            config: omb.agent.TurnConfig {
+                model: model.clone()
+                effort
+                system
+                session_id: session.id.clone()
+                compact_at_percent: settings.compact_at_percent
+            }
+            start: omb.ui.Start {
+                folder: session.cwd.clone()
+                branch: git_branch(session.cwd)
+                model
+                effort
+                models: models.clone()
+                commands: [c.name.clone() for c in context.commands]
+                motion: settings.motion
+                messages: session.messages.clone()
+            }
+            setup: omb.agent.Setup { home, cwd: session.cwd.clone(), models, commands: context.commands.clone(), session }
+        }
+    } catch {
+        omb.store.BadFile { path, line, reason } => fail Refused { message: "$path:$line: $reason" }
+        omb.store.NoMatch { query, candidates } => fail Refused { message: omb.store.NoMatch { query: query.clone(), candidates: candidates.clone() }.message() }
+        _ => ?
+    }
+}
+
+/// The checked-out branch; empty outside a repository or on a detached commit.
+fn git_branch(cwd: str) -> str needs { std.sys.Fs } {
+    let dirs = omb.store.project_dirs(cwd) ?? []
+    if dirs.is_empty() { return "" }
+    let root = dirs[dirs.len() - 1].clone()
+    let git = std.path.join(root, ".git")
+    // In a worktree `.git` is a file that names the real folder.
+    let link = std.sys.Fs.read_text(git) ?? ""
+    let dir = link.trim().strip_prefix("gitdir: ") ?? ""
+    if !dir.is_empty() { git = std.path.join(root, dir) }
+    let head = std.sys.Fs.read_text(std.path.join(git, "HEAD")) ?? ""
+    head.trim().strip_prefix("ref: refs/heads/") ?? ""
+}
+
+/// Hands the agent's events to the interface and wakes it.
+layer omb.agent.Display.Screen(inbox: std.sync.Channel<omb.ui.Msg>, waker: terminal.Waker): omb.agent.Display
+    needs { terminal.TermWakeSys } {
+    fn show(move e: omb.agent.Event) {
+        let _ = inbox.send(.Agent(move e))
+        let _ = waker.wake()
+    }
+}
+
+fn run_session(move r: Ready) -> u8
+    needs {
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, http.HostLookup, http.Client
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
+    } {
+    let Ready { setup, config, start } = move r
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.unbounded<omb.ui.Msg>()
+    defer std.sync.Channel.release(move inbox)
+    let commands = std.sync.Channel.unbounded<omb.agent.Command>()
+    defer std.sync.Channel.release(move commands)
+    let cwd = setup.cwd.clone()
+    provide {
+        omb.auth.Creds.Live(std.sys.Env.snapshot()), omb.llm.Llm.Live
+        omb.agent.Display.Screen(inbox, wake.waker()), omb.agent.Link.Live(config)
+        omb.tools.Jobs.Live(std.sys.temp_dir(), BACKGROUND_AFTER_MS), omb.tools.Web.Live
+        omb.agent.Tools.Live(cwd), omb.agent.Tools.WithTask
+    } {
+        let over = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move over)
+        scope {
+            let agent = fork { omb.agent.drive(commands, setup) }
+            let jobs = fork { omb.tools.Jobs.tend(over.token()) }
+            let sink = commands.sink()
+            let status = omb.ui.run(inbox, sink, wake, move start)
+            std.sync.Sink.release(move sink)
+            std.sync.Channel.close(commands)
+            std.sync.Channel.close(inbox)
+            std.tasks.Task.join_ok(move agent)
+            over.cancel()
+            std.tasks.Task.join_ok(move jobs)
+            status
+        }
+    }
+}

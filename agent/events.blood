@@ -1,0 +1,35 @@
+/// Everything that crosses between the agent task and the UI. Neither side calls the other.
+namespace omb.agent
+
+/// Agent to UI.
+@derive(Eq, Show)
+pub enum Event {
+    TurnStarted
+    Delta { delta: omb.llm.Delta }
+    ToolStarted { id: str, name: str, args: str }
+    /// Output of a tool that is still running.
+    ToolProgress { id: str, text: str }
+    ToolFinished { id: str, output: omb.tools.Output }
+    /// The agent waits for `Command.Answer` with this id.
+    Ask { id: str, question: str, options: Vec<str> }
+    TurnEnded { usage: omb.llm.Usage }
+    ModelChanged { model: omb.llm.Model, effort: omb.llm.Effort }
+    Notice { text: str }
+    Failed { message: str }
+}
+
+/// UI to agent.
+@derive(Eq, Show)
+pub enum Command {
+    /// Starts a turn, or steers the one that is running.
+    Prompt { text: str, images: Vec<omb.tools.Image> }
+    Stop
+    Answer { id: str, text: str }
+    SetModel { provider: str, id: str, effort: omb.llm.Effort }
+    New
+    /// Repeats `text` after every finished turn, each in a fresh session, until stopped.
+    Loop { text: str }
+    Quit
+    /// The agent's note to itself that a turn's task has ended; the UI never sends it.
+    TurnDone
+}

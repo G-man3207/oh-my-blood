@@ -1,0 +1,592 @@
+/// What the interface knows and how events and keys change it.
+namespace omb.ui
+
+pub enum Msg {
+    Agent { event: omb.agent.Event }
+}
+
+/// What the first frame shows.
+pub struct Start {
+    pub folder: str
+    /// Empty outside a git repository.
+    pub branch: str
+    pub model: omb.llm.Model
+    pub effort: omb.llm.Effort
+    pub models: Vec<omb.llm.Model>
+    /// Slash commands besides the built-in ones, without the slash. They are sent as prompts.
+    pub commands: Vec<str>
+    pub motion: bool
+    /// The conversation so far, when a session is resumed.
+    pub messages: Vec<omb.llm.Message>
+}
+
+const MS: u64 = 1_000_000
+const SECOND: u64 = 1_000_000_000
+const FRAME: u64 = 16 * MS
+const FADE: u64 = 160 * MS
+const WHEEL_ROWS: i64 = 3
+const MENU_ROWS: u64 = 8
+
+const COMMANDS: [(str, str); 5] = [
+    ("model", "choose a model and effort"),
+    ("new", "start a new session"),
+    ("loop", "repeat a prompt until you stop it"),
+    ("login", "sign in to a provider"),
+    ("quit", "leave"),
+]
+
+/// One falling and landing drop: glyph, plain glyph, milliseconds and strength.
+const DROP: [(str, str, u64, u8); 7] = [
+    ("⠁", "'", 130, 255),
+    ("⠂", "'", 90, 255),
+    ("⠄", ".", 70, 255),
+    ("⡀", ".", 60, 255),
+    ("⣀", "_", 110, 255),
+    ("⣀", "_", 110, 110),
+    (" ", " ", 180, 255),
+]
+
+pub struct Ask {
+    pub id: str
+    pub options: Vec<str>
+}
+
+@derive(Copy, Eq)
+pub enum Picking {
+    Nothing
+    Model
+    Effort { model: u64 }
+}
+
+/// A row of the open list; `at` is its place in what the list was made from.
+pub struct Choice {
+    pub label: str
+    pub note: str = ""
+    pub at: u64
+}
+
+/// Text that arrived together, so that it fades in together.
+@derive(Copy)
+pub struct Arrival {
+    pub bytes: u64
+    pub at: u64
+}
+
+pub struct App {
+    pub start: Start
+    pub entries: Vec<Entry> = []
+    pub list: tui.VList
+    pub expanded: bool = false
+    /// The entry that deltas are added to.
+    pub open: Option<u64> = .None
+    pub arrivals: Vec<Arrival> = []
+    /// The entry `arrivals` belongs to.
+    pub arriving: u64 = 0
+    pub composer: Composer = Composer {}
+    pub picking: Picking = .Nothing
+    pub asks: Vec<Ask> = []
+    /// What was being written when a question came up.
+    pub stash: str = ""
+    pub choices: Vec<Choice> = []
+    pub selected: u64 = 0
+    /// When the running turn started.
+    pub since: Option<u64> = .None
+    pub looping: bool = false
+    pub used: u64 = 0
+    /// Until when a second Ctrl-C quits.
+    pub quit_until: u64 = 0
+    pub quit: bool = false
+    /// Commands not yet sent to the agent.
+    pub out: Vec<omb.agent.Command> = []
+    pub now: u64 = 0
+    pub drawn: u64 = 0
+    pub dirty: bool = true
+    pub fades: bool = false
+    pub fade_until: u64 = 0
+    pub ascii: bool = false
+    pub palette: Palette = Palette {}
+    pub format: Format = Format { width: 0 }
+    pub view_rows: u64 = 0
+    pub menu_rows: u64 = 0
+    pub box: Wrapped = Wrapped {}
+    pub box_rows: u64 = 1
+    pub airy: bool = true
+    pub title: str = ""
+}
+
+pub fn App.new(move start: Start) -> App {
+    let messages = std.mem.take(mut start.messages)
+    start.folder = one_line(start.folder)
+    start.branch = one_line(start.branch)
+    let a = App { start: move start, list: tui.VList.new(64) }
+    a.list.set_follow_tail(true, 0)
+    for m in messages { a.resume(m) }
+    a
+}
+
+priv fn App.resume(mut a: App, m: omb.llm.Message) {
+    let prompt = ""
+    for p in m.parts {
+        match p {
+            .Text { text } => if m.role is .User {
+                if !prompt.is_empty() { prompt.push("\n") }
+                prompt.push(clean(text))
+            } else {
+                a.push(Entry { kind: .Reply, src: clean(text) })
+            }
+            .Thinking { text, .. } => if !text.trim().is_empty() { a.push(Entry { kind: .Thinking, src: clean(text) }) }
+            .Image { .. } => {}
+            .ToolCall { id, name, args } => a.push(Entry { kind: .Tool, id: id.clone(), name: one_line(name), arg: main_argument(args) })
+            .ToolResult { id, text, is_error } => if a.tool(id) is .Some(i) {
+                a.entries[i].src = clean(text)
+                a.entries[i].failed = is_error
+            }
+        }
+    }
+    if !prompt.trim().is_empty() {
+        a.composer.history.push(prompt.clone())
+        a.composer.set("")
+        a.push(Entry { kind: .User, src: move prompt })
+    }
+}
+
+pub fn App.asking(a: App) -> bool { !a.asks.is_empty() }
+
+/// Whether something is under way that should show movement.
+pub fn App.busy(a: App) -> bool { a.since is .Some(_) && !a.asking() }
+
+priv fn App.push(mut a: App, move e: Entry) {
+    if e.at > 0 { a.fade_until = a.now + FADE }
+    a.entries.push(move e)
+    let _ = a.list.push(0)
+    a.dirty = true
+}
+
+priv fn App.tool(a: App, id: str) -> Option<u64> {
+    for back in 1..=a.entries.len() {
+        let i = a.entries.len() - back
+        if a.entries[i].kind is .Tool && a.entries[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+// ── events ──────────────────────────────────────────────────────────────────────────────────
+
+pub fn App.on_msg(mut a: App, msg: Msg) {
+    a.dirty = true
+    let event = match msg { .Agent { event } => event }
+    match event {
+        .TurnStarted => if a.since is .None { a.since = .Some(a.now) }
+        .Delta { delta } => a.on_delta(delta)
+        .ToolStarted { id, name, args } => {
+            a.close()
+            let i = a.tool_entry(id, name)
+            a.entries[i].arg = main_argument(args)
+            a.entries[i].stale = true
+        }
+        .ToolProgress { id, text } => if a.tool(id) is .Some(i) { a.entries[i].add_progress(text) }
+        .ToolFinished { id, output } => if a.tool(id) is .Some(i) {
+            a.entries[i].src = clean(output.text)
+            a.entries[i].diff = clean(output.diff)
+            a.entries[i].failed = output.is_error
+            a.settle(i)
+        }
+        .Ask { id, question, options } => {
+            a.close()
+            a.push(Entry { kind: .Reply, src: clean(question), at: a.now })
+            if !a.asking() {
+                a.stash = if a.picking is .Nothing { a.composer.input.text() } else { "" }
+                a.picking = .Nothing
+                a.composer.set("")
+            }
+            a.asks.push(Ask { id: id.clone(), options: options.clone() })
+            a.refresh()
+        }
+        .TurnEnded { usage } => {
+            let used = usage.input + usage.cache_read + usage.cache_write + usage.output
+            // A turn stopped before its first reply has no usage to report.
+            if used > 0 { a.used = used }
+            a.end_turn()
+        }
+        .ModelChanged { model, effort } => {
+            a.start.model = model.clone()
+            a.start.effort = effort
+        }
+        .Notice { text } => {
+            a.push(Entry { kind: .Notice, src: clean(text), at: a.now })
+        }
+        .Failed { message } => {
+            a.end_turn()
+            a.push(Entry { kind: .Failure, src: clean(message), at: a.now })
+        }
+    }
+}
+
+priv fn App.on_delta(mut a: App, delta: omb.llm.Delta) {
+    match delta {
+        .Text { text } => a.stream(.Reply, text)
+        .Thinking { text } => a.stream(.Thinking, text)
+        .ToolCall { id, name } => {
+            a.close()
+            let _ = a.tool_entry(id, name)
+        }
+        .ToolArgs { .. } => {}
+    }
+}
+
+priv fn App.stream(mut a: App, kind: Kind, text: str) {
+    if text.is_empty() { return }
+    let current: Option<u64> = if a.open is .Some(i) && a.entries[i].kind == kind { .Some(i) } else { .None }
+    let i = match current {
+        .Some(i) => i
+        .None => {
+            a.close()
+            a.push(Entry { kind, done: false, secs: a.now / SECOND })
+            let i = a.entries.len() - 1
+            a.open = .Some(i)
+            a.arrivals.clear()
+            a.arriving = i
+            i
+        }
+    }
+    let fresh = clean(text)
+    let n = a.arrivals.len()
+    if n > 0 && a.arrivals[n - 1].at == a.now {
+        a.arrivals[n - 1].bytes += fresh.len()
+    } else {
+        let now = a.now
+        a.arrivals.retain { x => x.at + FADE > now }
+        a.arrivals.push(Arrival { bytes: fresh.len(), at: a.now })
+    }
+    a.fade_until = a.now + FADE
+    a.entries[i].src.push(fresh)
+    a.entries[i].stale = true
+}
+
+/// Ends the reply or thinking that deltas were going to.
+priv fn App.close(mut a: App) {
+    let .Some(i) = a.open else { return }
+    a.open = .None
+    if a.entries[i].kind is .Thinking {
+        a.entries[i].secs = (a.now / SECOND).saturating_sub(a.entries[i].secs)
+        a.settle(i)
+    } else {
+        a.entries[i].done = true
+        a.entries[i].stale = true
+    }
+}
+
+/// Marks an entry finished, fading in how it ended.
+priv fn App.settle(mut a: App, i: u64) {
+    a.entries[i].done = true
+    a.entries[i].stale = true
+    a.entries[i].at = a.now
+    a.fade_until = a.now + FADE
+}
+
+priv fn App.tool_entry(mut a: App, id: str, name: str) -> u64 {
+    if a.tool(id) is .Some(i) && !a.entries[i].done { return i }
+    a.push(Entry { kind: .Tool, id: id.clone(), name: one_line(name), done: false, at: a.now })
+    a.entries.len() - 1
+}
+
+priv fn App.end_turn(mut a: App) {
+    a.close()
+    a.since = .None
+    for i in 0..a.entries.len() {
+        if !a.entries[i].done { a.settle(i) }
+    }
+    if a.asking() {
+        a.asks.clear()
+        a.unstash()
+    }
+}
+
+priv fn App.unstash(mut a: App) {
+    a.composer.set(std.mem.take(mut a.stash))
+    a.refresh()
+}
+
+// ── keys ────────────────────────────────────────────────────────────────────────────────────
+
+/// `rx` is the input that a paste event points into.
+pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8]) {
+    match ev {
+        .Paste { span } => {
+            let from = span.off.to_u64()
+            let to = from + span.len.to_u64()
+            if to <= rx.len {
+                a.composer.paste(std.text.from_utf8_lossy(rx[from..to]))
+                a.refresh()
+            }
+        }
+        .Mouse { kind, .. } => {
+            if kind == terminal.MOUSE_SCROLL_UP { a.scroll(-WHEEL_ROWS) }
+            if kind == terminal.MOUSE_SCROLL_DOWN { a.scroll(WHEEL_ROWS) }
+        }
+        .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
+            a.dirty = true
+            a.on_key(ev, tui.KeyEvent { code, mods, kind })
+        }
+        _ => {}
+    }
+}
+
+priv fn App.scroll(mut a: App, by: i64) {
+    let rows = a.view_rows.to_i64()
+    if a.list.total_rows() <= rows { return }
+    a.list.scroll_by(by, rows)
+    a.dirty = true
+}
+
+priv fn App.on_key(mut a: App, ev: terminal.Event, key: tui.KeyEvent) {
+    if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) || key.code == 3 {
+        if a.now < a.quit_until { return a.leave() }
+        a.quit_until = a.now + SECOND
+        a.picking = .Nothing
+        a.composer.set("")
+        return a.refresh()
+    }
+    if tui.matches_chord(tui.chord('o', terminal.MOD_CTRL), ev) {
+        a.expanded = !a.expanded
+        for e in mut a.entries {
+            if e.kind is .Tool | .Thinking { e.stale = true }
+        }
+        return
+    }
+    let page = std.num.max(a.view_rows, 2).to_i64() - 1
+    let plain = (key.mods & (terminal.MOD_SHIFT | terminal.MOD_ALT | terminal.MOD_CTRL | terminal.MOD_SUPER)) == 0
+    if plain {
+        if key.code == terminal.KEY_ESCAPE { return a.escape() }
+        if key.code == terminal.KEY_PAGE_UP { return a.scroll(-page) }
+        if key.code == terminal.KEY_PAGE_DOWN { return a.scroll(page) }
+        if key.code == terminal.KEY_END && !a.list.is_following_tail() {
+            return a.list.set_follow_tail(true, a.view_rows.to_i64())
+        }
+        if a.on_menu_key(key.code) { return }
+        if key.code == terminal.KEY_UP && a.box.caret_row == 0 && !a.asking() {
+            if a.composer.recall(true) { a.refresh() }
+            return
+        }
+        if key.code == terminal.KEY_DOWN && a.box.caret_row + 1 >= a.box.rows && !a.asking() {
+            if a.composer.recall(false) { a.refresh() }
+            return
+        }
+    }
+    match a.composer.input.handle_key(key) {
+        .Submit => a.submit()
+        .Changed => a.refresh()
+        .Cancel | .None => {}
+    }
+}
+
+priv fn App.leave(mut a: App) {
+    a.out.push(.Quit)
+    a.quit = true
+}
+
+priv fn App.escape(mut a: App) {
+    if a.asking() {
+        a.asks.clear()
+        a.unstash()
+    } else if !(a.picking is .Nothing) || !a.choices.is_empty() {
+        a.picking = .Nothing
+        a.composer.set("")
+        return a.refresh()
+    }
+    if a.since is .Some(_) || a.looping {
+        a.looping = false
+        a.out.push(.Stop)
+    }
+}
+
+/// Handles a key for the open list; false when it is not for the list.
+priv fn App.on_menu_key(mut a: App, code: u32) -> bool {
+    let n = a.choices.len()
+    if n == 0 { return false }
+    if code == terminal.KEY_UP {
+        a.selected = (a.selected + n - 1) % n
+        return true
+    }
+    if code == terminal.KEY_DOWN {
+        a.selected = (a.selected + 1) % n
+        return true
+    }
+    if a.asking() {
+        if !a.composer.input.is_empty() { return false }
+        if code == terminal.KEY_ENTER {
+            a.answer(a.asks[0].options[a.selected].clone())
+            return true
+        }
+        if code >= '1' && code <= '9' && (code - '1').to_u64() < n {
+            a.answer(a.asks[0].options[(code - '1').to_u64()].clone())
+            return true
+        }
+        return false
+    }
+    if code == terminal.KEY_TAB && a.picking is .Nothing {
+        a.composer.set("/${a.choices[a.selected].label} ")
+        a.refresh()
+        return true
+    }
+    if code != terminal.KEY_ENTER { return false }
+    let at = a.choices[a.selected].at
+    match a.picking {
+        .Nothing => {
+            let name = a.choices[a.selected].label.clone()
+            a.composer.set("/$name")
+            a.submit()
+        }
+        .Model => {
+            if a.start.models[at].efforts.is_empty() {
+                a.set_model(at, .Off)
+            } else {
+                a.pick(.Effort { model: at })
+            }
+        }
+        .Effort { model } => a.set_model(model, a.start.models[model].efforts[at])
+    }
+    true
+}
+
+priv fn App.pick(mut a: App, what: Picking) {
+    a.picking = what
+    a.composer.set("")
+    a.refresh()
+}
+
+priv fn App.set_model(mut a: App, at: u64, effort: omb.llm.Effort) {
+    let m = a.start.models[at].clone()
+    a.out.push(.SetModel { provider: m.provider, id: m.id, effort })
+    a.pick(.Nothing)
+}
+
+priv fn App.answer(mut a: App, text: str) {
+    let ask = a.asks.remove(0) catch { NotFound {} => return }
+    a.push(Entry { kind: .User, src: clean(text), at: a.now })
+    a.out.push(.Answer { id: ask.id.clone(), text: text.clone() })
+    if a.asking() { a.composer.set(""); a.refresh() } else { a.unstash() }
+}
+
+priv fn App.submit(mut a: App) {
+    let shown = a.composer.input.text()
+    if shown.trim().is_empty() || !(a.picking is .Nothing) { return }
+    a.list.set_follow_tail(true, a.view_rows.to_i64())
+    let text = a.composer.expand(shown).trim()
+    if a.asking() {
+        a.composer.set("")
+        return a.answer(text)
+    }
+    if text == "/loop" {
+        a.composer.set("/loop ")
+        return a.refresh()
+    }
+    let _ = a.composer.take()
+    a.refresh()
+    if text == "/model" {
+        if a.start.models.is_empty() { a.notice("No models yet. Run `omb login` in a shell first.") } else { a.pick(.Model) }
+    } else if text == "/new" {
+        a.entries.clear()
+        a.list.clear()
+        a.list.set_follow_tail(true, 0)
+        a.open = .None
+        a.used = 0
+        a.looping = false
+        a.out.push(.New)
+    } else if text == "/login" {
+        a.notice("Run `omb login` in a shell, then come back.")
+    } else if text == "/quit" {
+        a.leave()
+    } else {
+        a.push(Entry { kind: .User, src: shown.trim(), at: a.now })
+        if text.starts_with("/loop ") {
+            a.looping = true
+            a.out.push(.Loop { text: text[6..].trim() })
+        } else {
+            a.out.push(.Prompt { text: move text, images: [] })
+        }
+    }
+}
+
+priv fn App.notice(mut a: App, text: str) {
+    a.push(Entry { kind: .Notice, src: text.clone(), at: a.now })
+}
+
+/// Works out the open list again after the text or what it is for has changed.
+priv fn App.refresh(mut a: App) {
+    a.selected = 0
+    a.dirty = true
+    let text = a.composer.input.text()
+    if a.asking() {
+        a.choices = []
+        for i in 0..a.asks[0].options.len() { a.choices.push(Choice { label: "${i + 1}  ${one_line(a.asks[0].options[i])}", at: i }) }
+        return
+    }
+    let all: Vec<Choice> = []
+    let query = text.clone()
+    match a.picking {
+        .Nothing => {
+            if !text.starts_with("/") || text.contains(" ") || text.contains("\n") { a.choices = []; return }
+            query = text[1..].clone()
+            for c in COMMANDS { all.push(Choice { label: c.0.clone(), note: c.1.clone(), at: all.len() }) }
+            for name in a.start.commands { all.push(Choice { label: one_line(name), at: all.len() }) }
+        }
+        .Model => {
+            for m in a.start.models { all.push(Choice { label: model_name(m), note: one_line(m.provider), at: all.len() }) }
+        }
+        .Effort { model } => {
+            for e in a.start.models[model].efforts { all.push(Choice { label: effort_name(e), at: all.len() }) }
+        }
+    }
+    if query.is_empty() { a.choices = move all; return }
+    let names = [if a.picking is .Model { "${c.label} ${c.note}" } else { c.label.clone() } for c in all]
+    let matcher = fuzzy.Matcher.new(.Smart)
+    a.choices = [all[r.index].clone() for r in matcher.rank_lines(query, names, 0, .Fuzzy)]
+}
+
+priv fn model_name(m: omb.llm.Model) -> str { one_line(if m.name.is_empty() { m.id } else { m.name }) }
+
+priv fn effort_name(e: omb.llm.Effort) -> str {
+    match e {
+        .Off => "off"
+        .Minimal => "minimal"
+        .Low => "low"
+        .Medium => "medium"
+        .High => "high"
+        .Xhigh => "xhigh"
+        .Max => "max"
+    }
+}
+
+// ── time ────────────────────────────────────────────────────────────────────────────────────
+
+/// Which step of `DROP` shows `ms` into the turn, and how many milliseconds it still has.
+priv fn drop_step(ms: u64) -> (u64, u64) {
+    let total: u64 = 0
+    for d in DROP { total += d.2 }
+    let left = ms % total
+    for i in 0..DROP.len() {
+        if left < DROP[i].2 { return (i, DROP[i].2 - left) }
+        left -= DROP[i].2
+    }
+    (0, 1)
+}
+
+priv fn sooner(a: u64, b: u64) -> u64 { if a == 0 || b < a { b } else { a } }
+
+/// When to draw next, on the clock of `now`; 0 means not until something happens.
+pub fn App.next_frame(a: App) -> u64 {
+    let due: u64 = 0
+    if a.dirty { due = a.drawn + FRAME }
+    if a.fades && a.drawn < a.fade_until { due = sooner(due, std.num.min(a.drawn + FRAME, a.fade_until)) }
+    if a.drawn < a.quit_until { due = sooner(due, a.quit_until) }
+    if a.busy() && a.since is .Some(since) {
+        let spent = a.drawn.saturating_sub(since)
+        due = sooner(due, since + (spent / SECOND + 1) * SECOND)
+        if a.start.motion {
+            let (_, left) = drop_step(spent / MS)
+            due = sooner(due, since + (spent / MS + left) * MS)
+        }
+    }
+    due
+}

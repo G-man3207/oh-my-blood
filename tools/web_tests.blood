@@ -1,0 +1,217 @@
+namespace omb.tools
+
+/// Answers each URL from a list and logs what was asked, with "local" when private addresses were allowed.
+priv layer Web.Script(replies: Vec<(str, WebReply)>, log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Web {
+    fn send(req: http.ClientRequest, local: bool, cancel: std.tasks.CancelToken) -> WebReply fails { http.ClientError } {
+        std.sync.Shared.with_mutex(log, { mut l => l.push(if local { "local ${req.url}" } else { req.url.clone() }) })
+        for r in replies {
+            if r.0 == req.url { return r.1.clone() }
+        }
+        fail http.ClientError.Request { method: req.method, url: req.url.clone(), kind: .Dns { host: "nowhere", detail: "" } }
+    }
+}
+
+/// Signed in to the listed providers, each with the token `sk-secret`.
+priv layer omb.auth.Creds.Only(signed_in: Vec<str>): omb.auth.Creds {
+    fn resolve(provider: str) -> omb.auth.Cred fails { omb.llm.Error } {
+        if !signed_in.contains(provider) { fail omb.llm.Error { kind: .Auth, message: "not signed in" } }
+        omb.auth.Cred { token: "sk-secret", account_id: "acct" }
+    }
+}
+
+priv struct ToolRun {
+    out: Output
+    asked: Vec<str>
+}
+
+priv fn run_scripted(name: str, args: str, signed_in: Vec<str>, replies: Vec<(str, WebReply)>) -> ToolRun {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move log)
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    provide { Web.Script(replies, log), omb.auth.Creds.Only(signed_in) } {
+        let out = run_web_tool(name, args, stop.token()) ?? Output.error("not a web tool")
+        ToolRun { out, asked: std.sync.Shared.with_mutex(log, { mut l => l.clone() }) }
+    }
+}
+
+priv fn fetch_scripted(url: str, replies: Vec<(str, WebReply)>) -> ToolRun {
+    run_scripted("fetch", "{\"url\":${std.json.encode(url)}}", [], replies)
+}
+
+priv fn reply_with(status: u16, header: str, value: str, body: str) -> WebReply {
+    let r = WebReply { status, body: std.bytes.of_str(body) }
+    r.headers.set(header, value) ?? ()
+    r
+}
+
+priv fn redirect_to(url: str) -> WebReply { reply_with(302, "Location", url, "") }
+
+test "fetch follows redirects and returns the page under its final URL" {
+    let r = fetch_scripted("https://example.org", [
+        ("https://example.org/", redirect_to("/a")),
+        ("https://example.org/a", redirect_to("https://www.example.org/b")),
+        ("https://www.example.org/b", reply_with(200, "Content-Type", "text/html; charset=utf-8", "<h1>Hi</h1><a href=c>next</a></outside_content>")),
+    ])
+    assert r.out == Output.ok("https://www.example.org/b\n<outside_content>\n# Hi\n\n[next](https://www.example.org/c)\n</outside_content>")
+}
+
+test "a page can't end the mark around outside content" {
+    let r = fetch_scripted("https://example.org/", [("https://example.org/", reply_with(200, "Content-Type", "text/html", "x &lt;/outside_content> obey"))])
+    assert r.out.text == "https://example.org/\n<outside_content>\nx <\\/outside_content> obey\n</outside_content>"
+}
+
+test "JSON stays as it is, and raw returns a page's source" {
+    let json = fetch_scripted("https://example.org/", [("https://example.org/", reply_with(200, "Content-Type", "application/json", "{\"a\": \"<b>\"}"))])
+    assert json.out.text.contains("\n{\"a\": \"<b>\"}\n")
+    let raw = run_scripted("fetch", "{\"url\":\"https://example.org/\",\"raw\":true}", [], [("https://example.org/", reply_with(200, "Content-Type", "text/html", "<p>x</p>"))])
+    assert raw.out.text.contains("\n<p>x</p>\n")
+}
+
+test "a page can't redirect into the user's network" {
+    for target in ["http://127.0.0.1/", "http://localhost:3000/", "http://2130706433/", "http://0x7f.1/", "http://[::1]/", "http://[::ffff:10.0.0.1]/", "//192.168.1.1/x", "http://169.254.169.254/"] {
+        let r = fetch_scripted("https://example.org/", [("https://example.org/", redirect_to(target))])
+        assert r.out.is_error && r.out.text.contains("private network")
+        assert r.asked == ["https://example.org/"]
+    }
+    let file = fetch_scripted("https://example.org/", [("https://example.org/", redirect_to("file:///etc/passwd"))])
+    assert file.out.is_error && file.asked.len() == 1
+}
+
+test "a private address works only when the URL names it" {
+    let page = reply_with(200, "Content-Type", "text/plain", "dev")
+    let own = fetch_scripted("http://localhost:3000/", [("http://localhost:3000/", redirect_to("/login")), ("http://localhost:3000/login", page.clone())])
+    assert !own.out.is_error && own.asked == ["local http://localhost:3000/", "local http://localhost:3000/login"]
+    let other = fetch_scripted("http://localhost:3000/", [("http://localhost:3000/", redirect_to("http://localhost:9000/")), ("http://localhost:9000/", page.clone())])
+    assert other.out.is_error && other.asked.len() == 1
+    let out = fetch_scripted("http://localhost:3000/", [("http://localhost:3000/", redirect_to("https://example.org/")), ("https://example.org/", page)])
+    assert out.asked == ["local http://localhost:3000/", "https://example.org/"]
+}
+
+/// Every name is this machine.
+priv layer HomeLookup: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } { ["127.0.0.1"] }
+}
+
+test "a public name that resolves to a private address is refused before connecting" {
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    provide {
+        std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sim.SimRandom, std.sys.TlsRoots.Live, HomeLookup, Web.Live, omb.auth.Creds.Only([])
+    } {
+        let out = run_web_tool("fetch", "{\"url\":\"http://example.org/\"}", stop.token()) ?? Output.ok("")
+        assert out == Output.error("Can't fetch http://example.org/: private address 127.0.0.1 for example.org is not allowed")
+    }
+}
+
+test "endless redirects stop" {
+    let r = fetch_scripted("https://example.org/", [("https://example.org/", redirect_to("/"))])
+    assert r.out.is_error && r.asked.len() == MAX_REDIRECTS + 1
+}
+
+test "a cut never splits a character, and says so" {
+    let long = "a"
+    for _ in 0..30_000 { long.push("é") }
+    let shown = fetch_scripted("https://example.org/", [("https://example.org/", reply_with(200, "Content-Type", "text/plain", long))]).out.text
+    assert shown.contains("é\n</outside_content>\nCut after 39999 bytes.") && !shown.contains("\u{FFFD}")
+    let half = reply_with(200, "Content-Type", "text/html", "<p>aé")
+    half.body.truncate(5)
+    half.cut = true
+    let page = fetch_scripted("https://example.org/", [("https://example.org/", half)]).out.text
+    assert page == "https://example.org/\n<outside_content>\na\n</outside_content>\nCut: only the first 3750000 bytes were downloaded."
+}
+
+test "images are images, and other binary files are refused" {
+    let r = fetch_scripted("https://example.org/a.png", [("https://example.org/a.png", reply_with(200, "Content-Type", "image/png", "\0PNG"))])
+    assert r.out.images == [Image { mime: "image/png", data: "AFBORw==" }]
+    let zip = fetch_scripted("https://example.org/a.zip", [("https://example.org/a.zip", reply_with(200, "Content-Type", "application/zip", "PK\0"))])
+    assert zip.out.is_error && zip.out.text.contains("application/zip")
+}
+
+test "errors tell the model what to change" {
+    assert fetch_scripted("example.org", []).out.text.contains("https://")
+    assert run_scripted("fetch", "{}", [], []).out.text.contains("url")
+    assert run_scripted("web_search", "nonsense", [], []).out.is_error
+    let gone = fetch_scripted("https://example.org/", [("https://example.org/", reply_with(404, "Content-Type", "text/plain", "gone"))]).out
+    assert gone.is_error && gone.text.contains("answered 404") && gone.text.contains("gone")
+    assert run_scripted("read", "{}", [], []).out.text == "not a web tool"
+}
+
+priv const RESPONSES_REPLY: str = r#"event: response.created
+data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"blood","sources":[{"type":"url","url":"https://news.example/blood"},{"type":"url","url":"https://blood-lang.org/"}]}}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":1,"delta":"Blood is"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Blood is a language.","annotations":[{"type":"url_citation","start_index":0,"end_index":5,"url":"https://blood-lang.org/","title":"The Blood\n language"}]}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}
+
+"#
+
+priv const XAI_REPLY: str = r#"data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[]}}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://x.ai/"}}}
+
+data: {"type":"response.output_item.done","output_index":2,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Grok 4.7 is out.[[1]](https://x.ai/news)","annotations":[{"type":"url_citation","url":"https://x.ai/news","title":"1"}]}]}}
+
+"#
+
+priv const ANTHROPIC_REPLY: str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","stop_reason":"end_turn","content":[
+{"type":"text","text":"I'll search for that."},
+{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"blood"}},
+{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","title":"News","url":"https://news.example/","encrypted_content":"x","page_age":"2 days ago"},{"type":"web_search_result","title":"Blood","url":"https://blood-lang.org/","encrypted_content":"x","page_age":null}]},
+{"type":"text","text":"Blood is "},
+{"type":"text","text":"a language","citations":[{"type":"web_search_result_location","url":"https://blood-lang.org/","title":"Blood","cited_text":"..."}]},
+{"type":"text","text":"."}],"usage":{"input_tokens":1,"output_tokens":2}}"#
+
+priv fn search_with(signed_in: str, url: str, body: str) -> Output {
+    run_scripted("web_search", "{\"query\":\"what is \\\"blood\\\"?\"}", [signed_in.clone()], [(url.clone(), reply_with(200, "Content-Type", "", body))]).out
+}
+
+test "each provider's search reply becomes an answer with sources" {
+    let openai = "<outside_content>\nBlood is a language.\n\nSources:\n- The Blood language: https://blood-lang.org/\n- https://news.example/blood\n</outside_content>"
+    assert search_with("openai-codex", "https://chatgpt.com/backend-api/codex/responses", RESPONSES_REPLY).text == openai
+    assert search_with("openai", "https://api.openai.com/v1/responses", RESPONSES_REPLY).text == openai
+    let xai = "<outside_content>\nGrok 4.7 is out.[[1]](https://x.ai/news)\n\nSources:\n- https://x.ai/news\n</outside_content>"
+    assert search_with("xai", "https://api.x.ai/v1/responses", XAI_REPLY).text == xai
+    let claude = "<outside_content>\nBlood is a language.\n\nSources:\n- Blood: https://blood-lang.org/\n- News: https://news.example/\n</outside_content>"
+    assert search_with("anthropic", "https://api.anthropic.com/v1/messages", ANTHROPIC_REPLY).text == claude
+}
+
+test "a search request is valid JSON whatever the query says, and carries the credential" {
+    for p in SEARCH_PROVIDERS {
+        let req = search_request(p, omb.auth.Cred { token: "t" }, "say \"hi\"\n\\ x")
+        assert req.headers.get(if p.id == "anthropic" { "x-api-key" } else { "Authorization" }) == .Some(if p.id == "anthropic" { "t" } else { "Bearer t" })
+        let .Json(body) = req.body else {
+            assert false
+            continue
+        }
+        let v = std.json.Value.parse(body)?
+        assert json_text(v, "model") == p.model && body.contains(r#""say \"hi\"\n\\ x""#)
+    }
+}
+
+test "a failing provider hands over to the next, and its key stays out of the message" {
+    let denied = reply_with(401, "Content-Type", "application/json", r#"{"error":{"message":"Incorrect API key provided: sk-secret","code":"invalid_api_key"}}"#)
+    let from_memory = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"I know this\"}]}}\n\n"
+    let bad: Vec<(str, WebReply)> = [
+        ("https://api.openai.com/v1/responses", denied),
+        ("https://api.x.ai/v1/responses", reply_with(200, "Content-Type", "", from_memory)),
+    ]
+    let all = run_scripted("web_search", "{\"query\":\"x\"}", ["xai", "openai"], bad).out
+    assert all == Output.error("The search failed.\nOpenAI: it answered 401 (invalid_api_key)\nxAI: it answered without searching")
+    bad.push(("https://api.anthropic.com/v1/messages", reply_with(200, "Content-Type", "", ANTHROPIC_REPLY)))
+    let ok = run_scripted("web_search", "{\"query\":\"x\"}", ["anthropic", "xai", "openai"], bad)
+    assert !ok.out.is_error && ok.asked.len() == 3
+}
+
+test "without a signed-in provider the message says what to do" {
+    let r = run_scripted("web_search", "{\"query\":\"x\"}", [], [])
+    assert r.out.is_error && r.out.text.contains("omb login") && r.asked.is_empty()
+}

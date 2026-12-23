@@ -1,0 +1,24 @@
+/// What a provider request needs to prove who is asking.
+namespace omb.auth
+
+/// Never derive `Show` or `Json` here: a credential must not reach a log or a session file.
+pub struct Cred {
+    pub token: str
+    /// True for a subscription sign-in, false for an API key.
+    pub oauth: bool = false
+    /// The ChatGPT account the Codex backend asks for; empty elsewhere.
+    pub account_id: str = ""
+}
+
+/// Finds a provider's credential, refreshing an expired sign-in first.
+pub shareable service Creds {
+    fn resolve(provider: str) -> Cred fails { omb.llm.Error };
+}
+
+/// One fixed credential, for tests.
+pub layer Creds.Fixed(token: str): Creds {
+    fn resolve(provider: str) -> Cred fails { omb.llm.Error } {
+        let _ = provider
+        Cred { token: token.clone() }
+    }
+}

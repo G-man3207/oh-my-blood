@@ -1,0 +1,146 @@
+/// The production `Llm`: one HTTPS request per reply, streamed as server-sent events.
+namespace omb.llm
+
+/// Models can think in silence for minutes, so only a long gap counts as a dead connection.
+priv const TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 15_000, headers_ms: 300_000, total_ms: 0, idle_ms: 300_000 }
+
+pub layer Llm.Live: Llm needs {
+    omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots
+} {
+    fn stream(req: Request, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply fails { Error } {
+        let cred = omb.auth.Creds.resolve(req.model.provider)?
+        // `http.Tls` and `Tasks` aren't shareable, so a shareable layer has to bring its own.
+        provide { std.tasks.Tasks.Deterministic, http.tls.Live } {
+            try {
+                exchange(req, cred, out, cancel)?
+            } catch {
+                Error { kind, message, retry_after_ms } => {
+                    // Some servers quote the key they refused.
+                    let clean = if cred.token.is_empty() { message } else { message.replace(cred.token, "[credential]") }
+                    fail Error { kind, message: clean, retry_after_ms }
+                },
+            }
+        }
+    }
+}
+
+priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { Error }
+{
+    let call = http_request(req, cred)?
+    let local = is_local(req.model.base_url)
+    let config = http.StreamConfig { allow_http: local, allow_private_ips: local }
+    let s = try {
+        http.HttpStream.open_with_cancel(call, config, cancel)?
+    } catch {
+        e => fail transport_error(e),
+    }
+    defer http.HttpStream.close(move s)
+    if !s.is_ok() {
+        let body = try { s.read_all_bytes_with_cancel(cancel)? } catch { e => {
+            if transport_error(e).kind is .Cancelled { fail transport_error(e) }
+            []
+        } }
+        let e = error_from(s.status(), std.text.from_utf8_lossy(body))
+        let wait = retry_after_ms(s.header("retry-after-ms"), s.header("retry-after"), std.sys.Clock.wall())
+        if wait > 0 { e.retry_after_ms = wait }
+        fail e
+    }
+    let parser = http.SseParser.new()
+    let draft = Draft.new(req.model.provider)
+    let deltas: Vec<Delta> = []
+    loop {
+        let next = try {
+            s.next_sse_with_cancel(mut parser, cancel)?
+        } catch {
+            e => {
+                // Only the closing `[DONE]` is missing, and not every server sends it.
+                if draft.complete { break }
+                let why = transport_error(e)
+                if e is .Request { kind: .BodyRead { .. }, .. } { why.kind = .BadReply }
+                fail why
+            },
+        }
+        let .Some(ev) = next else { break }
+        let last = match req.model.api {
+            .Anthropic => anthropic_event(mut draft, ev.data, mut deltas)?,
+            .Responses => responses_event(mut draft, ev.data, mut deltas)?,
+            .Completions => completions_event(mut draft, ev.data, mut deltas)?,
+        }
+        for d in move deltas {
+            // The caller still gets the whole reply when nobody listens to its pieces.
+            let _ = out.send(d)
+        }
+        deltas = []
+        if last { break }
+    }
+    draft.reply()?
+}
+
+/// The URL, headers and body for `req`.
+priv fn http_request(req: Request, cred: omb.auth.Cred) -> http.ClientRequest fails { Error } {
+    let m: view Model = req.model
+    let base: view str = if m.base_url.ends_with("/") { m.base_url[..m.base_url.len() - 1] } else { m.base_url }
+    let (path, body): (str, str) = match m.api {
+        .Anthropic => ("/v1/messages", anthropic_body(req)),
+        .Responses => (if m.provider == "openai-codex" { "/codex/responses" } else { "/responses" }, responses_body(req)),
+        .Completions => ("/chat/completions", completions_body(req)),
+    }
+    try {
+        let r = http.ClientRequest.post("$base$path").with_timeout(TIMEOUT)
+        r = r.with_header("Content-Type", "application/json")?
+        r = r.with_header("Accept", "text/event-stream")?
+        r = r.with_header("User-Agent", "omb")?
+        if m.provider == "anthropic" && !cred.oauth {
+            r = r.with_header("x-api-key", cred.token)?
+        } else if !cred.token.is_empty() {
+            r = r.with_bearer(cred.token)?
+        }
+        if m.api is .Anthropic {
+            r = r.with_header("anthropic-version", "2023-06-01")?
+            let betas = anthropic_betas(m, cred.oauth && m.provider == "anthropic")
+            if !betas.is_empty() { r = r.with_header("anthropic-beta", betas)? }
+        }
+        if m.provider == "openai-codex" {
+            r = r.with_header("chatgpt-account-id", cred.account_id)?
+            r = r.with_header("originator", "omb")?
+            r = r.with_header("session-id", req.session_id)?
+        }
+        r.body = .Json(body)
+        r
+    } catch {
+        // The failure itself could quote the credential.
+        _ => fail Error { kind: .Auth, message: "the credential for ${m.provider} has characters that can't be sent" },
+    }
+}
+
+/// Whether a base URL names this machine or a private network, as a local model's does.
+priv fn is_local(base_url: str) -> bool {
+    let url = http.parse_url(base_url) ?? return false
+    url.host == "localhost" || http.is_private(url.host)
+}
+
+priv fn retry_after_ms(ms: Option<str>, after: Option<str>, now: std.time.Timestamp) -> u64 {
+    if ms is .Some(raw) && http.parse_retry_after_secs(raw) is .Some(n) { return n }
+    let .Some(raw) = after else { return 0 }
+    if http.parse_retry_after_secs(raw) is .Some(n) { return millis(n) }
+    let .Some(at) = http.parse_date_at(raw, now) else { return 0 }
+    if at.ns <= now.ns { 0 } else { ((at.ns - now.ns) / 1_000_000).to_u64() }
+}
+
+priv fn transport_error(e: http.ClientError) -> Error {
+    let (kind, message): (ErrorKind, str) = match e {
+        .Request { kind, .. } => match kind {
+            .Cancelled => (.Cancelled, "cancelled"),
+            .Insecure => (.BadRequest, "plain http is only allowed for a model on this machine or a private network"),
+            .InvalidUrl { detail } => (.BadRequest, "the provider's base URL is wrong: $detail"),
+            .Timeout { phase } => (.Network, if phase is .Connect { "the provider can't be reached" } else { "the provider went silent" }),
+            .Dns { host, .. } => (.Network, "can't find $host"),
+            .Connect { detail } | .Transport { detail } | .BodyRead { detail } | .Tls { detail, .. } => (.Network, detail.clone()),
+            _ => (.BadRequest, "the request couldn't be sent"),
+        },
+        .Response { kind, .. } => (.BadReply, "the provider sent a broken response: $kind"),
+    }
+    Error { kind, message }
+}

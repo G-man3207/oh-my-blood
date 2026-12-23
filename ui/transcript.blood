@@ -1,0 +1,202 @@
+/// One thing in the transcript: a prompt, a reply, some thinking, a tool call or a notice.
+namespace omb.ui
+
+@derive(Copy, Eq)
+pub enum Kind {
+    User
+    Reply
+    Thinking
+    Tool
+    Notice
+    Failure
+}
+
+/// Diff rows shown before Ctrl-O asks for all of them.
+priv const DIFF_ROWS: u64 = 12
+/// Bytes of a running tool's output to keep; its result replaces them.
+priv const PROGRESS_KEPT: u64 = 65_536
+
+pub struct Entry {
+    pub kind: Kind
+    /// The message, or what the tool printed. Cleaned, like every string here.
+    pub src: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub arg: str = ""
+    pub diff: str = ""
+    pub done: bool = true
+    pub failed: bool = false
+    /// When it last changed as a whole, to fade it in.
+    pub at: u64 = 0
+    pub secs: u64 = 0
+    pub stale: bool = true
+    /// Rows that can no longer change, then the ones drawn again as `src` grows.
+    pub doc: Doc = Doc {}
+    pub tail: Doc = Doc {}
+    pub settled: u64 = 0
+}
+
+pub fn Entry.rows(e: Entry) -> u64 { e.doc.rows.len() + e.tail.rows.len() }
+
+/// Forgets the rows, so that `lay_out` makes them again.
+pub fn Entry.reset(mut e: Entry) {
+    e.doc = Doc {}
+    e.tail = Doc {}
+    e.settled = 0
+    e.stale = true
+}
+
+pub fn Entry.add_progress(mut e: Entry, text: str) {
+    e.src.push(clean(text))
+    if e.src.len() > 2 * PROGRESS_KEPT {
+        e.src = e.src[e.src.floor_char_boundary(e.src.len() - PROGRESS_KEPT)..].clone()
+    }
+    e.stale = true
+}
+
+/// Brings the rows up to date with the text. `all` shows tool output and finished thinking in full.
+pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
+    e.stale = false
+    let folded = e.kind is .Thinking && e.done && !all
+    if (e.kind is .Reply | .Thinking) && !folded {
+        // A definition at the end can change a link at the start, so the finished text is parsed whole.
+        if e.done { e.reset(); e.stale = false }
+        e.tail = Doc {}
+        let hue: Hue = if e.kind is .Reply { .Text } else { .Soft }
+        e.settled = render_markdown(e.src, e.settled, hue, f, mut e.doc, mut e.tail)
+        return
+    }
+    e.reset()
+    e.stale = false
+    match e.kind {
+        .Thinking => e.plain(if e.secs > 0 { "thought for ${elapsed(e.secs)}" } else { "thought" }, .Faint, f)
+        .User | .Reply => e.plain(e.src.clone(), .Text, f)
+        .Notice => e.plain(e.src.clone(), .Faint, f)
+        .Failure => e.plain(e.src.clone(), .Red, f)
+        .Tool => {
+            e.tool_row(f)
+            e.diff_rows(all, f)
+            if all && !e.src.is_empty() {
+                let line = Doc {}
+                line.put(e.src.trim_end(), Ink { hue: .Soft })
+                e.doc.wrap(line, "  ", "  ", f)
+            }
+        }
+    }
+}
+
+priv fn Entry.plain(mut e: Entry, text: str, hue: Hue, f: Format) {
+    let line = Doc {}
+    line.put(text, Ink { hue })
+    e.doc.wrap(line, "", "", f)
+}
+
+/// Name, main argument and a short result on one row.
+priv fn Entry.tool_row(mut e: Entry, f: Format) {
+    let result = Doc {}
+    if !e.diff.is_empty() {
+        let (added, removed) = diff_size(e.diff)
+        result.put("+$added", Ink { hue: .Added })
+        result.put(" ", Ink { hue: .Faint })
+        result.put("-$removed", Ink { hue: .Removed })
+    } else {
+        result.put(e.short_result(), Ink { hue: if e.failed { .Red } else { .Faint } })
+    }
+    let name = ui.tokens.fit_with(e.name, f.width, .Right, f.method)
+    let room = f.width.saturating_sub(ui.tokens.str_width_with(name, f.method) + 2)
+    let wanted = ui.tokens.str_width_with(result.text, f.method)
+    let arg = ui.tokens.fit_with(e.arg, room.saturating_sub(std.num.min(wanted, room / 2) + 2), .Middle, f.method)
+    let faint = Ink { hue: .Faint }
+    e.doc.put(name, Ink { hue: .Soft })
+    let left = room
+    if !arg.is_empty() {
+        e.doc.put("  ", faint)
+        e.doc.put(arg, Ink { hue: if e.done { .Text } else { .Soft } })
+        left = left.saturating_sub(ui.tokens.str_width_with(arg, f.method) + 2)
+    }
+    if left > 1 && wanted > 0 {
+        e.doc.put("  ", faint)
+        if wanted <= left {
+            e.doc.append(result)
+        } else {
+            e.doc.put(ui.tokens.fit_with(result.text, left, .Right, f.method), result.runs[0].ink)
+        }
+    }
+    e.doc.end_row()
+}
+
+priv fn Entry.short_result(e: Entry) -> str {
+    let lines = [l.trim() for l in e.src.lines() if !l.trim().is_empty()]
+    if lines.is_empty() { return "" }
+    if !e.done { return lines[lines.len() - 1].clone() }
+    if e.failed || lines.len() == 1 { return lines[0].clone() }
+    "${e.src.lines().len()} lines"
+}
+
+priv fn Entry.diff_rows(mut e: Entry, all: bool, f: Format) {
+    let lines = diff_lines(e.diff)
+    let shown = if all || lines.len() <= DIFF_ROWS { lines.len() } else { DIFF_ROWS - 1 }
+    for i in 0..shown {
+        let hue: Hue = if lines[i].starts_with("+") { .Added } else if lines[i].starts_with("-") { .Removed } else { .Faint }
+        let line = Doc {}
+        line.put(lines[i], Ink { hue })
+        e.doc.wrap(line, "  ", "    ", f)
+    }
+    if shown < lines.len() {
+        e.doc.put("  … ${lines.len() - shown} more lines", Ink { hue: .Faint })
+        e.doc.end_row()
+    }
+}
+
+/// The body of a unified diff: file headers go, and each hunk after the first starts with an ellipsis.
+priv fn diff_lines(diff: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let in_hunk = false
+    for l in diff.lines() {
+        if l.starts_with("@@") {
+            if in_hunk { out.push("…") }
+            in_hunk = true
+        } else if in_hunk || !(l.starts_with("--- ") || l.starts_with("+++ ")) {
+            out.push(l.clone())
+        }
+    }
+    out
+}
+
+priv fn diff_size(diff: str) -> (u64, u64) {
+    let added: u64 = 0
+    let removed: u64 = 0
+    for l in diff_lines(diff) {
+        if l.starts_with("+") { added += 1 } else if l.starts_with("-") { removed += 1 }
+    }
+    (added, removed)
+}
+
+/// The argument worth showing next to a tool's name: a path, command or query, else its first text.
+priv fn main_argument(args: str) -> str {
+    let found = try {
+        let c = std.json.Cursor.new(args)
+        for key in ["command", "pattern", "query", "url", "path"] {
+            if c.opt_str(key)? is .Some(v) { return one_line(v) }
+        }
+        let first = ""
+        while c.next_field()? is .Some(field) {
+            if field.value.kind()? is .Str {
+                first = field.value.as_str()?
+                break
+            }
+        }
+        first
+    } catch {
+        // A model can send broken arguments; the tool's own error then says so.
+        std.json.Bad { .. } => ""
+    }
+    one_line(found)
+}
+
+priv fn elapsed(secs: u64) -> str {
+    if secs < 60 { return "${secs}s" }
+    let out = if secs < 3600 { "${secs / 60}m" } else { "${secs / 3600}h${(secs / 60) % 60}m" }
+    if secs < 3600 { out.push("${secs % 60}s") }
+    out
+}

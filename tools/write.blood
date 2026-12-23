@@ -1,0 +1,30 @@
+/// The `write` tool: creates or replaces a whole file.
+namespace omb.tools
+
+priv const WRITE_DESCRIPTION: str = "Creates a file, or replaces all of it, making missing parent folders. Returns the `[path#TAG]` that `edit` needs. Change part of an existing file with `edit` instead."
+priv const WRITE_SCHEMA: str = r#"{"type":"object","properties":{"path":{"type":"string","description":"Relative to the working directory, or absolute"},"content":{"type":"string","description":"The whole text of the file"}},"required":["path","content"],"additionalProperties":false}"#
+
+@derive(std.Json)
+priv struct WriteArgs { path: str, content: str }
+
+priv fn run_write(args: WriteArgs, cwd: str, mut snaps: Snapshots) -> Output
+    needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
+    let shown = args.path
+    let path = locate_file(cwd, shown)?
+    let existed = std.sys.Fs.exists(path)?
+    if existed && !(std.sys.Fs.stat(path)?.kind is .File) {
+        fail FileError { message: "$shown is not a regular file, so it cannot be replaced." }
+    }
+    // Replacing a file that is binary or too large to read is fine; it only has no diff.
+    let old = if existed { (try load_text(path, shown)).ok() } else { Option.Some("") }
+    save_text(path, args.content)?
+    let tag = take_snapshot(mut snaps, path, args.content)
+    let lines = line_starts(args.content).len() - 1
+    Output {
+        text: "[$shown#$tag] ${if existed { "replaced" } else { "created" }}, $lines lines"
+        diff: match old {
+            .Some(text) => unified_diff(text, args.content, if existed { shown } else { "/dev/null" }, shown)
+            .None => ""
+        }
+    }
+}

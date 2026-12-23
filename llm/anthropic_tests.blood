@@ -1,0 +1,88 @@
+namespace omb.llm
+
+priv fn claude_turn() -> Vec<str> {
+    [
+        r#"{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":12,"cache_creation_input_tokens":30,"cache_read_input_tokens":400,"output_tokens":1}}}"#
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Look "}}"#
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"first."}}"#
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2ln+/=="}}"#
+        r#"{"type":"content_block_stop","index":0}"#
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"ZW5j"}}"#
+        r#"{"type":"ping"}"#
+        r#"{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}"#
+        r#"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"On it \ud83d\ude00"}}"#
+        r#"{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"call_1","name":"bash","input":{}}}"#
+        r#"{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":""}}"#
+        r#"{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"l"}}"#
+        r#"{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"s\"}"}}"#
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":57}}"#
+        r#"{"type":"message_stop"}"#
+    ]
+}
+
+test "Anthropic: a turn decodes in order and goes back unchanged" {
+    let out: Vec<Delta> = []
+    let reply = check_reply(.Anthropic, "anthropic", claude_turn(), mut out)?
+    assert out == [
+        .Thinking("Look ")
+        .Thinking("first.")
+        .Text("On it 😀")
+        .ToolCall { id: "call_1", name: "bash" }
+        .ToolArgs { id: "call_1", json: r#"{"command": "l"# }
+        .ToolArgs { id: "call_1", json: r#"s"}"# }
+    ]
+    assert reply.stop == .ToolUse
+    assert reply.usage == Usage { input: 12, output: 57, cache_read: 400, cache_write: 30 }
+
+    let m = test_model("anthropic", .Anthropic, "claude-opus-5-6", [.Low, .Medium, .High])
+    let req = next_turn(m, move reply)
+    let body = anthropic_body(req)
+    let expected: Vec<str> = [
+        r#"[{"role":"user","content":[{"type":"text","text":"list files"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1n"},"cache_control":{"type":"ephemeral"}}]}"#
+        r#"{"role":"assistant","content":[{"type":"thinking","thinking":"Look first.","signature":"c2ln+/=="}"#
+        r#"{"type":"redacted_thinking","data":"ZW5j"}"#
+        r#"{"type":"text","text":"On it 😀"}"#
+        r#"{"type":"tool_use","input":{"command": "ls"},"id":"call_1","name":"bash"}]}"#
+        r#"{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"a.txt","is_error":true}"#
+        r#"{"type":"text","text":"go on","cache_control":{"type":"ephemeral"}}]}]"#
+    ]
+    assert body_field(body, "messages")? == std.text.join(expected, ",")
+    assert body_field(body, "output_config")? == r#"{"effort":"high"}"#
+    assert body_field(body, "system")? == r#"[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}]"#
+    assert body_field(body, "tools")? == r#"[{"input_schema":{"type":"object"},"name":"bash","description":"Runs a command"}]"#
+
+    // GLM would refuse Claude's signatures.
+    req.model.provider = "zai"
+    req.model.id = "glm-5.3"
+    let glm = anthropic_body(req)
+    assert !glm.contains("signature") && !glm.contains("redacted_thinking")
+    assert body_field(glm, "thinking")? == r#"{"type":"enabled","budget_tokens":16000}"#
+}
+
+test "Anthropic: failures inside the stream" {
+    let cut = claude_turn()
+    let _ = cut.pop()?
+    assert failure_of(.Anthropic, cut) == .Some(.BadReply)
+    assert failure_of(.Anthropic, [r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#]) == .Some(.Overloaded)
+    assert failure_of(.Anthropic, ["{\"type\":"]) == .Some(.BadReply)
+    assert failure_of(.Anthropic, [r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}}"#]) == .Some(.ContextOverflow)
+}
+
+test "Anthropic: a message that has nothing to send is left out" {
+    let m = test_model("anthropic", .Anthropic, "claude-haiku-4-5", [.Off, .Low])
+    let req = next_turn(m, Reply { parts: [.Thinking { text: "x", signature: "" }], usage: Usage {}, stop: .End })
+    req.messages[0].parts = [.Text(" ")]
+    req.effort = .Off
+    let body = anthropic_body(req)
+    assert body_field(body, "messages")?.starts_with(r#"[{"role":"user","content":[{"type":"tool_result""#)
+    assert body_field(body, "thinking")? == r#"{"type":"disabled"}"#
+}
+
+test "Claude versions are read from both naming orders" {
+    assert claude_version("claude-opus-5-6") == 506
+    assert claude_version("claude-sonnet-4-20250514") == 400
+    assert claude_version("claude-3-7-sonnet-20250219") == 307
+    assert claude_version("claude-opus-6") == 600
+    assert claude_version("glm-5.3") == 0
+}

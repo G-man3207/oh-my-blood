@@ -1,0 +1,292 @@
+/// Shell commands, in the foreground or as background jobs.
+namespace omb.tools
+
+const DEFAULT_BASH_TIMEOUT_S: u64 = 300
+const CHUNKS_PER_PUMP: u64 = 16
+const MAX_SAVED_BYTES: u64 = 268_435_456
+
+const BASH_DESCRIPTION: str = "Run a bash command. Each call starts a new shell in the session's folder with no stdin, so variables and `cd` don't carry over. Returns stdout and stderr together. Long output is cut in the middle, and the whole of it is saved to a file named in the result.\n\nA command still running after 60 seconds becomes a background job, and its result is reported to you when it ends. Use `background: true` for servers and watchers instead of `&`: whatever a command leaves running is killed when it ends. Use the read, search and edit tools for files rather than cat, grep and sed."
+
+@derive(std.Json)
+pub struct BashArgs {
+    pub command: str
+    pub cwd: str = ""
+    pub timeout: Option<u64> = .None
+    pub background: bool = false
+}
+
+priv linear struct Job {
+    id: u64
+    command: str
+    background: bool
+    io: std.sys.IoChild
+    chunk: std.bytes.Bytes
+    out: Stream
+    log: Log
+    /// When to kill it; 0 for never.
+    deadline: u64
+    timeout_s: u64
+}
+
+/// The file that holds a job's whole output.
+priv linear struct Log {
+    path: str
+    file: Option<std.os.Fd>
+    bytes: u64
+    /// The file stopped taking output: it is full, or a write failed.
+    partial: bool
+    /// The model was told about it, so it has to stay.
+    mentioned: bool
+}
+
+@derive(Copy)
+priv enum End {
+    Exited { exit: std.sys.Exit }
+    TimedOut
+    Cancelled
+}
+
+priv struct Ended {
+    id: u64
+    background: bool
+    command: str
+    output: Output
+}
+
+/// Runs `$0` with no stdin, and kills it and its children once omb is gone: the pipe on descriptor 3
+/// closes however omb ends.
+const GUARDED: str = r#"exec 3<&0 </dev/null
+{ read -r _ <&3; kill -KILL 0; } >/dev/null 2>&1 &
+exec 3<&-
+exec bash -c -- "$0""#
+
+/// The folder for what omb's processes leave behind, made on first use.
+priv fn make_dir(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !s.dir.is_empty() { return }
+    let (pid, nonce) = std.sys.Fs.temp_seed("omb")
+    let dir = std.path.join(s.temp, "omb-$pid-$nonce")
+    // Commands print secrets, so only the owner may look.
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    s.dir = move dir
+}
+
+priv fn open_log(mut s: State, id: u64) -> Log needs { std.sys.Fs } {
+    let path = ""
+    let file: Option<std.os.Fd> = try {
+        make_dir(mut s)?
+        path = std.path.join(s.dir, "$id.log")
+        .Some(std.sys.Fs.open(path, .CreateNew)?)
+    } catch {
+        // A full disk must not stop the command that would free it.
+        std.sys.IoError { .. } => .None
+    }
+    Log { path, partial: file is .None, file: move file, bytes: 0, mentioned: false }
+}
+
+priv fn push_log(mut log: Log, bytes: [u8]) needs { std.sys.Fs } {
+    if log.partial { return }
+    if log.bytes + bytes.len() > MAX_SAVED_BYTES {
+        log.partial = true
+        return
+    }
+    if log.file is .Some(fd) {
+        log.partial = try {
+            std.sys.Fs.write_all(fd, bytes)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true
+        }
+    }
+    log.bytes += bytes.len()
+}
+
+priv fn close_log(move log: Log) needs { std.sys.Fs } {
+    let Log { path, file, bytes: _, partial: _, mentioned } = move log
+    if move file is .Some(fd) {
+        std.sys.Fs.close(move fd) ?? ()
+        if !mentioned { std.sys.Fs.remove(path) ?? () }
+    }
+}
+
+priv fn job_text(mut job: Job) -> str {
+    let cut = job.out.cut > 0
+    let saved = if job.log.bytes == 0 {
+        "; the full output couldn't be saved"
+    } else if job.log.partial {
+        "; the first ${job.log.bytes} bytes are in ${job.log.path}"
+    } else {
+        "; full output in ${job.log.path}"
+    }
+    if cut { job.log.mentioned = true }
+    take_text(mut job.out, saved)
+}
+
+priv fn start_job(mut s: State, call: BashArgs, cwd: str, now: u64) -> u64 needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, GUARDED)
+    std.sys.arg(mut cmd, call.command)
+    cmd.cwd = cwd.clone()
+    // Detached has no terminal, so a password prompt fails instead of taking over the UI's.
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stderr: .MergeStdout, detached: true, ..std.sys.SpawnOptions.piped() })?
+    let id = s.next_id
+    s.next_id += 1
+    let timeout_s: u64 = match call.timeout {
+        .Some(seconds) => clamp_timeout(seconds)
+        .None => if call.background { 0 } else { DEFAULT_BASH_TIMEOUT_S }
+    }
+    s.jobs.push_linear(Job {
+        id
+        command: call.command.clone()
+        background: false
+        io: move io
+        chunk: std.bytes.Bytes.new()
+        out: new_stream()
+        log: open_log(mut s, id)
+        deadline: if timeout_s == 0 { 0 } else { now + timeout_s * SECOND }
+        timeout_s
+    })
+    id
+}
+
+priv fn drop_job(move job: Job) needs { std.sys.Process, std.sys.Fs } {
+    let Job { io, log, .. } = move job
+    io.abort()
+    close_log(move log)
+}
+
+priv fn pump_job(mut job: Job) -> bool needs { std.sys.Fs } {
+    if !read_ready(mut job.io, false, mut job.chunk) { return false }
+    push_log(mut job.log, job.chunk)
+    push_stream(mut job.out, job.chunk)
+    true
+}
+
+/// Reads what every job has written and moves the ones that are over to `ended`. True when there
+/// may be more to read at once.
+priv fn pump_jobs(mut s: State, now: u64) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let busy = false
+    let i: u64 = 0
+    while i < s.jobs.len() {
+        // Asked before reading, so everything the command wrote is in the pipe by then.
+        let exit: Option<std.sys.Exit> = s.jobs[i].io.try_wait() ?? .Some(.Unknown)
+        let more = false
+        for _ in 0..CHUNKS_PER_PUMP {
+            more = pump_job(mut s.jobs[i])
+            if !more { break }
+        }
+        busy = busy || more
+        let deadline = s.jobs[i].deadline
+        if exit is .Some(exit) {
+            end_job(mut s, i, .Exited(exit))
+        } else if deadline != 0 && now >= deadline {
+            end_job(mut s, i, .TimedOut)
+        } else {
+            i += 1
+        }
+    }
+    busy
+}
+
+priv fn end_job(mut s: State, at: u64, end: End) needs { std.sys.Process, std.sys.Fs } {
+    let how: str = match end {
+        .Exited(.Code(0)) => ""
+        .Exited(exit) => describe_exit(exit)
+        .TimedOut => "timed out after ${s.jobs[at].timeout_s} s and was killed"
+        .Cancelled => "interrupted by the user and killed"
+    }
+    let text = job_text(mut s.jobs[at])
+    if !text.is_empty() && !how.is_empty() && !text.ends_with("\n") { text.push("\n") }
+    if text.is_empty() && how.is_empty() { text = "(no output)" }
+    if !how.is_empty() { text.push("[$how]") }
+    s.ended.push(Ended {
+        id: s.jobs[at].id
+        background: s.jobs[at].background
+        command: s.jobs[at].command.clone()
+        output: Output { text, is_error: !how.is_empty() }
+    })
+    match move (try s.jobs.remove(at)) {
+        .Ok(job) => drop_job(move job)
+        .Err(_) => {}
+    }
+}
+
+priv fn take_reports(mut s: State) -> Vec<str> {
+    let reports: Vec<str> = []
+    for e in s.ended {
+        if e.background { reports.push("Background job ${e.id} ended: ${short(e.command)}\n${e.output.text}") }
+    }
+    s.ended.retain { e => !e.background }
+    reports
+}
+
+priv fn push_running(mut s: State, mut reports: Vec<str>) {
+    for i in 0..s.jobs.len() {
+        if !s.jobs[i].background { continue }
+        let text = job_text(mut s.jobs[i])
+        if text.is_empty() { text = "(no new output)" }
+        reports.push("Background job ${s.jobs[i].id} is still running: ${short(s.jobs[i].command)}\n$text")
+    }
+}
+
+priv fn short(command: str) -> str {
+    let line = command.trim().lines().get(0) ?? ""
+    if line.len() <= 80 { line } else { "${line[..line.floor_char_boundary(80)]}…" }
+}
+
+priv enum Step {
+    Working { busy: bool, live: str }
+    Done { output: Output }
+}
+
+priv fn run_bash(state: Shared<Mutex<State>>, call: BashArgs, cwd: str, background_after_ns: u64, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let dir = if call.cwd.is_empty() { cwd.clone() } else { std.path.join(cwd, call.cwd) }
+    let begun = std.sys.Clock.now()
+    let started: Result<u64, std.sys.IoError> = try {
+        .Ok(state.with_mutex({ mut s => start_job(mut s, call, dir, begun)? }))
+    } catch {
+        e => .Err(e)
+    }
+    let id: u64 = match started {
+        .Ok(id) => id
+        .Err(e) => return Output.error("Can't run bash in $dir: ${e.kind}")
+    }
+    loop {
+        let stop = stopped(cancel)
+        let now = std.sys.Clock.now()
+        let step: Step = state.with_mutex { mut s =>
+            let busy = pump_jobs(mut s, now)
+            step_bash(mut s, id, busy, stop, call.background || now - begun >= background_after_ns, now)
+        }
+        match step {
+            .Done(output) => return output.clone()
+            .Working { busy, live } => {
+                send_live(progress, live.clone())
+                if !busy { let _ = cancel.wait_timeout(IDLE_NS) }
+            }
+        }
+    }
+}
+
+priv fn step_bash(mut s: State, id: u64, busy: bool, stop: bool, background: bool, now: u64) -> Step needs { std.sys.Process, std.sys.Fs } {
+    if s.jobs.find_index({ job => job.id == id }) is .Some(at) {
+        if stop {
+            end_job(mut s, at, .Cancelled)
+        } else if background {
+            s.jobs[at].background = true
+            let pid = s.jobs[at].io.pid()
+            let text = job_text(mut s.jobs[at])
+            if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+            text.push("[running in the background as job $id; you will get its result when it ends. To stop it: kill -- -$pid]")
+            return .Done(Output.ok(text))
+        } else {
+            return .Working { busy, live: take_live(mut s.jobs[at].out, !busy, now) }
+        }
+    }
+    let at = s.ended.find_index({ e => e.id == id }) ?? s.ended.len()
+    match move (try s.ended.remove(at)) {
+        .Ok(e) => .Done(e.output.clone())
+        .Err(_) => .Done(Output.error("The command's result was lost."))
+    }
+}

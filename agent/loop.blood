@@ -1,0 +1,193 @@
+/// One turn: ask the model, run the tools it calls, and repeat until it has nothing left to call.
+namespace omb.agent
+
+const MAX_RETRIES: u64 = 6
+const MAX_BACKOFF_MS: u64 = 30_000
+
+const COMPACT_PROMPT: str = """
+    Context is nearly full, so this conversation will be replaced by your next message. Write what is needed to carry on without it:
+    - the user's goal, and every instruction and preference they gave, in their own words where the wording matters
+    - what is done, with file paths, and what was checked and how it went
+    - what is in progress or left, decisions made and why, and dead ends not to repeat
+    Write only the summary. Do not call tools.
+    """
+
+/// What a turn needs from its surroundings besides a model.
+pub shareable service Link {
+    fn emit(move e: Event);
+    /// Saves a message before the turn goes on, so a crash loses at most the reply in flight.
+    fn record(m: omb.llm.Message) fails { std.sys.IoError };
+    /// Saves that `summary` replaces everything before it.
+    fn compacted(summary: str) fails { std.sys.IoError };
+    /// Messages the user sent since the last call.
+    fn steering() -> Vec<omb.llm.Message>;
+    /// The model and prompt in use now; the user can change them between turns.
+    fn config() -> TurnConfig;
+}
+
+pub shareable service Tools {
+    fn specs() -> Vec<omb.llm.ToolSpec>;
+    fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output;
+}
+
+pub struct TurnConfig {
+    pub model: omb.llm.Model
+    pub effort: omb.llm.Effort
+    pub system: str
+    pub session_id: str
+    pub compact_at_percent: u64
+}
+
+priv struct ToolCall {
+    id: str
+    name: str
+    args: str
+}
+
+/// Everything the model had in view for a request, including what the cache served.
+pub fn context_used(u: omb.llm.Usage) -> u64 { u.input + u.cache_read + u.cache_write + u.output }
+
+/// Runs until the model stops calling tools. `history` stays valid to send again on every way out:
+/// each tool call in it has a result, even after a cancel.
+pub fn run_turn(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> omb.llm.Usage
+    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
+    fails { omb.llm.Error, std.sys.IoError } {
+    Link.emit(.TurnStarted)
+    loop {
+        for m in Link.steering() { add(mut history, m.clone())? }
+        let reply = ask(cfg, history, cancel)?
+        let usage = reply.usage
+        let calls = tool_calls(reply.parts)
+        add(mut history, omb.llm.Message { role: .Assistant, parts: reply.parts.clone() })?
+        if calls.is_empty() {
+            match reply.stop {
+                .MaxTokens => Link.emit(.Notice("The reply hit the model's length limit."))
+                .Refusal => Link.emit(.Notice("The model declined to answer."))
+                _ => {}
+            }
+            Link.emit(.TurnEnded(usage))
+            return usage
+        }
+        add(mut history, omb.llm.Message { role: .User, parts: run_tools(calls, cancel) })?
+        if cancel.is_cancelled() { fail cancelled() }
+        if context_used(usage) * 100 >= cfg.model.context_window * cfg.compact_at_percent {
+            compact(cfg, mut history, cancel)?
+        }
+    }
+}
+
+/// Replaces `history` with the model's own summary of it.
+pub fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken)
+    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
+    fails { omb.llm.Error, std.sys.IoError } {
+    Link.emit(.Notice("Context is nearly full. Summarizing the conversation."))
+    let asking = history.clone()
+    asking.push(user_text(COMPACT_PROMPT))
+    let reply = ask(cfg, asking, cancel)?
+    let summary = omb.llm.Message { role: .Assistant, parts: reply.parts.clone() }.text()
+    if summary.trim().is_empty() {
+        fail omb.llm.Error { kind: .BadReply, message: "the model returned an empty summary; nothing was removed" }
+    }
+    Link.compacted(summary)?
+    history = [summary_message(summary)]
+}
+
+/// How a compacted conversation starts, live and when a session is loaded again.
+pub fn summary_message(summary: str) -> omb.llm.Message {
+    user_text("Summary of the conversation so far. Continue from it.\n\n$summary")
+}
+
+pub fn user_text(text: str) -> omb.llm.Message {
+    omb.llm.Message { role: .User, parts: [.Text(text.clone())] }
+}
+
+priv fn add(mut history: Vec<omb.llm.Message>, move m: omb.llm.Message) needs { Link } fails { std.sys.IoError } {
+    Link.record(m)?
+    history.push(move m)
+}
+
+priv fn cancelled() -> omb.llm.Error { omb.llm.Error { kind: .Cancelled, message: "stopped" } }
+
+priv fn tool_calls(parts: Vec<omb.llm.Part>) -> Vec<ToolCall> {
+    let out: Vec<ToolCall> = []
+    for p in parts {
+        if p is .ToolCall { id, name, args } {
+            out.push(ToolCall { id: id.clone(), name: name.clone(), args: args.clone() })
+        }
+    }
+    out
+}
+
+/// Runs the calls side by side and answers them in the order the model made them.
+priv fn run_tools(calls: Vec<ToolCall>, cancel: std.tasks.CancelToken) -> Vec<omb.llm.Part>
+    needs { Tools, Link, std.tasks.Tasks } {
+    let outputs = std.tasks.par_map(calls, { c => run_tool(c, cancel) })
+    let parts: Vec<omb.llm.Part> = []
+    for i in 0..calls.len() {
+        parts.push(.ToolResult { id: calls[i].id.clone(), text: outputs[i].text.clone(), is_error: outputs[i].is_error })
+    }
+    for o in outputs {
+        for img in o.images { parts.push(.Image { mime: img.mime.clone(), data: img.data.clone() }) }
+    }
+    parts
+}
+
+priv fn run_tool(c: ToolCall, cancel: std.tasks.CancelToken) -> omb.tools.Output needs { Tools, Link, std.tasks.Tasks } {
+    if cancel.is_cancelled() { return omb.tools.Output.error("Not run: the user stopped the turn.") }
+    Link.emit(.ToolStarted { id: c.id.clone(), name: c.name.clone(), args: c.args.clone() })
+    let out = Tools.run(c.id, c.name, c.args, cancel)
+    Link.emit(.ToolFinished { id: c.id.clone(), output: out.clone() })
+    out
+}
+
+/// One reply, retrying what is likely to pass on its own.
+priv fn ask(cfg: TurnConfig, history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
+    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
+    fails { omb.llm.Error } {
+    let req = omb.llm.Request {
+        model: cfg.model.clone()
+        system: cfg.system.clone()
+        messages: history.clone()
+        tools: Tools.specs()
+        effort: cfg.effort
+        session_id: cfg.session_id.clone()
+    }
+    loop (attempt: u64 = 0) {
+        let result = try stream_once(req, cancel)
+        match move result {
+            .Ok(reply) => break move reply
+            .Err(e) => {
+                let retry = e.kind is .RateLimit | .Overloaded | .Network | .BadReply
+                if !retry || attempt == MAX_RETRIES || cancel.is_cancelled() { fail move e }
+                let wait_ms = if e.retry_after_ms > 0 { e.retry_after_ms } else { std.num.min(1000 << attempt, MAX_BACKOFF_MS) }
+                Link.emit(.Notice("${e.message}. Trying again in ${(wait_ms + 999) / 1000} s."))
+                if cancel.wait_timeout(wait_ms * 1_000_000) { fail cancelled() }
+                continue(attempt + 1)
+            }
+        }
+    }
+}
+
+priv fn stream_once(req: omb.llm.Request, cancel: std.tasks.CancelToken) -> omb.llm.Reply
+    needs { omb.llm.Llm, Link, std.tasks.Tasks }
+    fails { omb.llm.Error } {
+    let deltas = std.sync.Channel.new<omb.llm.Delta>(256)
+    defer std.sync.Channel.release(move deltas)
+    let result = scope {
+        let forward = fork { forward_deltas(deltas) }
+        let sink = deltas.sink()
+        let r = try omb.llm.Llm.stream(req, sink, cancel)
+        std.sync.Sink.release(move sink)
+        std.sync.Channel.close(deltas)
+        std.tasks.Task.join_ok(move forward)
+        move r
+    }
+    match move result {
+        .Ok(reply) => move reply
+        .Err(e) => fail move e
+    }
+}
+
+priv fn forward_deltas(deltas: std.sync.Channel<omb.llm.Delta>) needs { Link } {
+    while (try deltas.recv()).ok() is .Some(d) { Link.emit(.Delta(d.clone())) }
+}

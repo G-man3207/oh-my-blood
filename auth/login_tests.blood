@@ -1,0 +1,69 @@
+namespace omb.auth
+
+test "the PKCE challenge matches the example in RFC 7636" {
+    assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+priv fn code_of(answer: Option<Answer>) -> str {
+    match answer {
+        .Some(.Code(code)) => code.clone()
+        .Some(.Refused) => "refused"
+        .Some(.Foreign) => "foreign"
+        .None => "none"
+    }
+}
+
+test "the callback refuses a wrong state and keeps waiting for the right one" {
+    provide { Callback("/callback", "right") } {
+        assert http.call(.Get, "/callback?code=evil&state=wrong").status == 400
+        assert http.call(.Get, "/callback?code=evil").status == 400
+        assert http.call(.Get, "/callback?error=access_denied&state=wrong").status == 400
+        assert code_of(Inbox.take()) == "none"
+        assert http.call(.Get, "/callback?code=a%2Fb&state=right").status == 200
+        assert code_of(Inbox.take()) == "a/b"
+        assert http.call(.Get, "/callback?error=access_denied&state=right").status == 200
+        assert code_of(Inbox.take()) == "refused"
+    }
+}
+
+test "the page of xAI may call the callback, other sites may not" {
+    provide { Callback("/callback", "s") } {
+        let ask = "Access-Control-Request-Method: GET\r\n"
+        let ok = http.call(.Options, "/callback", "Origin: https://accounts.x.ai\r\n$ask")
+        assert ok.header("Access-Control-Allow-Origin") == .Some("https://accounts.x.ai")
+        assert ok.header("Access-Control-Allow-Private-Network") == .Some("true")
+        assert http.call(.Options, "/callback", "Origin: https://evil.test\r\n$ask").header("Access-Control-Allow-Origin").is_none()
+    }
+}
+
+test "a pasted redirect URL needs the right state, a bare code does not" {
+    assert code_of(.Some(read_pasted(" http://localhost:1455/auth/callback?code=c1&state=s#x\r\n", "s"))) == "c1"
+    assert code_of(.Some(read_pasted("http://localhost:1455/auth/callback?code=c1&state=t\n", "s"))) == "foreign"
+    assert code_of(.Some(read_pasted("http://localhost:1455/auth/callback\n", "s"))) == "foreign"
+    assert code_of(.Some(read_pasted("\n", "s"))) == "foreign"
+    assert code_of(.Some(read_pasted("abc-123\n", "s"))) == "abc-123"
+}
+
+/// A terminal whose raw mode does nothing.
+priv layer QuietTty: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { std.sys.TtyMode { words: [0; 9] } }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
+}
+
+test "an API key is saved without being shown, and logout removes it" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, QuietTty, std.sys.Clock.Fixed,
+        std.sys.Random.Fixed, std.sys.Net.Live, std.sys.Poll.Test, http.Client.Stub(.empty())
+    } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h")?
+        std.sys.Stdio.Capture.feed_text(" sk-secret \r")
+        login("openai")?
+        assert load_saved("/h/.omb")?.get_view("openai") is .Some(.ApiKey("sk-secret"))
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("sk-secret")
+        logout("openai")?
+        assert load_saved("/h/.omb")?.is_empty()
+        assert (try logout("openai")).is_err()
+    }
+}

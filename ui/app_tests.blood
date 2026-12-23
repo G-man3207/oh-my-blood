@@ -1,0 +1,246 @@
+namespace omb.ui
+
+priv struct Rig {
+    a: App
+    t: tui.TestApp<Msg>
+}
+
+priv fn model(id: str, efforts: Vec<omb.llm.Effort>) -> omb.llm.Model {
+    omb.llm.Model { provider: "acme", id: id.clone(), name: id.clone(), api: .Anthropic, base_url: "", context_window: 1000, max_tokens: 100, efforts: efforts.clone() }
+}
+
+priv fn rig(cols: u16, rows: u16) -> Rig {
+    let start = Start {
+        folder: "~/work"
+        branch: "main"
+        model: model("alpha", [])
+        effort: .High
+        models: [model("alpha", []), model("beta", [.Low, .High])]
+        commands: ["review"]
+        motion: true
+        messages: []
+    }
+    let r = Rig { a: App.new(move start), t: tui.TestApp.new<Msg>(cols, rows) }
+    r.t.rt.set_ground_follow(true)
+    r.wait(1000)
+    r
+}
+
+priv fn Rig.draw(mut r: Rig) { r.a.frame(mut r.t.rt, r.t.now_ns) }
+
+priv fn Rig.wait(mut r: Rig, ms: u64) {
+    r.t.tick(ms * MS)
+    r.a.now = r.t.now_ns
+    r.draw()
+}
+
+priv fn Rig.say(mut r: Rig, move event: omb.agent.Event) { r.a.on_msg(.Agent(move event)) }
+
+priv fn Rig.text(mut r: Rig, s: str) { r.say(.Delta(.Text(s.clone()))) }
+
+priv fn Rig.key(mut r: Rig, code: u32, mods: u8) {
+    r.a.on_event(.Key { code, mods, kind: terminal.KEY_PRESS }, b"")
+    r.draw()
+}
+
+priv fn Rig.write(mut r: Rig, s: str) {
+    for c in s.chars() { r.key(c, 0) }
+}
+
+priv fn Rig.sent(mut r: Rig) -> Vec<omb.agent.Command> { std.mem.take(mut r.a.out) }
+
+test "streamed Markdown appears as it comes and ends like the same text at once" {
+    let src = "# Title\n\nSome **bold** text.\n\n- one\n- two\n\n```rust\nfn main() {}\n```\n\nSee [docs].\n\n[docs]: https://x.y\n"
+    let slow = rig(60, 40)
+    slow.say(.TurnStarted)
+    for c in src.chars() {
+        slow.text(std.text.from_scalar(c))
+        slow.wait(5)
+    }
+    assert slow.t.contains("- two") && slow.t.contains("fn main() {}")
+    let fast = rig(60, 40)
+    fast.say(.TurnStarted)
+    fast.text(src)
+    slow.say(.TurnEnded(omb.llm.Usage {}))
+    fast.say(.TurnEnded(omb.llm.Usage {}))
+    slow.wait(500)
+    fast.wait(500)
+    assert slow.t.text() == fast.t.text()
+    assert fast.t.contains("See docs (https://x.y).")
+}
+
+test "scrolling up stops following and End resumes" {
+    let r = rig(40, 20)
+    for i in 0..50 { r.text("line $i\n\n") }
+    r.draw()
+    assert r.t.contains("line 49")
+    r.a.on_event(.Mouse { kind: terminal.MOUSE_SCROLL_UP, button: 0, col: 0, row: 0, mods: 0 }, b"")
+    r.draw()
+    let before = r.t.text()
+    r.text("more\n\nlast")
+    r.draw()
+    assert !r.t.contains("last") && r.t.text() == before
+    r.key(terminal.KEY_END, 0)
+    assert r.t.contains("last")
+}
+
+test "escape sequences in tool output are harmless" {
+    let r = rig(80, 24)
+    r.say(.ToolStarted { id: "1", name: "bash", args: r#"{"command":"cat \u001b[2Jx"}"# })
+    r.say(.ToolProgress { id: "1", text: "\u{1b}]0;owned\u{7}half \u{1b}[" })
+    r.draw()
+    r.say(.ToolFinished { id: "1", output: omb.tools.Output.ok("\u{1b}[2J\u{1b}[31mred\u{1b}[0m \u{202e}txt") })
+    r.key('o', terminal.MOD_CTRL)
+    r.wait(500)
+    assert r.t.contains("bash  cat x") && r.t.contains("red txt")
+    assert !r.t.ansi_str().contains("\u{1b}[2J") && !r.t.ansi_str().contains("owned")
+}
+
+test "Enter sends, Shift-Enter breaks the line, Esc stops, Ctrl-C twice quits" {
+    let r = rig(60, 20)
+    r.write("one")
+    r.key(terminal.KEY_ENTER, terminal.MOD_SHIFT)
+    r.write("two")
+    assert r.sent().is_empty()
+    assert r.t.contains("› one\n  two")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Prompt { text: "one\ntwo", images: [] }]
+
+    r.key(terminal.KEY_ESCAPE, 0)
+    assert r.sent().is_empty()
+    r.say(.TurnStarted)
+    r.key(terminal.KEY_ESCAPE, 0)
+    assert r.sent() == [omb.agent.Command.Stop]
+
+    r.write("draft")
+    r.key('c', terminal.MOD_CTRL)
+    assert !r.t.contains("draft") && !r.a.quit
+    r.wait(1500)
+    r.key('c', terminal.MOD_CTRL)
+    assert r.sent().is_empty() && !r.a.quit
+    r.wait(300)
+    r.key('c', terminal.MOD_CTRL)
+    assert r.sent() == [omb.agent.Command.Quit] && r.a.quit
+}
+
+test "the model picker filters, asks for an effort and sends SetModel" {
+    let r = rig(60, 24)
+    r.write("/mod")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.t.contains("alpha") && r.t.contains("beta")
+    r.write("bet")
+    assert !r.t.contains("  alpha   acme") && r.t.contains("  beta   acme")
+    r.key(terminal.KEY_ENTER, 0)
+    r.key(terminal.KEY_DOWN, 0)
+    assert r.sent().is_empty() && r.t.contains("  low\n  high")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.SetModel { provider: "acme", id: "beta", effort: .High }]
+    r.say(.ModelChanged { model: model("beta", []), effort: .Low })
+    r.draw()
+    assert r.t.contains("~/work  main  beta low")
+}
+
+test "slash commands reach the agent" {
+    let r = rig(60, 24)
+    r.write("/loop")
+    r.key(terminal.KEY_ENTER, 0)
+    r.write("fix it")
+    r.key(terminal.KEY_ENTER, 0)
+    r.key(terminal.KEY_ESCAPE, 0)
+    assert r.sent() == [omb.agent.Command.Loop { text: "fix it" }, omb.agent.Command.Stop]
+    r.write("/rev")
+    r.key(terminal.KEY_ENTER, 0)
+    r.write("/new")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Prompt { text: "/review", images: [] }, omb.agent.Command.New]
+    assert r.t.contains("oh my blood")
+    r.write("/tmp/x is missing")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Prompt { text: "/tmp/x is missing", images: [] }]
+}
+
+test "a question takes a number or free text and gives the draft back" {
+    let r = rig(60, 24)
+    r.say(.TurnStarted)
+    r.write("draft")
+    r.say(.Ask { id: "q1", question: "Delete it?", options: ["yes", "no"] })
+    r.say(.Ask { id: "q2", question: "Why?", options: [] })
+    r.draw()
+    assert r.t.contains("Delete it?") && r.t.contains("1  yes\n  2  no") && !r.t.contains("draft")
+    r.key('2', 0)
+    r.write("because")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Answer { id: "q1", text: "no" }, omb.agent.Command.Answer { id: "q2", text: "because" }]
+    assert r.t.contains("› draft")
+}
+
+test "a long paste folds to a label and is sent whole" {
+    let r = rig(60, 24)
+    let long = "a\rb\rc\rd\re\rf\rg\rh\ri\r[paste 1: x"
+    r.write("see ")
+    r.a.on_event(.Paste { span: std.bytes.Span { off: 0, len: long.len().to_u32() } }, long)
+    r.draw()
+    assert r.t.contains("› see [paste 1: 10 lines]")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Prompt { text: "see ${long.replace("\r", "\n")}", images: [] }]
+    r.key(terminal.KEY_UP, 0)
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Prompt { text: "see ${long.replace("\r", "\n")}", images: [] }]
+}
+
+test "nothing is scheduled when nothing happens" {
+    let r = rig(80, 24)
+    assert r.a.next_frame() == 0
+    r.say(.TurnStarted)
+    r.text("hello")
+    r.wait(5)
+    assert r.a.next_frame() > r.t.now_ns
+    r.say(.TurnEnded(omb.llm.Usage { input: 420 }))
+    r.wait(5)
+    let frames: u64 = 0
+    while r.a.next_frame() > 0 && frames < 100 {
+        r.t.now_ns = r.a.next_frame()
+        r.draw()
+        frames += 1
+    }
+    assert frames > 0 && frames < 15
+    assert r.t.contains("42%")
+}
+
+test "tiny terminals and odd sizes do not trap" {
+    for size in [(20u16, 5u16), (1u16, 1u16), (3u16, 2u16), (200u16, 60u16)] {
+        let r = rig(80, 24)
+        r.say(.TurnStarted)
+        r.text("# Title\n\nA **long** paragraph of 漢字 words.\n\n| a | b |\n|--|--|\n| one two three | four |\n\n- - - deep\n")
+        r.say(.ToolStarted { id: "1", name: "edit", args: r#"{"path":"src/a/very/long/path.blood"}"# })
+        r.say(.ToolFinished { id: "1", output: omb.tools.Output { text: "ok", diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n" } })
+        r.t.resize(size.0, size.1)
+        r.draw()
+        r.write("/")
+        r.key(terminal.KEY_DOWN, 0)
+        r.key(terminal.KEY_PAGE_UP, 0)
+        r.key(terminal.KEY_ESCAPE, 0)
+        r.write("a longer prompt than fits")
+        r.say(.Ask { id: "q", question: "ok?", options: ["yes", "no"] })
+        r.wait(20)
+        assert r.t.text().len() > 0
+    }
+}
+
+test "a resumed session shows its tool calls with their results" {
+    let r = rig(80, 24)
+    let start = std.mem.replace(mut r.a, App.new(Start {
+        folder: "x", branch: "", model: model("alpha", []), effort: .Off, models: [], commands: [], motion: false
+        messages: [
+            omb.llm.Message { role: .User, parts: [.Text("hi there")] },
+            omb.llm.Message { role: .Assistant, parts: [.Thinking { text: "hmm", signature: "" }, .Text("ok"), .ToolCall { id: "7", name: "read", args: r#"{"path":"a.txt"}"# }] },
+            omb.llm.Message { role: .User, parts: [.ToolResult { id: "7", text: "no such file", is_error: true }] },
+        ]
+    }))
+    assert start.entries.is_empty()
+    r.draw()
+    assert r.t.contains("› hi there\n\n  thought\n\n  ok\n\n  read  a.txt  no such file")
+    assert !r.t.contains("hmm")
+    r.key('o', terminal.MOD_CTRL)
+    assert r.t.contains("hmm")
+}

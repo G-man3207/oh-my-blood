@@ -1,0 +1,123 @@
+namespace omb.llm
+
+/// Answers each connection with a canned reply, then hangs up or goes silent.
+priv layer CannedNet(listener: i32, reply: str, hang_up: bool): std.sys.Net needs { std.sys.Net } {
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        let client = std.sys.Net.connect(addr, timeout)?
+        errdefer std.sys.Net.close_quiet(move client)
+        let l = std.os.from_raw(listener)
+        defer { let _ = std.os.into_raw(move l) }
+        let server = std.sys.Net.accept(l)?
+        defer { let _ = std.os.into_raw(move server) }
+        std.sys.Net.send(server, reply)?
+        if hang_up { std.sys.Net.shutdown_write(server)? }
+        client
+    }
+    ..
+}
+
+/// Runs one request through the real layer against a server on simulated sockets.
+priv fn ask(api: Api, reply: str, hang_up: bool, cancelled: bool) -> Result<str, Error>
+    needs { omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { std.sys.IoError }
+{
+    let raw = std.os.into_raw(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?)
+    let listener = std.os.from_raw(raw)
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let m = test_model("local", api, "m", [])
+    m.base_url = "http://127.0.0.1:$port/v1/"
+    let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
+    let deltas: std.sync.Channel<Delta> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move deltas)
+    let sink = deltas.sink()
+    defer std.sync.Sink.release(move sink)
+    let source = std.tasks.CancelSource.new()
+    defer source.close()
+    if cancelled { source.cancel() }
+    provide { CannedNet(raw, reply, hang_up), Llm.Live } {
+        match (try Llm.stream(req, sink, source.token())) {
+            .Ok(r) => {
+                let seen = ""
+                while deltas.try_recv() is .Ok(d) {
+                    if d is .Text(t) { seen.push(t) }
+                }
+                let whole = Message { role: .Assistant, parts: r.parts }.text()
+                .Ok(if whole == seen { seen } else { "pieces $seen, reply $whole" })
+            },
+            .Err(e) => .Err(e),
+        }
+    }
+}
+
+priv bundle Offline = {
+    std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sim.SimRandom,
+    std.sys.Dns.Memory, http.DnsLookup, std.sys.TlsRoots.Empty, std.tasks.Tasks.Deterministic
+}
+
+priv const OK_HEAD: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+
+test "a reply streams through the live layer" {
+    provide { Offline, omb.auth.Creds.Fixed("sk-secret") } {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n: keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        assert ask(.Completions, "$OK_HEAD$body", false, false)? == .Ok("hello")
+    }
+}
+
+test "a refused request keeps the provider's wait and never shows the key" {
+    provide { Offline, omb.auth.Creds.Fixed("sk-secret") } {
+        let body = r#"{"error":{"type":"rate_limit_error","message":"slow down, sk-secret"}}"#
+        let got = ask(.Anthropic, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: ${body.len()}\r\n\r\n$body", false, false)?
+        assert got == .Err(Error { kind: .RateLimit, message: "slow down, [credential]", retry_after_ms: 7000 })
+    }
+}
+
+test "a cut, silent or cancelled stream is a failure" {
+    provide { Offline, omb.auth.Creds.Fixed("sk-secret") } {
+        let half = "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hel\"}\n\n"
+        let cut = ask(.Responses, "$OK_HEAD$half", true, false)?
+        assert cut is .Err(e) && e.kind == .BadReply
+        let mid_chunk = ask(.Responses, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n$half", true, false)?
+        assert mid_chunk is .Err(e) && e.kind == .BadReply
+        let silent = ask(.Responses, "$OK_HEAD$half", false, false)?
+        assert silent is .Err(e) && e == Error { kind: .Network, message: "the provider went silent" }
+        let stopped = ask(.Responses, "$OK_HEAD$half", false, true)?
+        assert stopped is .Err(e) && e.kind == .Cancelled
+    }
+}
+
+test "only a local base URL may use plain http or a private address" {
+    assert is_local("http://localhost:11434/v1") && is_local("http://192.168.1.5:8000") && is_local("http://127.0.0.1:1")
+    assert !is_local("http://api.example.com/v1") && !is_local("http://localhost.example.com") && !is_local("https://8.8.8.8/v1")
+}
+
+test "each provider gets its own credential header and path" {
+    let m = test_model("anthropic", .Anthropic, "claude-opus-5-6", [])
+    m.base_url = "https://api.anthropic.com"
+    let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
+    let key = http_request(req, omb.auth.Cred { token: "k" })?
+    assert key.url == "https://api.anthropic.com/v1/messages"
+    assert key.headers.get("x-api-key") == .Some("k") && !key.headers.contains("authorization")
+    let signed_in = http_request(req, omb.auth.Cred { token: "t", oauth: true })?
+    assert signed_in.headers.get("authorization") == .Some("Bearer t") && !signed_in.headers.contains("x-api-key")
+
+    req.model = test_model("openai-codex", .Responses, "gpt-6.2-sol", [])
+    req.model.base_url = "https://chatgpt.com/backend-api"
+    let codex = http_request(req, omb.auth.Cred { token: "t", oauth: true, account_id: "acc" })?
+    assert codex.url == "https://chatgpt.com/backend-api/codex/responses"
+    assert codex.headers.get("chatgpt-account-id") == .Some("acc")
+
+    match (try http_request(req, omb.auth.Cred { token: "bad\nkey" })) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind == .Auth && !e.message.contains("bad") },
+    }
+}
+
+test "a wait may be given in seconds, milliseconds or as a date" {
+    let now = std.time.Timestamp { ns: 1_445_412_420_000_000_000 }
+    assert retry_after_ms(.None, .Some("3"), now) == 3000
+    assert retry_after_ms(.Some("250"), .Some("1"), now) == 250
+    assert retry_after_ms(.None, .Some("Wed, 21 Oct 2015 07:28:00 GMT"), now) == 60_000
+    assert retry_after_ms(.None, .Some("18446744073709551615"), now) == 31_536_000_000
+    assert retry_after_ms(.None, .Some("soon"), now) == 0
+}

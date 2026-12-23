@@ -1,0 +1,16 @@
+namespace omb.llm
+
+// Session files store messages as JSON, so a lost field would corrupt a resumed chat.
+test "a message survives the session file format" {
+    let m = Message {
+        role: .Assistant
+        parts: [
+            .Thinking { text: "why", signature: "c2ln" }
+            .Text("line one\n\"quoted\"")
+            .ToolCall { id: "t1", name: "bash", args: r#"{"command":"ls"}"# }
+            .ToolResult { id: "t1", text: "a\tb", is_error: true }
+        ]
+    }
+    assert std.json.decode<Message>(std.json.encode(m))? == m
+    assert m.text() == "line one\n\"quoted\""
+}

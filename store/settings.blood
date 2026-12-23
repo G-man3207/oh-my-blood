@@ -1,0 +1,127 @@
+/// What omb keeps under `~/.omb` and reads from a project: settings, models, sessions, context.
+namespace omb.store
+
+/// A file whose content can't be used.
+@derive(Eq, Show)
+pub struct BadFile {
+    pub path: str
+    pub line: u64
+    pub reason: str
+}
+
+pub fn BadFile.message(e: BadFile) -> str { "${e.path}:${e.line}: ${e.reason}" }
+
+@derive(Eq, Show, std.Json)
+pub struct CustomModel {
+    pub id: str
+    pub name: str = ""
+    pub context_window: u64
+    pub max_tokens: u64
+    pub efforts: Vec<omb.llm.Effort> = []
+    pub images: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CustomProvider {
+    pub name: str
+    pub base_url: str
+    pub api: omb.llm.Api
+    pub models: Vec<CustomModel>
+}
+
+/// `~/.omb/settings.json`.
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    /// `provider/id`
+    pub model: str = "anthropic/claude-opus-5-6"
+    pub effort: omb.llm.Effort = omb.llm.Effort.Xhigh
+    pub motion: bool = true
+    /// How full the context window may get before the conversation is summarized.
+    pub compact_at_percent: u64 = 80
+    pub providers: Vec<CustomProvider> = []
+}
+
+pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    let path = settings_path(home)
+    let .Some(bytes) = read_optional(path)? else { return Settings {} }
+    decode_settings(path, bytes)?
+}
+
+/// Changes the one field `key`, keeping every other field in the file, known or not.
+pub fn save_setting<T: std.Json>(home: str, key: str, value: T) needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    let path = settings_path(home)
+    let bytes: Vec<u8> = read_optional(path)? ?? b"{}"
+    let _ = decode_settings(path, bytes)?
+    let text = try {
+        with_field(std.json.Value.parse_bytes(bytes)?, key, std.json.Value.parse(std.json.encode(value))?)?
+    } catch {
+        e => fail bad_json(path, bytes, e),
+    }
+    let _ = decode_settings(path, text)?
+    std.sys.Fs.make_dir_all(std.path.join(home, ".omb"))?
+    // A save renames over its target, which would replace a symlink into someone's dotfiles.
+    std.sys.write_text(std.sys.Fs.resolve(path)?, text)?
+}
+
+priv fn settings_path(home: str) -> str { std.path.join(home, ".omb/settings.json") }
+
+priv fn with_field(doc: std.json.Value, key: str, value: std.json.Value) -> str fails { std.json.Bad } {
+    let out = std.json.object()
+    let found = false
+    if doc is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) == key {
+                out.push(key, value)
+                found = true
+            } else {
+                out.push(keys.get(i), values.get(i))
+            }
+        }
+    }
+    if !found { out.push(key, value) }
+    let text = std.json.format_pretty(out.finish().encode())?
+    text.push("\n")
+    text
+}
+
+priv fn decode_settings(path: str, bytes: [u8]) -> Settings fails { BadFile } {
+    try {
+        let s = std.json.decode_bytes<Settings>(bytes)?
+        if s.compact_at_percent == 0 || s.compact_at_percent > 100 {
+            let at = std.json.Cursor.new(bytes).field("compact_at_percent")?.offset()
+            fail std.json.Bad { at, field: .Some("compact_at_percent"), expected: "1 to 100", found: .Number }
+        }
+        s
+    } catch {
+        e => fail bad_json(path, bytes, e),
+    }
+}
+
+priv fn bad_json(path: str, bytes: [u8], e: std.json.Bad) -> BadFile {
+    BadFile { path: path.clone(), line: e.location(bytes).line, reason: json_reason(e) }
+}
+
+priv fn json_reason(e: std.json.Bad) -> str {
+    let what = "expected ${e.expected}, found ${e.found}"
+    if e.field is .Some(f) { "field `$f`: $what" } else { what }
+}
+
+/// `.None` when nothing is there; any other failure is the caller's.
+priv fn read_optional(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound | .NotDir => .None,
+        e => fail e,
+    }
+}
+
+/// The names in `dir`, sorted; empty when there is no such folder.
+priv fn list_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound | .NotDir => [],
+        e => fail e,
+    }
+    let names: Vec<str> = []
+    for e in entries { names.push(e.name.clone()) }
+    names.sort()
+    names
+}

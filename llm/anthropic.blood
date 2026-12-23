@@ -1,0 +1,269 @@
+/// Anthropic Messages, spoken by Claude and by Z.ai's GLM models.
+namespace omb.llm
+
+priv const CACHE_MARK: str = r#","cache_control":{"type":"ephemeral"}}"#
+/// Marks the proof of thinking that Anthropic withheld and sent only in encrypted form.
+priv const REDACTED: str = "redacted:"
+
+/// `claude-opus-5-6` is 506, `claude-opus-4-20250514` is 400, anything but Claude is 0.
+priv fn claude_version(id: str) -> u64 {
+    if !id.starts_with("claude-") { return 0 }
+    let major: u64 = 0
+    for seg in id.split("-") {
+        let n = if seg.len() <= 2 { std.num.parse_u64(seg) ?? 0 } else { 0 }
+        if major > 0 { return major * 100 + n }
+        major = n
+    }
+    major * 100
+}
+
+/// Newer Claudes refuse replayed thinking once anything before it changed, unless told to drop it.
+priv fn drops_stale_thinking(id: str) -> bool {
+    let v = claude_version(id)
+    v >= 505 || (v >= 501 && id.contains("fable"))
+}
+
+/// The `anthropic-beta` header, empty when the request needs none.
+priv fn anthropic_betas(m: Model, oauth: bool) -> str {
+    let betas: Vec<str> = []
+    if oauth { betas.push("oauth-2025-04-20") }
+    if drops_stale_thinking(m.id) { betas.push("thinking-binding-controls-2026-08-01") }
+    std.text.join(betas, ",")
+}
+
+/// Encodes a request for `POST /v1/messages`.
+pub fn anthropic_body(req: Request) -> str {
+    let m: view Model = req.model
+    let b = std.bytes.Bytes.new()
+    b.push_str(r#"{"stream":true,"max_tokens":"#)
+    b.push_u64(m.max_tokens)
+    push_field(mut b, "model", m.id)
+    push_claude_thinking(mut b, m, req.effort)
+    if req.tools.len() > 0 {
+        b.push_str(",\"tools\":[")
+        for i in 0..req.tools.len() {
+            let t: view ToolSpec = req.tools[i]
+            if i > 0 { b.push_byte(',') }
+            b.push_str(r#"{"input_schema":"#)
+            b.push_str(t.schema)
+            push_field(mut b, "name", t.name)
+            push_field(mut b, "description", t.description)
+            // The system prompt's mark below also covers the tools before it.
+            if i + 1 == req.tools.len() && req.system.is_empty() { b.push_str(CACHE_MARK) } else { b.push_byte('}') }
+        }
+        b.push_byte(']')
+    }
+    if !req.system.is_empty() {
+        b.push_str(r#","system":[{"type":"text""#)
+        push_field(mut b, "text", req.system)
+        b.push_str(CACHE_MARK)
+        b.push_byte(']')
+    }
+    // The last user message caches this turn; the one before it still matches what the last turn cached.
+    let marks: u64 = 2
+    let first_mark = req.messages.len()
+    while first_mark > 0 && marks > 0 {
+        first_mark -= 1
+        if req.messages[first_mark].role is .User { marks -= 1 }
+    }
+    b.push_str(",\"messages\":[")
+    let first = true
+    for i in 0..req.messages.len() {
+        let msg: view Message = req.messages[i]
+        let start = b.len()
+        if !first { b.push_byte(',') }
+        b.push_str(if msg.role is .User { r#"{"role":"user","content":["# } else { r#"{"role":"assistant","content":["# })
+        let empty = b.len()
+        // Tool results must come before anything else in their message.
+        for p in msg.parts {
+            if p is .ToolResult { .. } { push_claude_part(mut b, m, p, b.len() == empty) }
+        }
+        for p in msg.parts {
+            if !(p is .ToolResult { .. }) { push_claude_part(mut b, m, p, b.len() == empty) }
+        }
+        if b.len() == empty {
+            b.truncate(start)
+            continue
+        }
+        first = false
+        if i >= first_mark && msg.role is .User {
+            b.truncate(b.len() - 1)
+            b.push_str(CACHE_MARK)
+        }
+        b.push_str("]}")
+    }
+    b.push_str("]}")
+    b.to_str() ?? ""
+}
+
+priv fn push_claude_part(mut b: std.bytes.Bytes, m: Model, p: Part, first: bool) {
+    let comma = if first { "" } else { "," }
+    match p {
+        .Text(text) => if !text.trim().is_empty() {
+            b.push_str(comma)
+            b.push_str(r#"{"type":"text""#)
+            push_field(mut b, "text", text)
+            b.push_byte('}')
+        },
+        .Thinking { text, signature } => {
+            let .Some(proof) = proof_for(signature, m.provider) else { return }
+            b.push_str(comma)
+            if proof.starts_with(REDACTED) {
+                b.push_str(r#"{"type":"redacted_thinking""#)
+                push_field(mut b, "data", proof[REDACTED.len()..])
+            } else {
+                b.push_str(r#"{"type":"thinking""#)
+                push_field(mut b, "thinking", text)
+                push_field(mut b, "signature", proof)
+            }
+            b.push_byte('}')
+        },
+        .Image { mime, data } => {
+            b.push_str(comma)
+            if m.images {
+                b.push_str(r#"{"type":"image","source":{"type":"base64""#)
+                push_field(mut b, "media_type", mime)
+                push_field(mut b, "data", data)
+                b.push_str("}}")
+            } else {
+                b.push_str(r#"{"type":"text""#)
+                push_field(mut b, "text", IMAGE_OMITTED)
+                b.push_byte('}')
+            }
+        },
+        .ToolCall { id, name, args } => {
+            b.push_str(comma)
+            b.push_str(r#"{"type":"tool_use","input":"#)
+            b.push_str(valid_args(args))
+            push_field(mut b, "id", claude_id(id))
+            push_field(mut b, "name", name)
+            b.push_byte('}')
+        },
+        .ToolResult { id, text, is_error } => {
+            b.push_str(comma)
+            b.push_str(r#"{"type":"tool_result""#)
+            push_field(mut b, "tool_use_id", claude_id(id))
+            if !text.trim().is_empty() { push_field(mut b, "content", text) }
+            if is_error { b.push_str(",\"is_error\":true") }
+            b.push_byte('}')
+        },
+    }
+}
+
+/// Other providers' call ids may hold characters Anthropic refuses.
+priv fn claude_id(id: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(id.len())
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        out.push_byte(if ok { c } else { '_' })
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_claude_thinking(mut b: std.bytes.Bytes, m: Model, want: Effort) {
+    let .Some(effort) = effort_for(m, want) else { return }
+    if effort is .Off {
+        b.push_str(r#","thinking":{"type":"disabled"}"#)
+        return
+    }
+    let name = effort_name(if effort is .Minimal { .Low } else { effort })
+    let version = claude_version(m.id)
+    if version >= 406 {
+        b.push_str(r#","thinking":{"type":"adaptive""#)
+        // From 4.7 on, thinking text stays empty unless asked for.
+        if version >= 407 { push_field(mut b, "display", "summarized") }
+        if drops_stale_thinking(m.id) { b.push_str(r#","block_binding":{"prefix_mismatch_behavior":"drop_block"}"#) }
+        b.push_str("},\"output_config\":{\"effort\":\"$name\"}")
+        return
+    }
+    let wanted: u64 = match effort {
+        .Off | .Minimal => 1024,
+        .Low => 4096,
+        .Medium => 8192,
+        .High => 16_384,
+        .Xhigh | .Max => 32_768,
+    }
+    let budget = std.num.min(wanted, m.max_tokens / 2)
+    if budget < 1024 { return }
+    b.push_str(r#","thinking":{"type":"enabled","budget_tokens":"#)
+    b.push_u64(budget)
+    b.push_byte('}')
+    // GLM 5.2 and later take an effort beside the budget; the older ones are those that list `Minimal`.
+    if version == 0 && !m.efforts.contains(.Minimal) { b.push_str(",\"output_config\":{\"effort\":\"$name\"}") }
+}
+
+/// Reads one event into `d`, adding what it brought to `out`. True after the reply's last event.
+pub fn anthropic_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
+    try {
+        claude_event(mut d, data, mut out)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_event(at, expected),
+        e => fail e,
+    }
+}
+
+priv fn claude_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error, std.json.Bad } {
+    let ev = std.json.Cursor.new(data)
+    let kind = ev.str_or("type", "")?
+    let key = ev.u64_or("index", 0)?
+    if kind == "message_start" {
+        if ev.field("message")?.opt_field("usage")? is .Some(u) { claude_usage(mut d.usage, u)? }
+    } else if kind == "content_block_start" {
+        let block = ev.field("content_block")?
+        let what = block.str_or("type", "")?
+        if what == "text" {
+            add_text(mut d, key, block.str_or("text", "")?, mut out)
+        } else if what == "thinking" {
+            let _ = open_block(mut d, key, .Thinking)
+            add_thinking(mut d, key, block.str_or("thinking", "")?, mut out)
+        } else if what == "redacted_thinking" {
+            let i = open_block(mut d, key, .Thinking)
+            d.blocks[i].signature = sign(d.provider, "$REDACTED${block.field("data")?.as_str()?}")
+        } else if what == "tool_use" {
+            open_tool(mut d, key, block.field("id")?.as_str()?, block.field("name")?.as_str()?, mut out)
+        }
+    } else if kind == "content_block_delta" {
+        let delta = ev.field("delta")?
+        let what = delta.str_or("type", "")?
+        if what == "text_delta" {
+            add_text(mut d, key, delta.field("text")?.as_str()?, mut out)
+        } else if what == "thinking_delta" {
+            add_thinking(mut d, key, delta.field("thinking")?.as_str()?, mut out)
+        } else if what == "input_json_delta" {
+            add_args(mut d, key, delta.field("partial_json")?.as_str()?, mut out)
+        } else if what == "signature_delta" {
+            let i = open_block(mut d, key, .Thinking)
+            let piece = delta.field("signature")?.as_str()?
+            if d.blocks[i].signature.is_empty() { d.blocks[i].signature = sign(d.provider, "") }
+            d.blocks[i].signature.push(piece)
+        }
+    } else if kind == "message_delta" {
+        if ev.opt_field("usage")? is .Some(u) { claude_usage(mut d.usage, u)? }
+        let reason = ev.field("delta")?.str_or("stop_reason", "")?
+        if reason == "tool_use" {
+            d.stop = .ToolUse
+        } else if reason == "max_tokens" {
+            d.stop = .MaxTokens
+        } else if reason == "refusal" || reason == "sensitive" {
+            d.stop = .Refusal
+        } else if reason == "model_context_window_exceeded" {
+            if d.blocks.len() == 0 { fail Error { kind: .ContextOverflow, message: "the conversation fills the model's context window" } }
+            d.stop = .MaxTokens
+        }
+    } else if kind == "message_stop" {
+        d.complete = true
+        return true
+    } else if kind == "error" {
+        fail error_from(0, data)
+    }
+    false
+}
+
+/// Later events repeat only the counts that changed.
+priv fn claude_usage(mut usage: Usage, u: std.json.Cursor) fails { std.json.Bad } {
+    usage.input = u.opt_u64("input_tokens")? ?? usage.input
+    usage.output = u.opt_u64("output_tokens")? ?? usage.output
+    usage.cache_read = u.opt_u64("cache_read_input_tokens")? ?? usage.cache_read
+    usage.cache_write = u.opt_u64("cache_creation_input_tokens")? ?? usage.cache_write
+}

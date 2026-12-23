@@ -1,0 +1,46 @@
+namespace omb.store
+
+test "nearer instructions come after farther ones, and stop at the repository root" {
+    provide { std.sys.MemFs } {
+        put("/home/.omb/AGENTS.md", "mine")?
+        put("/src/AGENTS.md", "outside")?
+        put("/src/repo/.git/HEAD", "")?
+        put("/src/repo/AGENTS.md", "root")?
+        put("/src/repo/CLAUDE.md", "not read beside AGENTS.md")?
+        put("/src/repo/pkg/CLAUDE.md", "near")?
+        let texts = [f.text.clone() for f in load_context("/home", "/src/repo/pkg")?.files]
+        assert texts == ["mine", "root", "near"]
+        assert load_context("/home", "/src")?.files.len() == 2
+    }
+}
+
+test "skills come from every place, and the project's wins over the user's" {
+    provide { std.sys.MemFs } {
+        put("/repo/.omb/skills/deploy/SKILL.md", "---\r\nname: deploy\r\ndescription: Ship it: now\r\n---\r\nbody")?
+        put("/home/.omb/skills/deploy/SKILL.md", "---\nname: deploy\ndescription: other\n---\n")?
+        put("/home/.omb/skills/README.md", "not a skill")?
+        put("/home/.agents/skills/pdf/SKILL.md", "---\nname: \"pdf\"\ndescription: >-\n  Read\n  PDFs.\nlicense: MIT\n---\n")?
+        put("/home/.omb/plugins/kit/skills/bare/SKILL.md", "no front matter")?
+        put("/home/.omb/plugins/kit/skills/ship/SKILL.md", "---\nname: ship\ndisable-model-invocation: true\n---\nuser only")?
+        assert load_context("/home", "/repo")?.skills == [
+            Skill { name: "deploy", description: "Ship it: now", path: "/repo/.omb/skills/deploy/SKILL.md" }
+            Skill { name: "pdf", description: "Read PDFs.", path: "/home/.agents/skills/pdf/SKILL.md" }
+            Skill { name: "bare", description: "", path: "/home/.omb/plugins/kit/skills/bare/SKILL.md" }
+        ]
+    }
+}
+
+test "a plugin adds commands and a prompt" {
+    provide { std.sys.MemFs } {
+        put("/home/.omb/plugins/kit/PROMPT.md", "Be kind.")?
+        put("/home/.omb/plugins/kit/commands/fix.md", "---\ndescription: 'Fix it''s bug'\n---\nFix ${r"$ARGUMENTS"} now")?
+        put("/home/.omb/plugins/kit/commands/go.md", "Go")?
+        put("/home/.omb/plugins/other/commands/go.md", "Other")?
+        let c = load_context("/home", "/repo")?
+        assert c.prompts.len() == 1 && c.prompts[0].text == "Be kind."
+        assert c.commands[0].name == "fix" && c.commands[0].description == "Fix it's bug"
+        assert c.commands[0].expand(r"the $ARGUMENTS bug") == r"Fix the $ARGUMENTS bug now"
+        assert c.commands[2].name == "other:go"
+        assert c.commands[1].expand("fast") == "Go\n\nfast" && c.commands[1].expand("") == "Go"
+    }
+}

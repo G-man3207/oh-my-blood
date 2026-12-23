@@ -1,0 +1,32 @@
+namespace omb.auth
+
+test "the saved file and its folder are private, and a shared one is refused" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("auth") { home =>
+            let dir = state_dir(.Some(home.clone()))?
+            save_one(dir, "openai", .ApiKey("sk-secret"))?
+            save_one(dir, "zai", .ApiKey("other"))?
+            let path = std.path.join(dir, "auth.json")
+            assert std.sys.Fs.stat(dir)?.mode & 511 == 448
+            assert std.sys.Fs.stat(path)?.mode & 511 == 384
+            assert load_saved(dir)?.len() == 2
+
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 420)?
+            let .Err(e) = try load_saved(dir) else { fail std.NotFound {} }
+            assert e.message.contains("chmod 600 $path")
+            assert !e.message.contains("sk-secret")
+        }?
+    }
+}
+
+test "a damaged file is reported and left alone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/.omb")?
+        std.sys.write_text("/h/.omb/auth.json", r#"{"openai": {"type": "api_key", "key": "sk-secret""#)?
+        let .Err(e) = try save_one("/h/.omb", "zai", .ApiKey("k")) else { fail std.NotFound {} }
+        assert e.message.contains("damaged") && !e.message.contains("sk-secret")
+        assert std.sys.Fs.read_text("/h/.omb/auth.json")?.contains("sk-secret")
+    }
+}

@@ -1,0 +1,61 @@
+namespace omb.tools
+
+test "grep honours .gitignore with its negations and skips binary files" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/.gitignore", "*.log\n!keep.log\nbuild/\n")?
+        put_file("/w/src/a.txt", "no\nfind me\nno\nfind me too")?
+        put_file("/w/drop.log", "find me")?
+        put_file("/w/keep.log", "find me")?
+        put_file("/w/build/out.txt", "find me")?
+        put_file("/w/.git/config", "find me")?
+        std.sys.Fs.write("/w/x.bin", b"find me\x00")?
+        let out = call_tool(mut snaps, "grep", [("pattern", "^find\\b.*")]).text
+        let keep = tag_of(mut snaps, "keep.log")
+        let a = tag_of(mut snaps, "src/a.txt")
+        assert out == "[keep.log#$keep]\n1:find me\n\n[src/a.txt#$a]\n2:find me\n4:find me too\n"
+        assert !call_tool(mut snaps, "edit", [("input", "[src/a.txt#$a]\nCUT 2.=2")]).is_error
+        assert call_tool(mut snaps, "grep", [("pattern", "absent")]).text == "No matches.\n"
+        assert call_tool(mut snaps, "grep", [("pattern", "(")]).is_error
+        assert call_tool(mut snaps, "grep", [("pattern", "x"), ("path", "nowhere")]).is_error
+    }
+}
+
+test "grep stops when its output is full" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", std.text.repeat("${std.text.repeat("€", 500)}\n", 100))?
+        let out = call_tool(mut snaps, "grep", [("pattern", "€"), ("path", "a")]).text
+        assert out.contains("Stopped here") && out.len() < 45_000
+        put_file("/w/b", "€\n")?
+        let many = call_tool(mut snaps, "grep", [("pattern", "€")]).text
+        assert many.contains("\n20:") && !many.contains("\n21:") && many.contains("[b#")
+    }
+}
+
+test "glob lists the newest first, at the depth the pattern says" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/.gitignore", "gen/*\n!gen/kept.ts\n")?
+        for name in ["src/old.ts", "src/new.ts", "src/deep/mid.ts", "gen/x.ts", "gen/kept.ts", "src/a.js", "app/[id]/page.ts"] {
+            put_file("/w/$name", "x")?
+        }
+        set_age("/w/src/old.ts", 1)?
+        set_age("/w/src/deep/mid.ts", 5)?
+        set_age("/w/src/new.ts", 9)?
+        set_age("/w/gen/kept.ts", 3)?
+        set_age("/w/app/[id]/page.ts", 2)?
+        assert call_tool(mut snaps, "glob", [("path", "*.ts")]).text == "src/new.ts\nsrc/deep/mid.ts\ngen/kept.ts\napp/[id]/page.ts\nsrc/old.ts\n"
+        assert call_tool(mut snaps, "glob", [("path", "src/*.ts")]).text == "src/new.ts\nsrc/old.ts\n"
+        assert call_tool(mut snaps, "glob", [("path", "src/*.{js,ts}")]).text.split("\n").len() == 4
+        assert call_tool(mut snaps, "glob", [("path", "src/**/*.ts")]).text == "src/new.ts\nsrc/deep/mid.ts\nsrc/old.ts\n"
+        assert call_tool(mut snaps, "glob", [("path", "/w/src/deep")]).text == "/w/src/deep/mid.ts\n"
+        assert call_tool(mut snaps, "glob", [("path", "app/[id]/page.ts")]).text == "app/[id]/page.ts\n"
+        assert call_tool(mut snaps, "glob", [("path", "*.py")]).text == "No files match."
+    }
+}
+
+priv fn set_age(path: str, seconds: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.sys.FileTime.At { value: std.time.Timestamp { ns: seconds * 1_000_000_000 } }
+    std.sys.Fs.set_times(path, at, at)?
+}

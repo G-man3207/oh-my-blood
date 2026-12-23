@@ -1,0 +1,101 @@
+/// The prompt being written: its text, long pastes and the prompts sent before.
+namespace omb.ui
+
+priv const PASTE_LINES: u64 = 8
+priv const PASTE_BYTES: u64 = 1000
+
+pub struct Composer {
+    pub input: tui.TextInputState = tui.TextInputState.multiline()
+    /// What the labels in the text stand for.
+    priv pastes: Vec<str> = []
+    pub history: Vec<str> = []
+    /// Where Up and Down are in `history`; its length means the draft.
+    priv at: u64 = 0
+    priv draft: str = ""
+}
+
+/// The text broken into rows, and where the caret is in them.
+pub struct Wrapped {
+    pub text: str = ""
+    pub rows: u64 = 1
+    pub caret_row: u64 = 0
+    pub caret_col: u64 = 0
+}
+
+pub fn Composer.wrapped(c: Composer, width: u64, method: ui.tokens.WidthMethod) -> Wrapped {
+    let text = c.input.text()
+    let caret = c.input.caret()
+    let out = Wrapped { rows: 0 }
+    let at: u64 = 0
+    while at <= text.len() {
+        let row = ui.tokens.next_wrapped_line_with(text, std.num.max(width, 1), mut at, method)
+        if out.rows > 0 { out.text.push("\n") }
+        out.text.push(text[row.start..row.end])
+        if caret >= row.start && caret < at {
+            out.caret_row = out.rows
+            out.caret_col = ui.tokens.str_width_range_with(text, row.start, std.num.min(caret, row.end), method, 0)
+        }
+        out.rows += 1
+    }
+    out
+}
+
+priv fn label(n: u64, text: str) -> str { "[paste ${n + 1}: ${text.lines().len()} lines]" }
+
+pub fn Composer.paste(mut c: Composer, raw: str) {
+    let text = clean(raw.replace("\r\n", "\n").replace("\r", "\n"))
+    if text.lines().len() > PASTE_LINES || text.len() > PASTE_BYTES {
+        let _ = c.input.insert(label(c.pastes.len(), text))
+        c.pastes.push(move text)
+    } else {
+        let _ = c.input.insert(text)
+    }
+}
+
+/// `text` with every paste label replaced by what was pasted.
+pub fn Composer.expand(c: Composer, text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let start = text.find_from("[paste ", at) ?? text.len()
+        out.push(text[at..start])
+        at = start
+        if start == text.len() { break }
+        for i in 0..c.pastes.len() {
+            let mark = label(i, c.pastes[i])
+            if text[start..].starts_with(mark) {
+                out.push(c.pastes[i])
+                at = start + mark.len()
+                break
+            }
+        }
+        if at == start {
+            out.push("[")
+            at += 1
+        }
+    }
+    out
+}
+
+/// Takes the text out, remembering it for Up.
+pub fn Composer.take(mut c: Composer) -> str {
+    let text = c.input.text()
+    if c.history.is_empty() || c.history[c.history.len() - 1] != text { c.history.push(text.clone()) }
+    c.set("")
+    text
+}
+
+pub fn Composer.set(mut c: Composer, text: str) {
+    c.input.set_text(text.clone())
+    c.at = c.history.len()
+    c.draft = ""
+}
+
+/// Steps through the prompts sent before; false when there is none that way.
+pub fn Composer.recall(mut c: Composer, older: bool) -> bool {
+    if if older { c.at == 0 } else { c.at >= c.history.len() } { return false }
+    if c.at == c.history.len() { c.draft = c.input.text() }
+    c.at = if older { c.at - 1 } else { c.at + 1 }
+    c.input.set_text(if c.at == c.history.len() { c.draft.clone() } else { c.history[c.at].clone() })
+    true
+}

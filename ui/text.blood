@@ -1,0 +1,146 @@
+/// Styled text, already wrapped: how one transcript entry looks at one width.
+namespace omb.ui
+
+@derive(Copy, Eq)
+pub enum Hue {
+    Text
+    Soft
+    Faint
+    Red
+    Added
+    Removed
+    Literal
+    Type
+}
+
+@derive(Copy, Eq)
+pub struct Ink {
+    pub hue: Hue
+    /// `ui.tokens.ATTR_*` bits.
+    pub attrs: u16 = 0
+}
+
+@derive(Copy)
+pub struct Format {
+    pub width: u64
+    pub method: ui.tokens.WidthMethod = .Unicode
+}
+
+@derive(Copy)
+pub struct InkRun {
+    pub end: u64
+    pub ink: Ink
+}
+
+/// How much of a `Doc` lies before the end of a row.
+@derive(Copy)
+pub struct RowEnd {
+    pub text: u64 = 0
+    pub runs: u64 = 0
+}
+
+/// Rows of styled text. Every byte belongs to one run, and no run crosses a row.
+pub struct Doc {
+    pub text: str = ""
+    pub runs: Vec<InkRun> = []
+    pub rows: Vec<RowEnd> = []
+}
+
+pub fn Doc.put(mut d: Doc, s: str, ink: Ink) {
+    if s.is_empty() { return }
+    d.text.push(s)
+    let end = d.text.len()
+    let last = d.runs.len()
+    if last > d.row_start(d.rows.len()).runs && d.runs[last - 1].ink == ink {
+        d.runs[last - 1].end = end
+    } else {
+        d.runs.push(InkRun { end, ink })
+    }
+}
+
+pub fn Doc.end_row(mut d: Doc) {
+    d.rows.push(RowEnd { text: d.text.len(), runs: d.runs.len() })
+}
+
+pub fn Doc.row_start(d: Doc, row: u64) -> RowEnd {
+    if row == 0 { RowEnd {} } else { d.rows[row - 1] }
+}
+
+pub fn Doc.append(mut d: Doc, line: Doc) {
+    let from: u64 = 0
+    for run in line.runs {
+        d.put(line.text[from..run.end], run.ink)
+        from = run.end
+    }
+}
+
+/// Appends `line` wrapped to the width, the first row after `lead` and the others after `rest`.
+pub fn Doc.wrap(mut d: Doc, line: Doc, lead: str, rest: str, f: Format) {
+    let faint = Ink { hue: .Faint }
+    let pad = ui.tokens.str_width_with(rest, f.method)
+    let indented = f.width > pad + 10
+    let room = std.num.max(if indented { f.width - pad } else { f.width }, 1)
+    let at: u64 = 0
+    let run: u64 = 0
+    let first = true
+    while at <= line.text.len() {
+        let row = ui.tokens.next_wrapped_line_with(line.text, room, mut at, f.method)
+        let before: view str = if first { lead } else { rest }
+        if indented && (row.end > row.start || !before.trim().is_empty()) { d.put(before, faint) }
+        first = false
+        let from = row.start
+        while from < row.end {
+            while line.runs[run].end <= from { run += 1 }
+            let to = std.num.min(line.runs[run].end, row.end)
+            d.put(line.text[from..to], line.runs[run].ink)
+            from = to
+        }
+        d.end_row()
+    }
+}
+
+/// Text from a model, a tool or a file, made safe to draw.
+priv fn clean(s: str) -> str {
+    if !terminal.has_term_hazard(s) { return s.clone() }
+    terminal.sanitize(s.replace("\t", "    "))
+}
+
+priv fn one_line(s: str) -> str { clean(s).replace("\n", " ").trim() }
+
+@derive(Copy)
+pub struct Palette {
+    pub light: bool = false
+    pub depth: terminal.ColorDepth = .Truecolor
+}
+
+pub fn Palette.color(p: Palette, hue: Hue) -> tui.Color {
+    if p.depth is .Mono { return tui.Color.default() }
+    // The nearest of 16 colours to a muted green or red is grey.
+    if p.depth is .C16 && hue is .Added { return tui.Color.ansi(2) }
+    if p.depth is .C16 && hue is .Removed { return tui.Color.ansi(1) }
+    tui.Color.hex(match hue {
+        .Text => if p.light { 0x141414 } else { 0xf2f2f2 }
+        .Soft => if p.light { 0x5a5a5a } else { 0xa2a2a2 }
+        .Faint => if p.light { 0x8f8f8f } else { 0x686868 }
+        .Red => if p.light { 0xdc1f3a } else { 0xff4258 }
+        .Added => if p.light { 0x4a7a4f } else { 0x86a886 }
+        .Removed => if p.light { 0xa65560 } else { 0xb8737c }
+        .Literal => if p.light { 0x7a6431 } else { 0xd1bc8c }
+        .Type => if p.light { 0x6b6456 } else { 0xa8a195 }
+    })
+}
+
+/// `alpha` 255 is the ink itself; lower values lean towards faint.
+pub fn Palette.style(p: Palette, ink: Ink, alpha: u8) -> tui.Style {
+    let weight = if !(p.depth is .Mono) { 0 } else {
+        match ink.hue {
+            .Faint => ui.tokens.ATTR_DIM
+            .Red => ui.tokens.ATTR_BOLD
+            _ => 0
+        }
+    }
+    tui.Style {
+        foreground: p.color(.Faint).tint(p.color(ink.hue), alpha)
+        attributes: ink.attrs | weight
+    }
+}

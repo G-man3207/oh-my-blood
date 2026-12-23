@@ -1,0 +1,116 @@
+namespace omb.tools
+
+priv fn cell(language: str, code: str, cwd: str, cancel: std.tasks.CancelToken, timeout: u64) -> Output needs { Jobs } {
+    let args = "{\"language\":\"$language\",\"code\":${std.json.encode(code)},\"timeout\":$timeout}"
+    tool("eval", args, cwd, cancel)
+}
+
+test "Python keeps its state through cells, errors and an interrupted loop" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-eval")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let token = source.token()
+            assert cell("python", "x = 41\nprint('hi')\nx + 1", t.path(), token, 30).text == "hi\n42\n"
+            let failed = cell("python", "x += 1\nraise ValueError('no')", t.path(), token, 30)
+            assert failed.is_error && failed.text.contains("line 2") && failed.text.contains("ValueError: no")
+            let looped = cell("python", "while True: pass", t.path(), token, 1)
+            assert looped.is_error && looped.text.ends_with("[interrupted after 1 s]")
+            assert cell("python", "import asyncio\nawait asyncio.sleep(0, x)", t.path(), token, 30).text == "42\n"
+            // Neither forged answers nor closed streams reach the channel.
+            assert cell("python", "import os\nos.write(1, b'5 ok\\n')\nNone", t.path(), token, 30).text == "5 ok\n"
+            let died = cell("python", "os._exit(7)", t.path(), token, 30)
+            assert died.is_error && died.text.contains("exit code 7")
+            assert cell("python", "'x' in globals()", t.path(), token, 30).text == "False\n"
+        }
+    }
+}
+
+test "a cell that ignores the interrupt loses the interpreter, not the session" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-eval")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let code = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)"
+            let stuck = cell("python", code, t.path(), source.token(), 1)
+            assert stuck.text.contains("its variables are lost")
+            assert cell("python", "1", t.path(), source.token(), 30).text == "1\n"
+        }
+    }
+}
+
+test "JavaScript keeps its state through cells, errors and an interrupted loop" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-eval")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let token = source.token()
+            assert cell("javascript", "const x = await Promise.resolve(41); x + 1", t.path(), token, 30).text == "42\n"
+            let failed = cell("javascript", "\nthrow new Error('no')", t.path(), token, 30)
+            assert failed.is_error && failed.text.contains("Error: no")
+            let looped = cell("javascript", "while (true) {}", t.path(), token, 1)
+            assert looped.is_error && looped.text.ends_with("[interrupted after 1 s]")
+            let imported = cell("javascript", "const { existsSync } = await import('node:fs'); [existsSync('/'), x, \"import('a')\"].join()", t.path(), token, 30)
+            assert imported.text == "true,41,import('a')\n"
+        }
+    }
+}
+
+test "cancelling a cell returns at once, and output streams while it runs" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-eval")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let token = source.token()
+            let updates: std.sync.Channel<str> = std.sync.Channel.new(16)
+            let progress = updates.sink()
+            let dir = t.path().clone()
+            let (out, first) = all {
+                run_process_tool("eval", r#"{"language":"python","code":"import time\nprint('tick')\ntime.sleep(60)"}"#, dir, token, progress),
+                {
+                    let first = match updates.recv_timeout(10 * SECOND) {
+                        .Ok(text) => text
+                        .Err(_) => ""
+                    }
+                    token.cancel()
+                    first
+                },
+            }
+            assert first == "tick\n"
+            assert out is .Some(out) && out.text.contains("[interrupted by the user]")
+            progress.release()
+            updates.release()
+        }
+    }
+}
+
+test "a JavaScript cell drives a page in Chrome" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-eval")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let token = source.token()
+            let page = "data:text/html,<input id=name value=old><button onclick=\\\"alert(1);out.textContent='hi '+document.getElementById('name').value+confirm('sure?')\\\">go</button><p id=out>none</p>"
+            let opened = cell("javascript", "const tab = await browser.open(\"$page\")", t.path(), token, 30)
+            // Not every machine that runs the tests has Chrome.
+            if opened.text.contains("isn't installed") { return }
+            assert !opened.is_error
+            assert cell("javascript", "await tab.fill('input', 'new'); await tab.click('button'); await tab.text('p')", t.path(), token, 30).text == "hi newfalse\n"
+            // Interrupting a cell leaves the page open.
+            let looped = cell("javascript", "await tab.waitFor('.never', 60000)", t.path(), token, 1)
+            assert looped.is_error && looped.text.ends_with("[interrupted after 1 s]")
+            assert cell("javascript", "await tab.evaluate((a, b) => a + b, 40, 2)", t.path(), token, 30).text == "42\n"
+            assert cell("javascript", "(await tab.screenshot()).endsWith('page-1.png')", t.path(), token, 30).text == "true\n"
+        }
+    }
+}

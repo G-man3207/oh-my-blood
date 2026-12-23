@@ -1,0 +1,199 @@
+/// OpenAI Responses, spoken by OpenAI, by the ChatGPT sign-in's Codex backend and by xAI.
+namespace omb.llm
+
+/// Encodes a request for `POST /responses`.
+pub fn responses_body(req: Request) -> str {
+    let m: view Model = req.model
+    let codex = m.provider == "openai-codex"
+    // An API key uses `xai`, a sign-in `xai-oauth`; the protocol is the same.
+    let xai = m.provider is "xai" | "xai-oauth"
+    let b = std.bytes.Bytes.new()
+    b.push_str(r#"{"stream":true,"store":false"#)
+    push_field(mut b, "model", m.id)
+    push_field(mut b, "prompt_cache_key", req.session_id)
+    // The Codex backend refuses an output limit.
+    if !codex {
+        b.push_str(",\"max_output_tokens\":")
+        b.push_u64(m.max_tokens)
+    }
+    let effort = effort_for(m, req.effort)
+    if effort is .Some(e) {
+        b.push_str(r#","reasoning":{"effort":""#)
+        b.push_str(effort_name(e))
+        // xAI has no summary setting.
+        b.push_str(if xai { "\"}" } else { r#"","summary":"auto"}"# })
+    }
+    // A model that doesn't reason refuses this, except on xAI, whose Groks may reason without an effort setting.
+    if xai || effort is .Some(_) { b.push_str(r#","include":["reasoning.encrypted_content"]"#) }
+    if req.tools.len() > 0 {
+        b.push_str(",\"tools\":[")
+        for i in 0..req.tools.len() {
+            let t: view ToolSpec = req.tools[i]
+            if i > 0 { b.push_byte(',') }
+            b.push_str(r#"{"type":"function","strict":false,"parameters":"#)
+            b.push_str(t.schema)
+            push_field(mut b, "name", t.name)
+            push_field(mut b, "description", t.description)
+            b.push_byte('}')
+        }
+        b.push_byte(']')
+    }
+    // Codex requires `instructions`; newer OpenAI models can't cache them, so the rest get a message.
+    if codex { push_field(mut b, "instructions", req.system) }
+    b.push_str(",\"input\":[")
+    let empty = b.len()
+    if !codex && !req.system.is_empty() {
+        b.push_str(r#"{"role":"system""#)
+        push_field(mut b, "content", req.system)
+        b.push_byte('}')
+    }
+    for msg in req.messages {
+        if msg.role is .User { push_user_items(mut b, m, msg, empty) } else { push_assistant_items(mut b, m, msg, empty) }
+    }
+    b.push_str("]}")
+    b.to_str() ?? ""
+}
+
+priv fn push_user_items(mut b: std.bytes.Bytes, m: Model, msg: Message, empty: u64) {
+    for p in msg.parts {
+        if p is .ToolResult { id, text, .. } {
+            if b.len() > empty { b.push_byte(',') }
+            b.push_str(r#"{"type":"function_call_output""#)
+            push_field(mut b, "call_id", id)
+            push_field(mut b, "output", text)
+            b.push_byte('}')
+        }
+    }
+    let start = b.len()
+    if start > empty { b.push_byte(',') }
+    b.push_str(r#"{"type":"message","role":"user","content":["#)
+    let none = b.len()
+    for p in msg.parts {
+        if p is .ToolResult { .. } { continue }
+        if b.len() > none { b.push_byte(',') }
+        if p is .Image { mime, data } && m.images {
+            b.push_str(r#"{"type":"input_image""#)
+            push_field(mut b, "image_url", "data:$mime;base64,$data")
+        } else {
+            b.push_str(r#"{"type":"input_text""#)
+            push_field(mut b, "text", if p is .Text(t) { t } else { IMAGE_OMITTED })
+        }
+        b.push_byte('}')
+    }
+    if b.len() == none { b.truncate(start) } else { b.push_str("]}") }
+}
+
+priv fn push_assistant_items(mut b: std.bytes.Bytes, m: Model, msg: Message, empty: u64) {
+    for p in msg.parts {
+        let comma = if b.len() > empty { "," } else { "" }
+        match p {
+            .Text(text) => {
+                b.push_str(comma)
+                b.push_str(r#"{"type":"message","role":"assistant","content":[{"type":"output_text""#)
+                push_field(mut b, "text", text)
+                b.push_str("}]}")
+            },
+            .Thinking { signature, .. } => {
+                let item = proof_for(signature, m.provider) ?? ""
+                if is_object(item) {
+                    b.push_str(comma)
+                    b.push_str(item)
+                }
+            },
+            .ToolCall { id, name, args } => {
+                b.push_str(comma)
+                b.push_str(r#"{"type":"function_call""#)
+                push_field(mut b, "call_id", id)
+                push_field(mut b, "name", name)
+                push_field(mut b, "arguments", valid_args(args))
+                b.push_byte('}')
+            },
+            .Image { .. } | .ToolResult { .. } => (),
+        }
+    }
+}
+
+/// Reads one event into `d`, adding what it brought to `out`. True after the reply's last event.
+pub fn responses_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
+    try {
+        openai_event(mut d, data, mut out)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_event(at, expected),
+        e => fail e,
+    }
+}
+
+priv fn openai_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error, std.json.Bad } {
+    let ev = std.json.Cursor.new(data)
+    let kind = ev.str_or("type", "")?
+    let key = ev.u64_or("output_index", 0)?
+    if kind == "response.output_text.delta" || kind == "response.refusal.delta" {
+        add_text(mut d, key, ev.field("delta")?.as_str()?, mut out)
+    } else if kind == "response.reasoning_summary_text.delta" || kind == "response.reasoning_text.delta" {
+        add_thinking(mut d, key, ev.field("delta")?.as_str()?, mut out)
+    } else if kind == "response.reasoning_summary_part.added" {
+        let i = open_block(mut d, key, .Thinking)
+        if !d.blocks[i].text.is_empty() { add_thinking(mut d, key, "\n\n", mut out) }
+    } else if kind == "response.function_call_arguments.delta" {
+        add_args(mut d, key, ev.field("delta")?.as_str()?, mut out)
+    } else if kind == "response.output_item.added" || kind == "response.output_item.done" {
+        let item = ev.field("item")?
+        let what = item.str_or("type", "")?
+        let done = kind == "response.output_item.done"
+        if what == "function_call" {
+            if find_block(d, key, .Tool) == d.blocks.len() {
+                open_tool(mut d, key, item.field("call_id")?.as_str()?, item.field("name")?.as_str()?, mut out)
+            }
+            // xAI sends the arguments whole, without deltas.
+            let i = find_block(d, key, .Tool)
+            if done && d.blocks[i].text.is_empty() { add_args(mut d, key, item.str_or("arguments", "")?, mut out) }
+        } else if what == "reasoning" {
+            let i = open_block(mut d, key, .Thinking)
+            if done { d.blocks[i].signature = replayable(d.provider, item)? }
+        }
+    } else if kind == "response.completed" || kind == "response.incomplete" || kind == "response.done" {
+        let r = ev.field("response")?
+        if r.opt_field("usage")? is .Some(u) { d.usage = openai_usage(u, "input_tokens", "output_tokens", "input_tokens_details")? }
+        let status = r.str_or("status", "completed")?
+        if status == "failed" || status == "cancelled" { fail error_from(0, std.bytes.to_str(r.raw()?) ?? "") }
+        if status == "incomplete" {
+            let reason = if r.opt_field("incomplete_details")? is .Some(why) { why.str_or("reason", "")? } else { "" }
+            d.stop = if reason == "content_filter" { .Refusal } else { .MaxTokens }
+        }
+        d.complete = true
+        return true
+    } else if kind == "response.failed" {
+        fail error_from(0, std.bytes.to_str(ev.field("response")?.raw()?) ?? "")
+    } else if kind == "error" {
+        fail error_from(0, data)
+    }
+    false
+}
+
+/// The reasoning item to send back next turn, without the server-side id that `store: false` leaves dangling.
+priv fn replayable(provider: str, item: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(proof) = item.opt_str("encrypted_content")? else { return "" }
+    let b = std.bytes.Bytes.new()
+    b.push_str(r#"{"type":"reasoning","summary":"#)
+    if item.opt_field("summary")? is .Some(s) { b.push_bytes(s.raw()?) } else { b.push_str("[]") }
+    push_field(mut b, "encrypted_content", proof)
+    b.push_byte('}')
+    sign(provider, b.to_str() ?? "")
+}
+
+/// OpenAI counts cached tokens inside its input total; `Usage` keeps them apart.
+priv fn openai_usage(u: std.json.Cursor, input: str, output: str, details: str) -> Usage fails { std.json.Bad } {
+    let read: u64 = u.opt_u64("prompt_cache_hit_tokens")? ?? 0
+    let write: u64 = 0
+    if u.opt_field(details)? is .Some(more) {
+        read = more.opt_u64("cached_tokens")? ?? read
+        write = more.opt_u64("cache_write_tokens")? ?? 0
+    }
+    let total = u.opt_u64(input)? ?? 0
+    Usage {
+        input: total.saturating_sub(read).saturating_sub(write)
+        output: u.opt_u64(output)? ?? 0
+        cache_read: read
+        cache_write: write
+    }
+}

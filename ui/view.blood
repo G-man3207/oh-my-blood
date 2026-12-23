@@ -1,0 +1,310 @@
+/// Layout, drawing and the terminal loop.
+namespace omb.ui
+
+/// Widest a line of the transcript gets, so that prose stays readable.
+priv const MEASURE: u64 = 100
+
+/// Fits everything to the terminal. Drawing only reads what this worked out.
+pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
+    a.now = now
+    let cols = rt.cols.to_u64()
+    let rows = rt.rows.to_u64()
+    a.palette = Palette { light: rt.mode is .Light, depth: rt.caps.color }
+    a.fades = a.start.motion && rt.caps.color is .Truecolor
+    // A terminal with 16 colours is most likely the Linux console, whose font has no Braille.
+    a.ascii = rt.caps.glyphs is .Ascii || rt.caps.color is .C16
+    let f = Format { width: std.num.clamp(cols.saturating_sub(4), 1, MEASURE), method: rt.caps.width_method }
+    if f.width != a.format.width || f.method != a.format.method {
+        a.format = f
+        for e in mut a.entries { e.reset() }
+    }
+
+    a.box = a.composer.wrapped(cols.saturating_sub(3), f.method)
+    a.box_rows = std.num.clamp(a.box.rows, 1, std.num.max(rows / 3, 1))
+    a.airy = rows >= 10
+    a.menu_rows = std.num.min(a.choices.len(), std.num.clamp(rows / 3, 1, MENU_ROWS))
+    let gaps: u64 = if !a.airy { 0 } else if a.menu_rows > 0 { 3 } else { 2 }
+    a.view_rows = rows.saturating_sub(1 + a.box_rows + a.menu_rows + gaps)
+
+    for i in 0..a.entries.len() {
+        if a.entries[i].stale {
+            a.entries[i].lay_out(a.expanded, f)
+            let _ = a.list.set_height(i, (a.entries[i].rows() + a.gap_before(i)).to_i64())
+        }
+    }
+
+    let state = if a.asking() { "omb · question" } else if a.since is .Some(_) { "omb · working" } else { "omb" }
+    let title = "$state · ${a.start.folder}"
+    if title != a.title {
+        rt.set_title(title)
+        a.title = title
+    }
+}
+
+/// A blank row between entries, except inside a run of tool calls.
+priv fn App.gap_before(a: App, i: u64) -> u64 {
+    if i == 0 || (a.entries[i].kind is .Tool && a.entries[i - 1].kind is .Tool) { 0 } else { 1 }
+}
+
+/// Prepares, draws and encodes one frame.
+pub fn App.frame(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
+    a.prepare(mut rt, now)
+    let _ = rt.render(now) { mut v => a.draw(mut v) }
+    a.drawn = now
+    a.dirty = false
+}
+
+priv const ROW: tui.TextOptions = tui.TextOptions { width: .Fill, height: .Fixed { cells: 1 } }
+
+pub fn App.draw(a: App, mut v: tui.View<Msg>) {
+    let page = v.open_col(tui.Box.fill())
+    let view = v.open_col(tui.Box { width: .Fill, height: tui.Sizing.fixed(a.view_rows.to_u16()), clip: true })
+    if a.entries.is_empty() { a.draw_intro(mut v) } else { a.draw_transcript(mut v) }
+    v.end(move view)
+    if a.airy { blank(mut v) }
+    if a.menu_rows > 0 {
+        a.draw_menu(mut v)
+        if a.airy { blank(mut v) }
+    }
+    a.draw_composer(mut v)
+    if a.airy { blank(mut v) }
+    a.draw_status(mut v)
+    v.end(move page)
+}
+
+priv fn blank(mut v: tui.View<Msg>) { v.spacer(.Fill, tui.Sizing.fixed(1)) }
+
+priv fn App.ink(a: App, hue: Hue) -> tui.Style { a.palette.style(Ink { hue }, 255) }
+
+priv fn App.draw_intro(a: App, mut v: tui.View<Msg>) {
+    v.rich(ROW) { mut v => v.span("  oh my blood", a.palette.style(Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }, 255)) }
+    v.rich(ROW) { mut v => v.span("  / commands   esc stop   ctrl-o expand   ctrl-c twice to quit", a.ink(.Faint)) }
+}
+
+priv fn App.draw_transcript(a: App, mut v: tui.View<Msg>) {
+    let shown = a.list.visible_range(a.view_rows.to_i64(), 0)
+    let y = shown.first_y - shown.offset_y
+    let rows = a.view_rows.to_i64()
+    for i in shown.first..shown.end {
+        let gap = a.gap_before(i)
+        let height = a.entries[i].rows() + gap
+        let hidden = if y < 0 { (-y).to_u64() } else { 0 }
+        for k in hidden..height {
+            if y + k.to_i64() >= rows { break }
+            if k < gap { blank(mut v) } else { a.draw_row(mut v, i, k - gap) }
+        }
+        y += height.to_i64()
+    }
+}
+
+priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64) {
+    let g = v.open_rich(ROW)
+    let settled = a.entries[i].doc.rows.len()
+    if a.entries[i].kind is .User && row == 0 { v.span("› ", a.ink(.Red)) } else { v.span("  ") }
+    if row < settled {
+        a.draw_runs(mut v, i, a.entries[i].doc, row, a.entries[i].tail.text.len())
+    } else {
+        a.draw_runs(mut v, i, a.entries[i].tail, row - settled, 0)
+    }
+    v.end_rich(move g)
+}
+
+/// `after` is how much text the entry has below this `Doc`.
+priv fn App.draw_runs(a: App, mut v: tui.View<Msg>, i: u64, d: Doc, row: u64, after: u64) {
+    let from = d.row_start(row)
+    let at = from.text
+    let whole = a.strength(a.entries[i].at)
+    let streaming = a.fades && i == a.arriving && a.now < a.fade_until
+    for r in from.runs..d.rows[row].runs {
+        let run = d.runs[r]
+        while at < run.end {
+            let to = run.end
+            let alpha = whole
+            if streaming {
+                let (level, bytes) = a.arrival_strength(after + d.text.len() - at)
+                let cut = std.text.floor_char_boundary(d.text, std.num.min(at + bytes, run.end))
+                if cut > at { to = cut }
+                alpha = std.num.min(alpha, level)
+            }
+            v.span(d.text[at..to], a.palette.style(run.ink, alpha))
+            at = to
+        }
+    }
+}
+
+/// How far something that changed at `at` has faded in, eased out.
+priv fn App.strength(a: App, at: u64) -> u8 {
+    let age = a.now.saturating_sub(at)
+    if !a.fades || age >= FADE { return 255 }
+    let left = 255 - age * 255 / FADE
+    (255 - left * left / 255).to_u8()
+}
+
+/// The strength of the text that starts `left` bytes before the end, and for how many bytes it holds.
+/// Markdown marks are not drawn, so counting back from the end is close enough for a fade.
+priv fn App.arrival_strength(a: App, left: u64) -> (u8, u64) {
+    let newer: u64 = 0
+    for back in 1..=a.arrivals.len() {
+        let x = a.arrivals[a.arrivals.len() - back]
+        if left <= newer + x.bytes { return (a.strength(x.at), left - newer) }
+        newer += x.bytes
+    }
+    (255, left - newer)
+}
+
+priv fn App.draw_menu(a: App, mut v: tui.View<Msg>) {
+    let first = if a.selected >= a.menu_rows { a.selected + 1 - a.menu_rows } else { 0 }
+    let wide: u64 = 0
+    for c in a.choices { wide = std.num.max(wide, ui.tokens.str_width_with(c.label, a.format.method)) }
+    for i in first..std.num.min(first + a.menu_rows, a.choices.len()) {
+        let g = v.open_rich(ROW)
+        v.span("  ${a.choices[i].label}", a.ink(if i == a.selected { .Red } else { .Soft }))
+        if !a.choices[i].note.is_empty() {
+            v.span(" ".repeat(wide + 3 - ui.tokens.str_width_with(a.choices[i].label, a.format.method)))
+            v.span(a.choices[i].note, a.ink(.Faint))
+        }
+        v.end_rich(move g)
+    }
+}
+
+priv fn App.draw_composer(a: App, mut v: tui.View<Msg>) {
+    let height = tui.Sizing.fixed(a.box_rows.to_u16())
+    let row = v.open_row(tui.Box { width: .Fill, height })
+    v.text("› ", tui.TextOptions { width: tui.Sizing.fixed(2), ..a.ink(.Red).to_text() })
+    let empty = a.composer.input.is_empty()
+    let hint = if a.asking() { "type an answer" } else if a.picking is .Model { "filter models" } else if a.picking is .Effort { .. } { "choose an effort" } else { "" }
+    v.input_box("prompt", if empty { hint } else { a.box.text }, tui.InputOptions {
+        height
+        foreground: a.palette.color(.Text)
+        placeholder_color: a.palette.color(.Faint)
+        cursor_col: a.box.caret_col.to_u32()
+        cursor_row: a.box.caret_row.to_u32()
+        scroll_y: (a.box.caret_row + 1).saturating_sub(a.box_rows).to_u32()
+        multiline: true
+        is_placeholder: empty
+    })
+    v.end(move row)
+}
+
+priv fn App.draw_status(a: App, mut v: tui.View<Msg>) {
+    let right = ""
+    if a.quit_until > a.now {
+        right = "ctrl-c again to quit"
+    } else if a.busy() && a.since is .Some(since) {
+        right = elapsed(a.now.saturating_sub(since) / SECOND)
+    }
+    let width = v.cols.to_u64()
+    let taken = if right.is_empty() { 0 } else { ui.tokens.str_width_with(right, a.format.method) + 5 }
+    let parts = a.status_parts()
+    let first: u64 = 0
+    let room = width.saturating_sub(taken + 4)
+    while first + 1 < parts.len() && parts_width(parts[first..], a.format.method) > room { first += 1 }
+
+    let row = v.open_row(tui.Box { width: .Fill, height: tui.Sizing.fixed(1) })
+    let left = v.open_rich(ROW)
+    v.span("  ")
+    for i in first..parts.len() {
+        if i > first { v.span("  ") }
+        v.span(parts[i].0, a.ink(parts[i].1))
+    }
+    v.end_rich(move left)
+    if !right.is_empty() {
+        let g = v.open_rich(tui.TextOptions { height: tui.Sizing.fixed(1) })
+        if a.quit_until <= a.now && a.since is .Some(since) { a.draw_drop(mut v, a.now.saturating_sub(since) / MS) }
+        v.span("$right  ", a.ink(.Faint))
+        v.end_rich(move g)
+    }
+    v.end(move row)
+}
+
+priv fn App.draw_drop(a: App, mut v: tui.View<Msg>, ms: u64) {
+    let red = Ink { hue: .Red }
+    if !a.start.motion {
+        v.span(if a.ascii { "* " } else { "• " }, a.palette.style(red, 255))
+        return
+    }
+    let (i, _) = drop_step(ms)
+    v.span(if a.ascii { DROP[i].1 } else { DROP[i].0 }, a.palette.style(red, DROP[i].3))
+    v.span(" ")
+}
+
+priv fn parts_width(parts: [(str, Hue)], method: ui.tokens.WidthMethod) -> u64 {
+    let total: u64 = 0
+    for p in parts { total += ui.tokens.str_width_with(p.0, method) + 2 }
+    total
+}
+
+/// Folder, branch, model with effort, and how full the context is; a narrow terminal drops the first ones.
+priv fn App.status_parts(a: App) -> Vec<(str, Hue)> {
+    let out: Vec<(str, Hue)> = [(a.start.folder.clone(), Hue.Soft)]
+    if !a.start.branch.is_empty() { out.push((a.start.branch.clone(), .Faint)) }
+    let model = model_name(a.start.model)
+    if !(a.start.effort is .Off) { model.push(" ${effort_name(a.start.effort)}") }
+    out.push((move model, .Soft))
+    if a.used > 0 && a.start.model.context_window > 0 {
+        out.push(("${std.num.min(a.used * 100 / a.start.model.context_window, 100)}%", .Faint))
+    }
+    out
+}
+
+/// Runs the interface until the user quits (0) or the terminal is lost (1). The caller keeps every
+/// handle, and calls `wake` after each message it puts in `inbox`.
+pub fn run(inbox: std.sync.Channel<Msg>, commands: std.sync.Sink<omb.agent.Command>, wake: terminal.WakeChannel, move start: Start) -> u8
+    needs { std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let config = tui.RunConfig {}
+    let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
+    // Following the terminal's own background means never painting one.
+    rt.set_ground_follow(true)
+    let host = tui.open_host(config)
+    let size = host.size()
+    if size.ws_col > 0 && size.ws_row > 0 {
+        rt.resize(size.ws_col, size.ws_row)
+        rt.note_host_size(size)
+    }
+    let a = App.new(move start)
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = []
+    while host.is_tty() && !a.quit {
+        a.now = host.now()
+        let more = a.receive(inbox)
+        send_all(commands, mut a)
+        if rt.is_dirty() { a.dirty = true }
+        let due = a.next_frame()
+        if due > 0 && due <= a.now {
+            a.frame(mut rt, a.now)
+            if !rt.flush(mut host) { break }
+            due = a.next_frame()
+        }
+        let ready = rt.poll_host(mut host, wake, if more { 1 } else { rt.keys.wait_deadline(due) }, mut scratch)
+        if ready < 0 { break }
+        a.now = host.now()
+        events.clear()
+        rt.step_bytes(b"", a.now, mut events)
+        host.sync_input_deadline(rt.keys.deadline)
+        for ev in events {
+            // Keys and the mouse are ours; the runtime wants the rest: size, colours, capabilities.
+            if !(ev is .Key { .. } | .Mouse { .. } | .Paste { .. }) { let _ = rt.route_event(ev) }
+            a.on_event(ev, rt.rx.view_of())
+            if a.quit { break }
+        }
+        send_all(commands, mut a)
+    }
+    if !a.quit { let _ = commands.send(.Quit) }
+    let closed = terminal.Host.close(move host)
+    if a.quit && closed == 0 { 0 } else { 1 }
+}
+
+/// Takes what the agent has sent; true when there may be more.
+priv fn App.receive(mut a: App, inbox: std.sync.Channel<Msg>) -> bool {
+    for _ in 0..1024 {
+        match move inbox.try_recv() {
+            .Ok(msg) => a.on_msg(msg)
+            .Err(_) => return false
+        }
+    }
+    true
+}
+
+priv fn send_all(commands: std.sync.Sink<omb.agent.Command>, mut a: App) {
+    for c in std.mem.take(mut a.out) { let _ = commands.send(c.clone()) }
+}

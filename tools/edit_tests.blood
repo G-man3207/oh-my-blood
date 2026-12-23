@@ -1,0 +1,114 @@
+namespace omb.tools
+
+priv fn edit_with(mut snaps: Snapshots, input: str) -> Output needs { std.sys.Fs } {
+    call_tool(mut snaps, "edit", [("input", input.clone())])
+}
+
+test "every hunk counts lines in the file as read, in any order" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", "1\n2\n3\n4\n5\n6\n")?
+        let tag = tag_of(mut snaps, "a")
+        let out = edit_with(mut snaps, "[a#$tag]\nPUT >$:\n+end\nPUT 5.=5:\n+five\n+more\nCUT 2.=3\nPUT <5:\n+before\n\n+gap\nPUT <1:\n+top\nPUT >4:\n+after four\n")
+        assert std.sys.Fs.read_text("/w/a")? == "top\n1\n4\nbefore\n\ngap\nafter four\nfive\nmore\n6\nend\n"
+        assert out.text == "[a#${tag_of(mut snaps, "a")}] 11 lines\n"
+        assert out.diff.contains("-2\n-3\n") && out.diff.contains("+five\n")
+    }
+}
+
+test "a stale tag changes nothing and shows the current lines" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", "1\n2\n3\n")?
+        let tag = tag_of(mut snaps, "a")
+        put_file("/w/a", "0\n1\n2\n3\n")?
+        let out = edit_with(mut snaps, "[a#$tag]\nPUT 2.=2:\n+two")
+        assert out.is_error && out.text.contains("]\n1:0\n2:1\n3:2\n4:3\n")
+        assert std.sys.Fs.read_text("/w/a")? == "0\n1\n2\n3\n"
+        // The tag it shows is good for another try.
+        assert !edit_with(mut snaps, "[a#${tag_of(mut snaps, "a")}]\nPUT 3.=3:\n+two").is_error
+        assert std.sys.Fs.read_text("/w/a")? == "0\n1\ntwo\n3\n"
+        // Nor does a tag work on a file nobody read.
+        put_file("/w/b", "")?
+        assert edit_with(mut snaps, "[b#0000]\nPUT 99.=99:\n+x").is_error
+        assert std.sys.Fs.read_text("/w/b")? == ""
+    }
+}
+
+test "one bad section changes no file" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", "1\n2\n")?
+        put_file("/w/b", "1\n2\n")?
+        let a = tag_of(mut snaps, "a")
+        let b = tag_of(mut snaps, "b")
+        for bad in [
+            "PUT 3.=3:\n+x"
+            "PUT 18446744073709551614.=18446744073709551615:\n+x"
+            "PUT 2.=1:\n+x"
+            "PUT 1.=2:\n+x\nPUT >1:\n+y"
+            "PUT 1.=1:\nx"
+            "PUT 1.=1:"
+            "PUT 1*:\n+x"
+            "PUT >1 @none"
+            "PUT >2"
+            "REM\nPUT 1.=1:\n+x"
+            "MV a"
+        ] {
+            let out = edit_with(mut snaps, "[a#$a]\nPUT 1.=1:\n+changed\n[b#$b]\n$bad\n")
+            assert out.is_error
+        }
+        assert std.sys.Fs.read_text("/w/a")? == "1\n2\n"
+        assert std.sys.Fs.read_text("/w/b")? == "1\n2\n"
+        assert edit_with(mut snaps, "[b#$b]\nCUT 1*").text.contains("range")
+    }
+}
+
+test "line endings, a BOM and a missing final newline survive" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/crlf", "\u{feff}1\r\n2\r\n3")?
+        let tag = tag_of(mut snaps, "crlf")
+        assert !edit_with(mut snaps, "[crlf#$tag]\r\nPUT 1.=1:\r\n+one\r\n+more\r\nPUT >3:\r\n+four\r\n").is_error
+        assert std.sys.Fs.read_text("/w/crlf")? == "\u{feff}one\r\nmore\r\n2\r\n3\r\nfour"
+        put_file("/w/lf", "1\n2")?
+        assert !edit_with(mut snaps, "[lf#${tag_of(mut snaps, "lf")}]\nPUT 2.=2:\n+two").is_error
+        assert std.sys.Fs.read_text("/w/lf")? == "1\ntwo"
+        put_file("/w/empty", "")?
+        assert !edit_with(mut snaps, "[empty#${tag_of(mut snaps, "empty")}]\nPUT <1:\n+x").is_error
+        assert std.sys.Fs.read_text("/w/empty")? == "x\n"
+    }
+}
+
+test "lines move between files and between edits" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", "1\n2\n3\n")?
+        put_file("/w/b", "x\r\n")?
+        let a = tag_of(mut snaps, "a")
+        let b = tag_of(mut snaps, "b")
+        assert !edit_with(mut snaps, "[a#$a]\nCUT 1.=2 @keep\nCUT 3.=3\n[b#$b]\nPUT >1 @keep\nPUT <1\n").is_error
+        assert std.sys.Fs.read_text("/w/a")? == ""
+        assert std.sys.Fs.read_text("/w/b")? == "3\r\nx\r\n1\r\n2\r\n"
+        assert !edit_with(mut snaps, "[a#${tag_of(mut snaps, "a")}]\nPUT >$ @keep").is_error
+        assert std.sys.Fs.read_text("/w/a")? == "1\n2\n"
+        // Which of two unnamed cuts to paste would be a guess.
+        assert edit_with(mut snaps, "[a#${tag_of(mut snaps, "a")}]\nCUT 1.=1\nCUT 2.=2\nPUT >2").is_error
+    }
+}
+
+test "files are deleted and moved, never onto another file" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", "1\n")?
+        put_file("/w/b", "2\n")?
+        let a = tag_of(mut snaps, "a")
+        let b = tag_of(mut snaps, "b")
+        assert edit_with(mut snaps, "[a#$a]\nMV b").is_error
+        assert edit_with(mut snaps, "[a#$a]\nMV c\n[b#$b]\nMV ./c").is_error
+        let out = edit_with(mut snaps, "[a#$a]\nPUT 1.=1:\n+one\nMV new/c\n[b#$b]\nREM")
+        assert !out.is_error && out.text.contains("[new/c#")
+        assert std.sys.Fs.read_text("/w/new/c")? == "one\n"
+        assert !std.sys.Fs.exists("/w/a")? && !std.sys.Fs.exists("/w/b")?
+    }
+}

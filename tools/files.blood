@@ -1,0 +1,190 @@
+/// The file tools as the model sees them, and the file access they share.
+namespace omb.tools
+
+/// Larger files are refused, not read into memory.
+priv const MAX_FILE: u64 = 16_777_216
+/// The most text one call shows, in bytes.
+priv const MAX_SHOWN: u64 = 40_000
+/// The most of one numbered line a call shows, in bytes.
+priv const MAX_LINE: u64 = 1_000
+
+/// Why a file tool refused, worded for the model.
+priv struct FileError { message: str }
+
+priv struct Snapshot { tag: str, text: str }
+
+/// Each file as the model last saw it, and what its edits cut into named registers.
+pub struct Snapshots {
+    /// By absolute path.
+    priv files: Map<str, Snapshot>
+    priv registers: Map<str, Vec<str>>
+}
+
+pub fn Snapshots.new() -> Snapshots { Snapshots { files: Map.new(), registers: Map.new() } }
+
+/// Remembers `text` as what the model has seen of `path`, and returns its tag.
+priv fn take_snapshot(mut snaps: Snapshots, path: str, text: str) -> str {
+    let hash = std.hash.crc32(text) & 0xffff
+    if snaps.files.get_view(path) is .Some(old) {
+        if old.text == text { return old.tag.clone() }
+        // Two versions of a file must not share a tag, or a stale edit would pass as current.
+        if old.tag == snapshot_tag(hash) { hash ^= 1 }
+    }
+    let tag = snapshot_tag(hash)
+    snaps.files.insert(path.clone(), Snapshot { tag: tag.clone(), text: text.clone() })
+    tag
+}
+
+priv fn snapshot_tag(hash: u32) -> str { std.text.fmt_hex_u64_upper(hash.to_u64(), 4) }
+
+/// The absolute path behind `path`, with symbolic links followed so a save keeps them.
+priv fn locate_file(cwd: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.resolve(std.path.join(cwd, path))?
+}
+
+priv fn load_bytes(path: str, shown: str) -> std.bytes.Bytes
+    needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    if st.kind is .Dir { fail FileError { message: "$shown is a directory." } }
+    if !(st.kind is .File) { fail FileError { message: "$shown is not a regular file." } }
+    if st.len > MAX_FILE {
+        fail FileError { message: "$shown is ${st.len} bytes, too large for this tool. Use bash to look at part of it." }
+    }
+    std.sys.Fs.read_regular_bounded(path, MAX_FILE)?
+}
+
+/// `.None` when the bytes are not text.
+priv fn text_of(move bytes: std.bytes.Bytes) -> Option<str> {
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { return .None }
+    try { Option.Some(std.bytes.Bytes.into_str(move bytes)?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn load_text(path: str, shown: str) -> str needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
+    let .Some(text) = text_of(load_bytes(path, shown)?) else {
+        fail FileError { message: "$shown is a binary file, not UTF-8 text." }
+    }
+    text
+}
+
+/// Replaces `path` through a temp file and a rename, making its parent folders.
+priv fn save_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? {
+        // `write` keeps the file's mode, but would make a new file private.
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+        return
+    }
+    make_parent(path)?
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+priv fn make_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.path.parent(path)).ok() is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+}
+
+priv fn unified_diff(old: str, new: str, from: str, to: str) -> str {
+    std.bytes.Bytes.into_str_lossy(diff.format_unified(old, new, from, to, 3))
+}
+
+/// Where each line of `text` starts, after any BOM, and then where the last one ends.
+priv fn line_starts(text: str) -> Vec<u64> {
+    let at: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    let starts = [at]
+    while at < text.len() {
+        at = std.num.min(std.bytes.find_byte(text, at, text.len(), '\n') + 1, text.len())
+        starts.push(at)
+    }
+    starts
+}
+
+/// Line `n` of `text`, counted from 1, without its line ending.
+priv fn line_at(text: str, starts: Vec<u64>, n: u64) -> view str {
+    let from = starts[n - 1]
+    let to = starts[n]
+    if to > from && text.byte(to - 1) == '\n' { to -= 1 }
+    if to > from && text.byte(to - 1) == '\r' { to -= 1 }
+    text[from..to]
+}
+
+/// Lines `from` to `to`, counted from 1, both included.
+@derive(Copy)
+priv struct LineSpan { from: u64, to: u64 }
+
+/// Sorts `spans` and joins those that touch.
+priv fn join_spans(mut spans: Vec<LineSpan>) -> Vec<LineSpan> {
+    spans.sort_by { a, b => a.from.cmp(b.from) }
+    let out: Vec<LineSpan> = []
+    for s in spans {
+        let last = out.len()
+        if last > 0 && s.from <= out[last - 1].to + 1 {
+            out[last - 1].to = std.num.max(out[last - 1].to, s.to)
+        } else {
+            out.push(s)
+        }
+    }
+    out
+}
+
+/// Appends lines of `text` until `out` is full, and returns the spans that did not fit.
+priv fn push_lines(mut out: str, text: str, starts: Vec<u64>, spans: Vec<LineSpan>, raw: bool) -> Vec<LineSpan> {
+    let begin = out.len()
+    let widest = if raw { MAX_SHOWN } else { MAX_LINE }
+    for i in 0..spans.len() {
+        if i > 0 && !raw { out.push("…\n") }
+        for n in spans[i].from..=spans[i].to {
+            let line: view str = line_at(text, starts, n)
+            if out.len() > begin && out.len() - begin + std.num.min(line.len(), widest) > MAX_SHOWN {
+                let rest: Vec<LineSpan> = [LineSpan { from: n, to: spans[i].to }]
+                for j in i + 1..spans.len() { rest.push(spans[j]) }
+                return rest
+            }
+            if !raw {
+                out.push_u64(n)
+                out.push(":")
+            }
+            push_clipped(mut out, line, widest)
+            out.push("\n")
+        }
+    }
+    []
+}
+
+priv fn push_clipped(mut out: str, line: str, max: u64) {
+    if line.len() <= max {
+        out.push(line)
+        return
+    }
+    let end = line.floor_char_boundary(max)
+    out.push(line[..end])
+    out.push("… [${line.len() - end} more bytes]")
+}
+
+pub fn file_specs() -> Vec<omb.llm.ToolSpec> {
+    [
+        omb.llm.ToolSpec { name: "read", description: READ_DESCRIPTION, schema: READ_SCHEMA }
+        omb.llm.ToolSpec { name: "write", description: WRITE_DESCRIPTION, schema: WRITE_SCHEMA }
+        omb.llm.ToolSpec { name: "edit", description: EDIT_DESCRIPTION, schema: EDIT_SCHEMA }
+        omb.llm.ToolSpec { name: "grep", description: GREP_DESCRIPTION, schema: GREP_SCHEMA }
+        omb.llm.ToolSpec { name: "glob", description: GLOB_DESCRIPTION, schema: GLOB_SCHEMA }
+    ]
+}
+
+/// Runs the file tool `name`, or returns `.None` when there is none by that name.
+pub fn run_file_tool(name: str, args: str, cwd: str, mut snaps: Snapshots) -> Option<Output> needs { std.sys.Fs } {
+    let output = try {
+        match name {
+            "read" => run_read(std.json.decode<ReadArgs>(args)?, cwd, mut snaps)?
+            "write" => run_write(std.json.decode<WriteArgs>(args)?, cwd, mut snaps)?
+            "edit" => run_edit(std.json.decode<EditArgs>(args)?, cwd, mut snaps)?
+            "grep" => run_grep(std.json.decode<GrepArgs>(args)?, cwd, mut snaps)?
+            "glob" => run_glob(std.json.decode<GlobArgs>(args)?, cwd)?
+            _ => return .None
+        }
+    } catch {
+        FileError { message } => Output.error(message.clone())
+        std.sys.IoError { kind, path } => Output.error("$path: ${kind.message()}")
+        std.json.Bad { field, expected, .. } => Output.error(
+            "The arguments for $name are not valid: expected $expected at ${field ?? "the top level"}. Check them against the tool's schema.",
+        )
+    }
+    .Some(output)
+}

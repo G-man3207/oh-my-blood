@@ -1,0 +1,24 @@
+/// What every tool takes and returns.
+namespace omb.tools
+
+@derive(Eq, Show)
+pub struct Image {
+    pub mime: str
+    /// base64
+    pub data: str
+}
+
+@derive(Eq, Show)
+pub struct Output {
+    /// What the model reads.
+    pub text: str
+    pub is_error: bool = false
+    pub images: Vec<Image> = []
+    /// A unified diff for the UI, when the tool changed a file.
+    pub diff: str = ""
+}
+
+pub fn Output.ok(move text: str) -> Output { Output { text: move text } }
+
+/// A failure the model can read and act on.
+pub fn Output.error(move text: str) -> Output { Output { text: move text, is_error: true } }

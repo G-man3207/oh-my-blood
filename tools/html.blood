@@ -1,0 +1,610 @@
+/// Turns a web page into Markdown, without scripts, styles, navigation and hidden parts.
+/// Pages are untrusted: any input gives some text, in time that grows with its length.
+namespace omb.tools
+
+/// Browsers stop nesting here too, and it bounds what a hostile page can cost.
+priv const MAX_NESTING: u64 = 512
+priv const MAX_HREF: u64 = 2_048
+
+@derive(Copy, Eq)
+priv enum HtmlKind {
+    Inline
+    Code
+    Link
+    /// No content and no end tag.
+    Void
+    /// Skipped up to its end tag, whatever is inside.
+    Raw
+    Dropped
+    /// Starts a new line.
+    Block
+    /// Has a blank line around it.
+    Para
+    Heading
+    Quote
+    List
+    Item
+    Table
+    Row
+    Cell
+    Pre
+}
+
+priv fn html_kind(name: str) -> HtmlKind {
+    match name {
+        "a" => .Link
+        "code" | "kbd" | "samp" | "tt" => .Code
+        "br" | "hr" | "img" | "wbr" | "input" | "meta" | "link" | "base" | "area" | "col" | "embed" | "source" | "track" => .Void
+        "script" | "style" | "title" | "textarea" | "noscript" | "iframe" | "noembed" | "noframes" => .Raw
+        "nav" | "template" | "svg" | "select" | "datalist" | "object" | "audio" | "video" | "canvas" | "button" | "dialog" => .Dropped
+        "html" | "body" | "div" | "section" | "article" | "main" | "header" | "footer" | "aside" | "address" | "center" => .Block
+        "dt" | "dd" | "form" | "fieldset" | "legend" | "details" | "summary" | "figcaption" | "caption" => .Block
+        "p" | "figure" | "dl" => .Para
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => .Heading
+        "blockquote" => .Quote
+        "ul" | "ol" | "menu" => .List
+        "li" => .Item
+        "table" => .Table
+        "tr" => .Row
+        "td" | "th" => .Cell
+        "pre" => .Pre
+        _ => .Inline
+    }
+}
+
+priv fn is_inline(k: HtmlKind) -> bool { k is .Inline | .Code | .Link }
+
+priv struct HtmlTag {
+    name: str
+    self_closing: bool = false
+    hidden: bool = false
+    href: str = ""
+    class: str = ""
+    alt: str = ""
+    start: str = ""
+}
+
+/// An element whose end tag hasn't come yet.
+priv struct OpenElement {
+    name: str
+    kind: HtmlKind
+    dropped: bool
+    /// The writer's `prefix` and `lead` from before this element.
+    prefix: str = ""
+    lead: str = ""
+    /// The next item's number; 0 in a bulleted list.
+    number: u64 = 0
+    has_items: bool = false
+    /// Which table a table or cell belongs to; 0 when it isn't rendered as one.
+    table: u64 = 0
+}
+
+/// Writes text line by line, holding back breaks, spaces and markers until there is text to put after them.
+priv struct LineWriter {
+    out: str = ""
+    /// Owed before the next text: 1 for a new line, 2 for a blank line too.
+    breaks: u64 = 0
+    /// What the owed blank line starts with.
+    blank: str = ""
+    space: bool = false
+    /// Starts every line: quote marks and list indentation.
+    prefix: str = ""
+    /// Replaces `prefix` on the next line, to add a list marker or a heading's hashes.
+    lead: str = ""
+    /// Above 0 where a line break would end the construct: in headings and table cells.
+    flat: u64 = 0
+    link: str = ""
+    in_link: bool = false
+    wants_code: bool = false
+    in_code: bool = false
+}
+
+priv fn add_break(mut w: LineWriter, n: u64) {
+    if w.flat > 0 {
+        w.space = true
+        return
+    }
+    if !w.lead.is_empty() { return }
+    if w.breaks == 0 || w.prefix.len() < w.blank.len() { w.blank = w.prefix.clone() }
+    w.breaks = std.num.max(w.breaks, n)
+}
+
+priv fn end_code(mut w: LineWriter) {
+    if w.in_code { w.out.push("`") }
+    w.in_code = false
+    w.wants_code = false
+}
+
+priv fn end_link(mut w: LineWriter) {
+    if w.in_link { w.out.push("](${w.link})") }
+    w.in_link = false
+    w.link = ""
+}
+
+/// Writes what is owed before the next text.
+priv fn begin_text(mut w: LineWriter) {
+    if w.breaks > 0 || w.out.is_empty() {
+        if !w.out.is_empty() {
+            if w.in_code { end_code(mut w) }
+            if w.in_link { end_link(mut w) }
+            w.out.push("\n")
+            if w.breaks > 1 {
+                w.out.push(w.blank.trim_end())
+                w.out.push("\n")
+            }
+        }
+        w.out.push(if w.lead.is_empty() { w.prefix } else { w.lead })
+        w.lead = ""
+        w.breaks = 0
+    } else if w.space {
+        w.out.push(" ")
+    }
+    w.space = false
+    if !w.link.is_empty() && !w.in_link {
+        w.out.push("[")
+        w.in_link = true
+    }
+    if w.wants_code && !w.in_code {
+        w.out.push("`")
+        w.in_code = true
+    }
+}
+
+priv fn add_words(mut w: LineWriter, text: str) {
+    let n = text.len()
+    let at: u64 = 0
+    while at < n {
+        let from = at
+        while at < n && !std.text.is_ascii_space(text.byte(at)) { at += 1 }
+        if at > from {
+            begin_text(mut w)
+            let word: view str = text[from..at]
+            w.out.push(word)
+        }
+        if at < n {
+            w.space = true
+            at += 1
+        }
+    }
+}
+
+priv struct HtmlPage {
+    w: LineWriter = LineWriter {}
+    stack: Vec<OpenElement> = []
+    /// The writer around the open cell, which has its own.
+    outer: LineWriter = LineWriter {}
+    in_cell: bool = false
+    /// Counts tables; the open one has this number while `in_table` is set.
+    table: u64 = 0
+    in_table: bool = false
+    rows: Vec<Vec<str>> = []
+    cell_bytes: u64 = 0
+    in_pre: bool = false
+    pre: str = ""
+    lang: str = ""
+}
+
+/// Converts `src`, resolving links against `base`. Stops soon after `limit` bytes of output.
+priv fn html_to_markdown(src: str, base: std.url.Url, limit: u64) -> str {
+    let p = HtmlPage {}
+    let n = src.len()
+    let at: u64 = 0
+    while at < n && p.w.out.len() + p.outer.out.len() + p.cell_bytes + p.pre.len() <= limit {
+        let lt = std.text.find_byte_in(src, at, n, '<')
+        if lt > at { add_html_text(mut p, src[at..lt]) }
+        if lt == n { break }
+        let c: u8 = if lt + 1 < n { src.byte(lt + 1) } else { 0 }
+        let c2: u8 = if lt + 2 < n { src.byte(lt + 2) } else { 0 }
+        if std.text.is_ascii_alpha(c) {
+            at = lt + 1
+            let tag = read_html_tag(src, mut at)
+            if html_kind(tag.name) is .Raw {
+                at = std.text.find_fold_from(src, "</${tag.name}", at) ?? n
+            } else {
+                open_element(mut p, tag, base)
+            }
+        } else if c == '/' && std.text.is_ascii_alpha(c2) {
+            at = lt + 2
+            close_element(mut p, read_html_tag(src, mut at).name)
+        } else if c == '!' || c == '?' || c == '/' {
+            let ends = if c == '!' && c2 == '-' { "-->" } else { ">" }
+            at = (src.find_from(ends, lt + 2) ?? n) + ends.len()
+        } else {
+            add_html_text(mut p, "<")
+            at = lt + 1
+        }
+    }
+    close_down_to(mut p, 0)
+    std.mem.take(mut p.w.out)
+}
+
+/// Reads the tag whose name starts at `at`, and moves `at` past it.
+priv fn read_html_tag(src: str, mut at: u64) -> HtmlTag {
+    let n = src.len()
+    let tag = HtmlTag { name: std.text.ascii_lower_str(src[at..end_of_word(src, at)].clone()) }
+    at = end_of_word(src, at)
+    while at < n {
+        let c = src.byte(at)
+        if c == '>' {
+            at += 1
+            return tag
+        }
+        tag.self_closing = c == '/'
+        if ends_word(c) {
+            at += 1
+            continue
+        }
+        let name_at = at
+        at += 1
+        while at < n && src.byte(at) != '=' && !ends_word(src.byte(at)) { at += 1 }
+        let name = std.text.ascii_lower_str(src[name_at..at].clone())
+        skip_spaces(src, mut at)
+        if at == n || src.byte(at) != '=' {
+            set_attribute(mut tag, name, "")
+            continue
+        }
+        at += 1
+        skip_spaces(src, mut at)
+        if at == n { break }
+        let quote = src.byte(at)
+        if quote == '"' || quote == '\'' {
+            let end = std.text.find_byte_in(src, at + 1, n, quote)
+            set_attribute(mut tag, name, src[at + 1..end].clone())
+            at = std.num.min(end + 1, n)
+        } else {
+            let value_at = at
+            while at < n && src.byte(at) != '>' && !std.text.is_ascii_space(src.byte(at)) { at += 1 }
+            set_attribute(mut tag, name, src[value_at..at].clone())
+        }
+    }
+    tag
+}
+
+priv fn ends_word(c: u8) -> bool { std.text.is_ascii_space(c) || c == '/' || c == '>' }
+
+priv fn end_of_word(src: str, from: u64) -> u64 {
+    let at = from
+    while at < src.len() && !ends_word(src.byte(at)) { at += 1 }
+    at
+}
+
+priv fn skip_spaces(src: str, mut at: u64) {
+    while at < src.len() && std.text.is_ascii_space(src.byte(at)) { at += 1 }
+}
+
+priv fn set_attribute(mut tag: HtmlTag, name: str, move value: str) {
+    match name {
+        "href" => { tag.href = decode_entities(value) }
+        "class" => { tag.class = value }
+        "alt" => { tag.alt = decode_entities(value) }
+        "start" => { tag.start = value }
+        "hidden" => { tag.hidden = true }
+        "aria-hidden" => if value == "true" { tag.hidden = true }
+        "role" => if value == "navigation" { tag.hidden = true }
+        "style" => {
+            let css = std.text.ascii_lower_str(value).replace(" ", "")
+            if css.contains("display:none") || css.contains("visibility:hidden") { tag.hidden = true }
+        }
+        _ => {}
+    }
+}
+
+priv fn is_dropping(p: HtmlPage) -> bool { p.stack.len() > 0 && p.stack[p.stack.len() - 1].dropped }
+
+priv fn add_html_text(mut p: HtmlPage, raw: str) {
+    if is_dropping(p) { return }
+    let text = decode_entities(raw)
+    if p.in_pre { p.pre.push(text) } else { add_words(mut p.w, text) }
+}
+
+priv fn open_element(mut p: HtmlPage, tag: HtmlTag, base: std.url.Url) {
+    let kind = html_kind(tag.name)
+    close_implied(mut p, kind)
+    let dropped = is_dropping(p)
+    if kind is .Void {
+        if !dropped { add_void(mut p, tag) }
+        return
+    }
+    // Inside a heading, a button is what opens the section and holds its title.
+    let shown_button = tag.name == "button" && p.w.flat > 0
+    dropped = dropped || tag.hidden || (kind is .Dropped && !shown_button)
+    // SVG shapes end this way; HTML's own elements can't.
+    if tag.self_closing && (kind is .Inline | .Dropped) { return }
+    if p.stack.len() >= MAX_NESTING { return }
+    if p.in_pre {
+        if !dropped && !is_inline(kind) && !p.pre.is_empty() && !p.pre.ends_with("\n") { p.pre.push("\n") }
+        if kind is .Code && p.lang.is_empty() { p.lang = code_language(tag.class) }
+        kind = .Inline
+    } else if p.w.flat > 0 && (kind is .Pre) {
+        kind = .Code
+    } else if (p.w.flat > 0 && !p.in_cell && (kind is .Table)) || (kind is .Link && tag.href.is_empty()) {
+        kind = .Inline
+    }
+    let e = OpenElement {
+        name: tag.name.clone(), kind, dropped, prefix: p.w.prefix.clone(), lead: p.w.lead.clone()
+    }
+    if !dropped {
+        match kind {
+            .Inline | .Void | .Raw | .Dropped => {}
+            .Code => { p.w.wants_code = true }
+            .Link => if !p.w.wants_code {
+                end_link(mut p.w)
+                p.w.link = link_target(base, tag.href)
+            }
+            .Block => add_break(mut p.w, 1)
+            .Para => add_break(mut p.w, 2)
+            .Heading => {
+                add_break(mut p.w, 2)
+                if p.w.flat == 0 { extend_lead(mut p.w, "######"[..(tag.name.byte(1) - '0').to_u64()], " ") }
+                p.w.flat += 1
+            }
+            .Quote => {
+                add_break(mut p.w, 2)
+                if p.w.flat == 0 {
+                    extend_lead(mut p.w, ">", " ")
+                    p.w.prefix.push("> ")
+                }
+            }
+            .List => {
+                add_break(mut p.w, if is_in_item(p) { 1 } else { 2 })
+                if tag.name == "ol" {
+                    let first = std.num.parse_u64(tag.start) ?? 1
+                    e.number = if first > 0 && first < 1_000_000_000 { first } else { 1 }
+                }
+            }
+            .Item => open_item(mut p)
+            .Table => {
+                if p.in_table {
+                    // Tables inside tables are layout, so what the outer one holds so far is just text.
+                    if p.in_cell { end_cell(mut p) }
+                    end_table(mut p)
+                }
+                end_link(mut p.w)
+                p.table += 1
+                p.in_table = true
+                e.table = p.table
+            }
+            .Row => if p.in_table && !p.in_cell { p.rows.push([]) } else { add_break(mut p.w, 1) }
+            .Cell => if p.in_table && !p.in_cell {
+                p.outer = std.mem.replace(mut p.w, LineWriter { flat: 1 })
+                p.in_cell = true
+                e.table = p.table
+            } else {
+                p.w.space = true
+            }
+            .Pre => {
+                end_link(mut p.w)
+                p.in_pre = true
+                p.lang = code_language(tag.class)
+            }
+        }
+    }
+    p.stack.push(e)
+}
+
+priv fn extend_lead(mut w: LineWriter, mark: str, gap: str) {
+    let start = if w.lead.is_empty() { w.prefix } else { w.lead }
+    w.lead = "$start$mark$gap"
+}
+
+priv fn open_item(mut p: HtmlPage) {
+    add_break(mut p.w, 1)
+    if p.w.flat > 0 { return }
+    let marker = "- "
+    let i = p.stack.len()
+    while i > 0 {
+        i -= 1
+        if p.stack[i].kind is .List {
+            if p.stack[i].has_items && p.w.breaks > 1 { p.w.breaks = 1 }
+            p.stack[i].has_items = true
+            let number = p.stack[i].number
+            if number > 0 {
+                marker = "$number. "
+                p.stack[i].number = number + 1
+            }
+            break
+        }
+    }
+    extend_lead(mut p.w, marker, "")
+    for _ in 0..marker.len() { p.w.prefix.push(" ") }
+}
+
+priv fn is_in_item(p: HtmlPage) -> bool {
+    for e in p.stack {
+        if e.kind is .Item { return true }
+    }
+    false
+}
+
+priv fn add_void(mut p: HtmlPage, tag: HtmlTag) {
+    if tag.name == "br" {
+        if p.in_pre { p.pre.push("\n") } else { add_break(mut p.w, if p.w.breaks > 0 { 2 } else { 1 }) }
+    } else if tag.name == "hr" {
+        add_break(mut p.w, 2)
+    } else if tag.name == "img" && !tag.hidden && !p.in_pre {
+        add_words(mut p.w, tag.alt)
+    }
+}
+
+/// Ends the elements that HTML lets a page leave open, such as an item when the next one starts.
+priv fn close_implied(mut p: HtmlPage, kind: HtmlKind) {
+    if is_inline(kind) || (kind is .Void | .Raw | .Dropped) { return }
+    let i = p.stack.len()
+    while i > 0 {
+        i -= 1
+        let k = p.stack[i].kind
+        let (ends, stops) = match kind {
+            .Item => (k is .Item, k is .List | .Table | .Cell)
+            .Row => (k is .Row, k is .Table)
+            .Cell => (k is .Cell, k is .Table | .Row)
+            _ => (p.stack[i].name == "p", !is_inline(k))
+        }
+        if ends {
+            close_down_to(mut p, i)
+            return
+        }
+        if stops { return }
+    }
+}
+
+/// Ends the newest open element called `name`; a stray end tag does nothing.
+priv fn close_element(mut p: HtmlPage, name: str) {
+    let kind = html_kind(name)
+    let i = p.stack.len()
+    while i > 0 {
+        i -= 1
+        if p.stack[i].name == name {
+            close_down_to(mut p, i)
+            return
+        }
+        let k = p.stack[i].kind
+        let of_table = (kind is .Table | .Row | .Cell) || name == "tbody" || name == "thead" || name == "tfoot"
+        if (is_inline(kind) && !of_table && !is_inline(k)) || ((k is .Cell) && !of_table) { return }
+    }
+}
+
+priv fn close_down_to(mut p: HtmlPage, depth: u64) {
+    while p.stack.len() > depth {
+        let .Some(e) = p.stack.try_pop() else { return }
+        if !e.dropped { leave_element(mut p, e) }
+    }
+}
+
+priv fn leave_element(mut p: HtmlPage, e: OpenElement) {
+    match e.kind {
+        .Inline | .Void | .Raw | .Dropped => {}
+        .Code => end_code(mut p.w)
+        .Link => end_link(mut p.w)
+        .Block => add_break(mut p.w, 1)
+        .Row => if !p.in_table { add_break(mut p.w, 1) }
+        .Para => add_break(mut p.w, 2)
+        .Heading | .Quote | .Item => {
+            if (e.kind is .Heading) && p.w.flat > 0 { p.w.flat -= 1 }
+            p.w.prefix = e.prefix.clone()
+            if !p.w.lead.is_empty() { p.w.lead = e.lead.clone() }
+            add_break(mut p.w, if e.kind is .Item { 1 } else { 2 })
+        }
+        .List => add_break(mut p.w, if is_in_item(p) { 1 } else { 2 })
+        .Cell => if p.in_cell && e.table == p.table { end_cell(mut p) } else { p.w.space = true }
+        .Table => if p.in_table && e.table == p.table { end_table(mut p) } else { add_break(mut p.w, 2) }
+        .Pre => end_pre(mut p)
+    }
+}
+
+priv fn end_cell(mut p: HtmlPage) {
+    end_code(mut p.w)
+    end_link(mut p.w)
+    let cell = std.mem.replace(mut p.w, std.mem.replace(mut p.outer, LineWriter {}))
+    p.in_cell = false
+    let text = cell.out.replace("|", "\\|")
+    p.cell_bytes += text.len()
+    if p.rows.is_empty() { p.rows.push([]) }
+    p.rows[p.rows.len() - 1].push(text)
+}
+
+priv fn end_table(mut p: HtmlPage) {
+    p.in_table = false
+    p.cell_bytes = 0
+    let rows = std.mem.take(mut p.rows)
+    rows.retain { row => row.any({ cell => !cell.is_empty() }) }
+    let is_grid = rows.any({ row => row.len() > 1 })
+    add_break(mut p.w, 2)
+    let first = true
+    for row in rows {
+        begin_text(mut p.w)
+        if is_grid {
+            p.w.out.push("| ${std.text.join(row, " | ")} |")
+            if first {
+                p.w.out.push("\n${p.w.prefix}|")
+                for _ in row { p.w.out.push(" --- |") }
+            }
+        } else {
+            p.w.out.push(row[0])
+        }
+        first = false
+        add_break(mut p.w, 1)
+    }
+    add_break(mut p.w, 2)
+}
+
+priv fn end_pre(mut p: HtmlPage) {
+    p.in_pre = false
+    let code = std.mem.take(mut p.pre).trim_end()
+    let body: view str = if code.starts_with("\n") { code[1..] } else { code }
+    if body.is_empty() { return }
+    // A longer fence keeps backticks in the code from ending it.
+    let fence = "```"
+    let run: u64 = 0
+    for i in 0..body.len() {
+        run = if body.byte(i) == '`' { run + 1 } else { 0 }
+        if run == fence.len() { fence.push("`") }
+    }
+    add_break(mut p.w, 2)
+    begin_text(mut p.w)
+    p.w.out.push("$fence${p.lang}")
+    for line in body.lines() {
+        p.w.out.push("\n")
+        p.w.out.push(if line.is_empty() { p.w.prefix.trim_end() } else { p.w.prefix.clone() })
+        p.w.out.push(line)
+    }
+    p.w.out.push("\n${p.w.prefix}$fence")
+    add_break(mut p.w, 2)
+}
+
+/// The language that highlighters put in a class, as in `language-rust`.
+priv fn code_language(class: str) -> str {
+    for word in class.split_whitespace() {
+        let name = if word.starts_with("language-") { word[9..].clone() } else if word.starts_with("lang-") { word[5..].clone() } else { "" }
+        let plain = name.len() <= 20
+        for i in 0..name.len() {
+            let c = name.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '#' { plain = false }
+        }
+        if plain && !name.is_empty() { return name }
+    }
+    ""
+}
+
+/// The full URL of a link worth keeping, else "".
+priv fn link_target(base: std.url.Url, href: str) -> str {
+    if href.starts_with("#") || href.len() > MAX_HREF { return "" }
+    let url = base.resolve(href) ?? return ""
+    if (url.scheme == "http" || url.scheme == "https" || url.scheme == "mailto") && url.text.len() <= MAX_HREF { url.text } else { "" }
+}
+
+priv fn decode_entities(s: str) -> str {
+    let n = s.len()
+    let out = ""
+    let at: u64 = 0
+    while at < n {
+        let amp = std.text.find_byte_in(s, at, n, '&')
+        out.push(s[at..amp])
+        if amp == n { break }
+        let end = amp + 1
+        while end < n && end - amp <= 32 && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '#') { end += 1 }
+        if end < n && s.byte(end) == ';' {
+            out.push(entity_text(s[amp..end + 1]))
+            at = end + 1
+        } else {
+            out.push("&")
+            at = amp + 1
+        }
+    }
+    out
+}
+
+priv fn entity_text(entity: str) -> str {
+    match entity {
+        "&nbsp;" | "&#160;" | "&#xa0;" | "&#xA0;" => " "
+        "&amp;" => "&"
+        "&lt;" => "<"
+        "&gt;" => ">"
+        "&quot;" => "\""
+        "&#39;" | "&apos;" => "'"
+        _ => {
+            // `md` keeps its table of the 2,125 HTML names private, so ask it to render one.
+            let html = md.to_html_with(entity, md.Options.commonmark())
+            html.replace("<p>", "").replace("</p>\n", "").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+        }
+    }
+}
