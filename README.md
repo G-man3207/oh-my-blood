@@ -153,6 +153,8 @@ For long `bash` output, omb shows the start and end and saves up to 256 MiB in a
 
 When `fetch` converts HTML to Markdown, it resolves relative links against the final page URL after redirects. The first `<base href>` overrides that default if it resolves to an HTTP or HTTPS URL. `fetch` resolves a relative base against the final page URL.
 
+`fetch` skips elements marked `aria-hidden="true"` or `role="navigation"` and those with inline styles `display: none` or `visibility: hidden`. These checks ignore ASCII case and allow CSS whitespace such as tabs and line breaks around the colon. Use `raw: true` to get the HTML source instead.
+
 Tool rows and subagent progress show the tool name and a short preview of its main argument, such as the path for a write. The tool still receives the full arguments.
 
 | `eval` feature | What you need on `PATH` |
