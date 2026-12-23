@@ -174,12 +174,23 @@ test "Enter sends, Shift-Enter breaks the line, Esc stops, Ctrl-C twice quits" {
     r.write("draft")
     r.key('c', terminal.MOD_CTRL)
     assert !r.t.contains("draft") && !r.a.quit
-    r.wait(1500)
+    r.wait(1000)
     r.key('c', terminal.MOD_CTRL)
     assert r.sent().is_empty() && !r.a.quit
-    r.wait(300)
+    r.wait(999)
     r.key('c', terminal.MOD_CTRL)
     assert r.sent() == [omb.agent.Command.Quit] && r.a.quit
+}
+
+test "Up recalls a prompt and Down brings back the draft" {
+    let r = rig(60, 20)
+    r.write("first")
+    r.key(terminal.KEY_ENTER, 0)
+    r.write("draft")
+    r.key(terminal.KEY_UP, 0)
+    assert r.a.composer.input.text() == "first"
+    r.key(terminal.KEY_DOWN, 0)
+    assert r.a.composer.input.text() == "draft"
 }
 
 test "the model picker filters, asks for an effort and sends SetModel" {
@@ -220,6 +231,22 @@ test "context shows the limit, accepts tokens or percent and never sends a promp
         assert r.sent().is_empty() && r.t.contains("positive token count")
     }
     assert r.a.start.compact_at == .Percent(80)
+}
+
+test "the README lists every built-in slash command in the key table" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        for c in COMMANDS { assert readme.contains("\n| `/${c.0}`") }
+    }
+}
+
+test "Tab completes /login without running it and Enter only shows a reminder" {
+    let r = rig(60, 24)
+    r.write("/log")
+    r.key(terminal.KEY_TAB, 0)
+    assert r.a.composer.input.text() == "/login " && r.a.entries.is_empty()
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.t.contains("omb login") && r.sent().is_empty()
 }
 
 test "slash commands reach the agent" {
@@ -286,6 +313,18 @@ test "a question takes a number or free text and gives the draft back" {
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.Answer { id: "q1", text: "no" }, omb.agent.Command.Answer { id: "q2", text: "because" }]
     assert r.t.contains("› draft")
+}
+
+test "Enter answers with the selected option unless an answer was typed" {
+    let r = rig(60, 24)
+    r.say(.Ask { id: "q1", question: "Which?", options: ["red", "blue"] })
+    r.key(terminal.KEY_DOWN, 0)
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Answer { id: "q1", text: "blue" }]
+    r.say(.Ask { id: "q2", question: "How many?", options: ["one", "two"] })
+    r.write("at least 2")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent() == [omb.agent.Command.Answer { id: "q2", text: "at least 2" }]
 }
 
 test "a long paste folds to a label and is sent whole" {

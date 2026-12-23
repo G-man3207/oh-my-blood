@@ -70,9 +70,19 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 |---|---|
 | Enter | Sends; while the agent works, steers it |
 | Shift-Enter, Alt-Enter | New line |
-| Esc | Stops the turn, including a running `grep` or `glob` |
+| Up, Down in a prompt | Up on the first line recalls an older prompt. Down on the last line steps through newer prompts and back to your draft |
+| PageUp, PageDown | Scroll the transcript a page at a time |
+| Mouse wheel | Scrolls the transcript three rows at a time |
+| End | After scrolling up, jumps to the bottom and follows new output again |
+| `/` | Lists commands. Keep typing to filter them |
+| Up, Down in a menu | Highlight a command, model or effort level. Press Enter to choose it |
+| Tab | Completes the highlighted slash command and adds a space without running it |
+| 1–9 in a question (`ask`) | With the input empty, press an option number or use Up/Down and Enter. Or type your own answer and press Enter |
+| Esc | Closes the command, model or effort menu and clears the input. Otherwise stops the turn, including a running `grep` or `glob` |
 | Ctrl-O | Expands or collapses tool output and thinking |
-| Ctrl-C twice, `/quit` | Quits |
+| Ctrl-C | Clears the input. Press again within one second to quit |
+| `/quit` | Quits |
+| `/login` | Only reminds you to run `omb login` in a shell |
 | `/model` | Chooses the model and effort. In a loop, the change takes effect next round |
 | `/context` | Shows usage and when omb will summarize the conversation |
 | `/context 300k`, `/context 400000`, `/context 75%` | Sets one limit for all models and providers |
