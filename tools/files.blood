@@ -67,14 +67,35 @@ priv fn load_text(path: str, shown: str) -> str needs { std.sys.Fs } fails { Fil
 }
 
 /// Replaces `path` through a temp file and a rename, making its parent folders.
-priv fn save_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Fs.exists(path)? {
-        // `write` keeps the file's mode, but would make a new file private.
-        std.sys.Fs.write(path, std.bytes.of_str(text))?
-        return
+/// A directory sync can fail after the rename. Return a warning, not a failed save.
+priv fn save_text(path: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            make_parent(path)?
+            std.sys.Fs.write_atomic(path, text)?
+            return ""
+        }
+        _ => ?
     }
-    make_parent(path)?
-    std.sys.Fs.write_atomic(path, text)?
+    if !(st.kind is .File) { fail std.sys.io(.Invalid, path) }
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    let (temp, fd) = std.sys.AtomicFile.into_parts(move file)
+    try {
+        errdefer { std.sys.Fs.remove_os(temp) ?? () }
+        {
+            defer std.sys.Fs.close(move fd)?
+            std.sys.Fs.write_all(fd, text)?
+            // Only chmod after writing: keep partial contents private and avoid masking the original permissions.
+            if st.mode != 0 { std.sys.set_file_mode(fd, (st.mode & 0o777).to_u32())? }
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.rename_os(temp, std.path.OsPath.from_str(path))?
+    } catch { e => fail std.sys.io(e.kind, path) }
+    let dir = std.path.parent(path) ?? "."
+    if (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))) is .Err(e) {
+        return "\nSaved, but the change may not survive a crash. Couldn't sync $dir: ${e.kind.message()}"
+    }
+    ""
 }
 
 priv fn make_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
