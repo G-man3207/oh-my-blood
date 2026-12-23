@@ -22,32 +22,18 @@ const RULES: str = """
     - Point at code as `path:line`.
     """
 
-pub struct Skill {
-    pub name: str
-    pub description: str
-    pub path: str
-}
-
-pub struct PromptInput {
-    /// Instruction files as (path, text), farthest first, so the nearest one has the last word.
-    pub files: Vec<(str, str)>
-    pub skills: Vec<Skill>
-    /// Prompt text added by plugins.
-    pub plugins: Vec<str>
-}
-
 pub fn place_prompt(cwd: str, os: str) -> str { "# Environment\n- Folder: $cwd\n- System: $os\n\n" }
 
-pub fn system_prompt(p: PromptInput) -> str {
+pub fn system_prompt(p: omb.store.Context) -> str {
     let out = RULES.clone()
     if !p.skills.is_empty() {
         out.push("\n# Skills\nWhen a task matches one, read its file before you start.\n")
         for s in p.skills { out.push("- ${s.name} (${s.path}): ${s.description}\n") }
     }
-    for text in p.plugins { out.push("\n$text\n") }
+    for f in p.prompts { out.push("\n${f.text}\n") }
     if !p.files.is_empty() {
         out.push("\n# Instructions from the user's files\nFollow them. Where two disagree, the later one wins.\n")
-        for f in p.files { out.push("\n<file path=\"${f.0}\">\n${f.1}\n</file>\n") }
+        for f in p.files { out.push("\n<file path=\"${f.path}\">\n${f.text}\n</file>\n") }
     }
     out
 }
