@@ -78,6 +78,12 @@ test "text in scripts, styles, navigation and hidden parts never shows" {
     assert markdown("<p hidden>X<div>b</div>") == "b"
 }
 
+test "a declaration with one dash is not a comment" {
+    assert markdown("a<!-foo>b") == "ab"
+    assert markdown("a<!-foo>b<!-- x > y -->c") == "abc"
+    assert markdown("<!DOCTYPE html>text") == "text"
+}
+
 test "every way of cutting or shuffling a page still converts" {
     let page = "<ul><li>é<table><tr><td>a<table><td>b</table><pre class='lang-x'>\n```c</pre></td></tr></table></p></li></ol><h2><a href='/é?q=\"1\"'><div>t</div></a></h2><blockquote><!-- x --><p>&#x1F600;&bogus;&#0;&amp</b>"
     for i in 0..page.len() + 1 {

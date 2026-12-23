@@ -185,6 +185,7 @@ priv struct HtmlPage {
 }
 
 /// Converts `src`, resolving links against `base`. Stops soon after `limit` bytes of output.
+/// Only `<!--` opens a comment. Other declarations end at the first `>` so malformed ones don't hide the rest of the page.
 priv fn html_to_markdown(src: str, base: std.url.Url, limit: u64) -> str {
     let p = HtmlPage {}
     let n = src.len()
@@ -207,7 +208,7 @@ priv fn html_to_markdown(src: str, base: std.url.Url, limit: u64) -> str {
             at = lt + 2
             close_element(mut p, read_html_tag(src, mut at).name)
         } else if c == '!' || c == '?' || c == '/' {
-            let ends = if c == '!' && c2 == '-' { "-->" } else { ">" }
+            let ends = if src[lt..].starts_with("<!--") { "-->" } else { ">" }
             at = (src.find_from(ends, lt + 2) ?? n) + ends.len()
         } else {
             add_html_text(mut p, "<")
