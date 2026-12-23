@@ -43,6 +43,17 @@ pub fn login(provider: str)
         std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Tty,
         std.sys.Net, std.sys.Poll, std.sys.Process, http.Client
     } fails { omb.llm.Error } {
+    let home = std.sys.home_dir()
+    let dir = state_dir(home)?
+    let settings = omb.store.load_settings(home ?? "") catch {
+        std.sys.IoError { path, kind } => fail denied("$path: ${kind.message()}")
+        omb.store.BadFile { path, line, reason } => fail denied("$path:$line: $reason")
+    }
+    let known = omb.store.provider_names(settings)
+    if !known.contains(provider) {
+        fail denied(terminal.sanitize("Unknown provider `$provider`. Choose one of: ${std.text.join(known, ", ")}."))
+    }
+
     if provider == "claude-agent" {
         let status = claude_status()?
         if auth_method(status) == "none" {
@@ -57,7 +68,7 @@ pub fn login(provider: str)
         .Some(app) => sign_in(provider, app)?
         .None => Stored.ApiKey { key: ask_for_key(provider)? }
     }
-    save_one(state_dir(std.sys.home_dir())?, provider, entry)?
+    save_one(dir, provider, entry)?
     std.sys.Stdio.eprintln("Saved the login for $provider.")
 }
 
