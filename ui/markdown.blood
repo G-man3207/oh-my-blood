@@ -20,20 +20,44 @@ priv struct Emphasis {
     link_from: u64 = 0
 }
 
-/// Renders `src[from..]`. Blocks that can no longer change go to `doc` and the open rest to `tail`;
-/// returns where that rest starts, to pass as `from` once `src` has grown.
-priv fn render_markdown(src: str, from: u64, hue: Hue, f: Format, mut doc: Doc, mut tail: Doc) -> u64 {
-    let stream = md.EventStream.new(.Gfm)
-    let next = from
-    stream.feed(src[from..]) { batch, mut inlines =>
-        push_blocks(mut doc, batch, mut inlines, Flow { gap: doc.rows.len() > 0, hue }, f)
-        for s in batch.sources { next = std.num.max(next, from + s.end) }
+priv fn markdown_hue(kind: Kind) -> Hue { if kind is .Reply { .Text } else { .Soft } }
+
+/// Keep the parser only while streaming. It holds back blocks that need later link definitions.
+priv fn render_markdown(mut e: Entry, f: Format) {
+    let hue = markdown_hue(e.kind)
+    let doc = if e.stream.is_some() { move e.doc } else { Doc {} }
+    let slot = e.stream.take() ?? Box.new(md.EventStream.new(.Gfm))
+    let stream = slot.take()
+    let end: u64 = 0
+    stream.feed(e.src[e.fed..]) { batch, mut inlines =>
+        push_blocks(mut doc, batch, mut inlines, hue, f)
+        for s in batch.sources { end = std.num.max(end, s.end) }
     }
-    let gap = doc.rows.len() > 0
-    stream.finish { batch, mut inlines =>
-        push_blocks(mut tail, batch, mut inlines, Flow { gap: gap || tail.rows.len() > 0, hue }, f)
+    e.doc = move doc
+    if e.done {
+        stream.finish { batch, mut inlines => push_blocks(mut e.doc, batch, mut inlines, hue, f) }
+        e.tail = []
+        e.fed = 0
+        return
     }
-    next
+    slot.set(move stream)
+    e.stream = .Some(move slot)
+    let at = e.fed
+    e.fed = e.src.len()
+
+    // Preview the open block as plain text. Only its last row can grow.
+    if end > 0 { e.tail.clear(); at = end }
+    if e.tail.try_pop() is .Some(last) {
+        at = last.start
+    } else {
+        while at < e.src.len() && e.src.byte(at) == '\n' { at += 1 }
+        if at < e.src.len() && !e.doc.rows.is_empty() {
+            e.tail.push(ui.tokens.TextLine { start: at, end: at, cols: 0 })
+        }
+    }
+    while at < e.src.len() {
+        e.tail.push(ui.tokens.next_wrapped_line_with(e.src, f.width, mut at, f.method))
+    }
 }
 
 priv fn Flow.indent(w: Flow) -> str {
@@ -60,8 +84,8 @@ priv fn Flow.close_item(mut w: Flow, mut d: Doc) {
     let _ = w.pads.try_pop()
 }
 
-priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, move flow: Flow, f: Format) {
-    let w = move flow
+priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, hue: Hue, f: Format) {
+    let w = Flow { gap: !d.rows.is_empty(), hue }
     let bold = ui.tokens.ATTR_BOLD
     for event in batch.events {
         match event {

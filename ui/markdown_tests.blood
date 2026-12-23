@@ -39,17 +39,7 @@ priv fn doc_text(d: Doc) -> str {
 
 priv fn whole(src: str, f: Format) -> Doc {
     let doc = Doc {}
-    let tail = Doc {}
-    let _ = render_markdown(src, 0, .Text, f, mut doc, mut tail)
-    for r in 0..tail.rows.len() {
-        let from = tail.row_start(r)
-        let at = from.text
-        for k in from.runs..tail.rows[r].runs {
-            doc.put(tail.text[at..tail.runs[k].end], tail.runs[k].ink)
-            at = tail.runs[k].end
-        }
-        doc.end_row()
-    }
+    md.parse_events(src, .Gfm) { batch, mut inlines => push_blocks(mut doc, batch, mut inlines, .Text, f) }
     doc
 }
 
@@ -62,17 +52,49 @@ test "markdown reads like a page" {
 
 test "a document streamed byte by byte ends like the same document at once" {
     let f = Format { width: 30 }
-    let doc = Doc {}
-    let tail = Doc {}
-    let from: u64 = 0
-    for n in 1..=SAMPLE.len() {
-        if !SAMPLE.is_char_boundary(n) { continue }
-        tail = Doc {}
-        from = render_markdown(SAMPLE[..n], from, .Text, f, mut doc, mut tail)
+    let e = Entry { kind: .Reply, done: false }
+    for c in SAMPLE.chars() {
+        e.src.push(std.text.from_scalar(c))
+        e.lay_out(false, f)
     }
-    assert doc.rows.len() > 10
-    let streamed = "${doc_text(doc)}${doc_text(tail)}"
-    assert streamed == doc_text(whole(SAMPLE, f))
+    assert e.doc.rows.len() > 10
+    e.done = true
+    e.lay_out(false, f)
+    assert e.tail.is_empty() && e.doc == whole(SAMPLE, f)
+}
+
+test "the last delta and an unterminated fence are flushed together" {
+    let f = Format { width: 30 }
+    let e = Entry { kind: .Reply, done: false, src: "Intro\n\n~~~rust\nlet name = " }
+    e.lay_out(false, f)
+    e.src.push("\"水\";")
+    e.done = true
+    e.lay_out(false, f)
+    assert e.tail.is_empty() && e.doc == whole(e.src, f)
+}
+
+priv fn stream_code(lines: u64) -> u64 needs { std.r#test.Asserts } {
+    let f = Format { width: 80 }
+    let e = Entry { kind: .Reply, done: false, src: "```rust\n" }
+    let before = std.perf.heap_bytes()
+    for _ in 0..lines {
+        e.src.push("let value = 123456;\n")
+        e.lay_out(false, f)
+    }
+    assert e.doc.rows.is_empty() && e.rows() == lines + 1
+    e.src.push("```\n")
+    e.lay_out(false, f)
+    assert e.tail.is_empty() && e.doc.rows.len() == lines
+    e.done = true
+    e.lay_out(false, f)
+    let allocated = std.perf.heap_bytes() - before
+    assert e.doc == whole(e.src, f)
+    allocated
+}
+
+test "doubling a streamed fence to 20 KiB roughly doubles the bytes allocated" {
+    let small = stream_code(512)
+    assert stream_code(1024) < 3 * small
 }
 
 test "an entity cannot smuggle in an escape sequence" {

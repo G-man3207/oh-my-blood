@@ -26,20 +26,21 @@ pub struct Format {
     pub method: ui.tokens.WidthMethod = .Unicode
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct InkRun {
     pub end: u64
     pub ink: Ink
 }
 
 /// How much of a `Doc` lies before the end of a row.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct RowEnd {
     pub text: u64 = 0
     pub runs: u64 = 0
 }
 
 /// Rows of styled text. Every byte belongs to one run, and no run crosses a row.
+@derive(Eq)
 pub struct Doc {
     pub text: str = ""
     pub runs: Vec<InkRun> = []

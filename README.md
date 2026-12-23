@@ -81,6 +81,8 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 | `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
 | `/loop` in a loop | Ends the loop once the current round is done |
 
+While a reply streams, omb shows unfinished Markdown blocks as plain text. Formatting and syntax highlighting appear when the block closes or the reply ends.
+
 If the connection drops mid-reply, omb shows the new answer below the retry notice. Only the completed reply is saved.
 
 If omb can't save a tool result, it shows the file error and stops the turn. Once you fix the error, send another prompt in the same window to keep the result. `omb resume` can't recover unsaved results.
