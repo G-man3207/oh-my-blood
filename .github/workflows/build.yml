@@ -26,6 +26,7 @@ jobs:
         run: sh .github/install-blood.sh
       - run: blood pkg fetch
       - run: blood check
+      - run: blood lint
       - run: blood test
       - name: Build
         env:
