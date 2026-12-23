@@ -228,4 +228,5 @@ if __name__ == "__main__":
     try:
         main()
     finally:
+        subprocess.run(["pkill", "-f", root])  # Servers that an agent started and forgot.
         shutil.rmtree(root, ignore_errors=True)
