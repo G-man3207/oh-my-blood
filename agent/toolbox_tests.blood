@@ -26,3 +26,32 @@ test "a change comes back with its check, and a failed change is not checked" {
         assert run_then("1", r#"{"input":"","then":"make test"}"#, failed.clone(), source.token()) == failed
     }
 }
+
+layer NoWeb: omb.tools.Web {
+    fn send(req: http.ClientRequest, local: bool, cancel: std.tasks.CancelToken) -> omb.tools.WebReply {
+        assert false
+        omb.tools.WebReply { status: 500 }
+    }
+}
+
+priv layer StopOnAsk(cancel: std.tasks.CancelSource): Display {
+    fn show(move e: Event) { if e is .Ask { .. } { cancel.cancel() } }
+}
+
+test "ask rejects bad arguments but accepts a question without options" {
+    let source = std.tasks.CancelSource.new()
+    defer source.close()
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, Shell, omb.tools.Agents.Live("/home/u", "/w", 1), StopOnAsk(source), Link.Live(test_config())
+        NoWeb, omb.auth.Creds.Fixed(""), Workspace.Live("/w"), Tools.Live
+    } {
+        for args in ["{", "{}", r#"{"question":"Which?","options":[1]}"#] {
+            let out = Tools.run("q", "ask", args, source.token())
+            assert out == omb.tools.Output.error(r#"ask needs {"question": "...", "options": ["..."]}"#)
+        }
+        assert Tools.run("q", "unknown", "{}", source.token()) == omb.tools.Output.error("There is no tool called unknown.")
+        assert !source.is_cancelled()
+        let out = Tools.run("q", "ask", r#"{"question":"Why?"}"#, source.token())
+        assert source.is_cancelled() && out == omb.tools.Output.error("The user stopped the turn without answering.")
+    }
+}
