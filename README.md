@@ -124,7 +124,7 @@ omb checks the last usage the provider reported before sending the next prompt o
 
 - `AGENTS.md`, or else `CLAUDE.md`, from the working folder up to the repository root, and `~/.omb/AGENTS.md`.
 - Skills are folders with a `SKILL.md`, in `.omb/skills`, `~/.omb/skills` or `~/.agents/skills`.
-- A plugin is a folder in `~/.omb/plugins/` with any of `PROMPT.md`, `skills/` and `commands/*.md`. It is text only: no plugin code runs. `commands/fix.md` becomes `/fix`, and `$ARGUMENTS` in it stands for what you type after that. If two plugins have a `fix`, the second is `/plugin:fix`. A skill with `disable-model-invocation: true` is never offered to the model.
+- A plugin is a folder in `~/.omb/plugins/` with any of `PROMPT.md`, `skills/` and `commands/*.md`. It is text only: no plugin code runs. `commands/fix.md` becomes `/fix`, and `$ARGUMENTS` in it stands for what you type after that. You can use `/fix` to start a turn or steer one. If two plugins have a `fix`, the second is `/plugin:fix`. A skill with `disable-model-invocation: true` is never offered to the model.
 
 ## Origin
 

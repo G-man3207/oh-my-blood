@@ -240,7 +240,7 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
         defer std.tasks.CancelSource.close(move source)
         let result = scope {
             let task = fork { turn_task(commands, s.session, source.token()) }
-            listen(commands, source, mut later, s.home)
+            s.listen(commands, source, mut later)
             std.tasks.Task.join_ok(move task)
         }
         s.session.messages = result.history.clone()
@@ -278,7 +278,7 @@ priv fn turn_task(commands: std.sync.Channel<Command>, session: omb.store.Sessio
 }
 
 /// Handles what the user does while a turn runs, until it ends.
-priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: Vec<Command>, home: str)
+priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: Vec<Command>)
     needs { Desk, Link, Display, omb.tools.Agents, std.sys.Fs } {
     loop {
         let c = commands.recv() catch {
@@ -291,18 +291,14 @@ priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSour
         match c {
             .TurnDone => return
             .Prompt { .. } if source.is_cancelled() => later.push(c.clone())
-            .Prompt { text, images } => {
-                let m = user_text(text)
-                for i in images { m.parts.push(.Image { mime: i.mime.clone(), data: i.data.clone() }) }
-                Desk.steer(m)
-            }
+            .Prompt { text, images } => Desk.steer(s.prompt(text, images))
             .Answer { id, text } => Desk.answer(id, text)
             .Stop | .Quit | .New | .Loop { .. } => {
                 source.cancel()
                 later.push(c.clone())
             }
             .SetModel { .. } | .EndLoop => later.push(c.clone())
-            .SetContext(limit) => set_context(home, limit)
+            .SetContext(limit) => set_context(s.home, limit)
         }
     }
 }

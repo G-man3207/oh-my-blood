@@ -302,6 +302,24 @@ test "a prompt sent while Esc or /new stops a turn runs once in the right sessio
     }
 }
 
+test "a plugin command expands the same way when starting and steering a turn" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        // Queue both before TurnDone so the second prompt always steers the first turn.
+        let commands = std.sync.Channel.new<Command>(16)
+        let _ = commands.send(say("/p:fix the bug"))
+        let _ = commands.send(say("/p:fix the bug"))
+        let _ = commands.send(.Quit)
+        drive(commands, setup())
+        std.sync.Channel.release(move commands)
+        let asked = Asked.requests()
+        let last = asked.pop()?
+        assert [m.text() for m in last if m.role is .User] == ["Fix the bug now", "Fix the bug now"]
+    }
+}
+
 test "/new and /loop stop the old session's background jobs without reporting them" {
     for start in [Command.New, Command.Loop("again")] {
         provide {
