@@ -16,8 +16,10 @@ pub enum Event {
     ToolFinished { id: str, text: str, diff: str, is_error: bool }
     /// The agent waits for `Command.Answer` with this id.
     Ask { id: str, question: str, options: Vec<str> }
-    /// Usage between requests in the same turn; zero just after a summary.
+    /// Usage between requests in the same turn; a provider can omit usage.
     ContextUsed { tokens: u64 }
+    /// A saved summary has replaced the previous conversation.
+    Compacted
     TurnEnded { usage: omb.llm.Usage }
     ModelChanged { model: omb.llm.Model, effort: omb.llm.Effort }
     Notice { text: str }

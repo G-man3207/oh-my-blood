@@ -230,6 +230,11 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
             a.close()
             a.start.used = tokens
         }
+        .Compacted => {
+            a.close()
+            a.start.used = 0
+            for entry in mut a.entries { entry.release_output() }
+        }
         .TurnEnded { usage } => {
             a.start.used = omb.agent.context_used(usage)
             a.end_turn()

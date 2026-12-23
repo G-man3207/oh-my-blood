@@ -33,6 +33,7 @@ pub struct Entry {
     pub stale: bool = true
     priv format: Format = Format { width: 0 }
     priv expanded: bool = false
+    priv compacted: bool = false
     pub doc: Doc = Doc {}
     /// Wrapped ranges of `src` for tool output or an unfinished Markdown block.
     pub tail: Vec<ui.tokens.TextLine> = []
@@ -45,6 +46,17 @@ pub fn Entry.rows(e: Entry) -> u64 { e.doc.rows.len() + e.tail.len() }
 
 pub fn Entry.needs_layout(e: Entry, all: bool, f: Format) -> bool {
     e.stale || e.format != f || ((e.kind is .Tool | .Thinking) && e.expanded != all)
+}
+
+/// Keep the call and its status in scrollback, not the output or its cached rows.
+pub fn Entry.release_output(mut e: Entry) {
+    if !(e.kind is .Tool) || !e.done || e.compacted { return }
+    e.src = ""
+    e.diff = ""
+    e.doc = Doc {}
+    e.tail = []
+    e.compacted = true
+    e.stale = true
 }
 
 /// Appends only displayable text and returns its byte count for the fade.
@@ -143,6 +155,7 @@ priv fn Entry.tool_row(mut e: Entry, diff: Diff, f: Format) {
 
 priv fn Entry.short_result(e: Entry, mut result: Doc, f: Format) {
     let ink = Ink { hue: if e.failed { .Red } else { .Faint } }
+    if e.compacted { return result.put(if e.failed { "failed (summarized)" } else { "summarized" }, ink) }
     if !e.done {
         let text: view str = e.src.trim_end_view()
         let start = match std.bytes.rfind_byte(text, '\n') { .Some(i) => i + 1, .None => 0 }
