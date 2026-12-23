@@ -91,10 +91,16 @@ pub struct Setup {
     pub session: omb.store.Session
 }
 
+priv enum TurnError {
+    Cancelled
+    Model { message: str }
+    Save { path: str, kind: std.sys.IoKind }
+}
+
 priv struct TurnResult {
     history: Vec<omb.llm.Message>
     usage: omb.llm.Usage
-    error: Option<omb.llm.Error>
+    error: Option<TurnError>
 }
 
 /// Serves `commands` until `Quit`, or until the channel closes.
@@ -261,11 +267,13 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
         s.session.messages = result.history.clone()
         s.session.usage = result.usage
         if result.error is .Some(e) {
-            if e.kind is .Cancelled {
-                Display.show(.Notice("Stopped."))
-                Display.show(.TurnEnded(s.session.usage))
-            } else {
-                Display.show(.Failed(e.message.clone()))
+            match e {
+                .Cancelled => {
+                    Display.show(.Notice("Stopped."))
+                    Display.show(.TurnEnded(s.session.usage))
+                }
+                .Model(message) => Display.show(.Failed(message.clone()))
+                .Save { path, kind } => Display.show(.Failed("Can't save the session. $path: $kind"))
             }
             return false
         }
@@ -281,12 +289,13 @@ priv fn turn_task(commands: std.sync.Channel<Command>, session: omb.store.Sessio
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
     let history = session.messages.clone()
     let usage = session.usage
-    let error: Option<omb.llm.Error> = .None
-    try {
+    let error: Option<TurnError> = try {
         run_turn(mut history, mut usage, cancel)?
+        .None
     } catch {
-        omb.llm.Error { kind, message, retry_after_ms } => error = .Some(omb.llm.Error { kind, message, retry_after_ms })
-        std.sys.IoError { path, kind } => error = .Some(omb.llm.Error { kind: .BadRequest, message: "Can't save the session. $path: $kind" })
+        omb.llm.Error { kind: .Cancelled, .. } => .Some(.Cancelled)
+        omb.llm.Error { message, .. } => .Some(.Model(message))
+        std.sys.IoError { path, kind } => .Some(.Save { path, kind })
     }
     let _ = commands.send(.TurnDone)
     TurnResult { history, usage, error }

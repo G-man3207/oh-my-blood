@@ -93,7 +93,9 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, can
             return
         }
         Link.emit(.ContextUsed(context_used(usage)))
-        add(mut history, omb.llm.Message { role: .User, parts: run_tools(calls, cancel) })?
+        // The calls are already in history, so keep their results even if the save fails.
+        history.push(omb.llm.Message { role: .User, parts: run_tools(calls, cancel) })
+        Link.record(history[history.len() - 1])?
         if cancel.is_cancelled() { fail cancelled() }
     }
 }
