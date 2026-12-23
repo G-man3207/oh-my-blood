@@ -10,6 +10,7 @@ layer Shell: omb.tools.Jobs {
     fn drain() -> Vec<str> { [] }
     fn await_report(cancel: std.tasks.CancelToken) -> bool { false }
     fn tend(cancel: std.tasks.CancelToken) {}
+    fn stop_all() {}
 }
 
 test "a change comes back with its check, and a failed change is not checked" {

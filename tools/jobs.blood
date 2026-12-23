@@ -20,6 +20,8 @@ pub shareable service Jobs {
     /// Reads background output and enforces timeouts until cancelled. Fork it once, next to the
     /// agent loop: without it a background job stalls when its pipe fills.
     fn tend(cancel: std.tasks.CancelToken);
+    /// Between turns, stop the old session's background jobs and discard their reports.
+    fn stop_all();
 }
 
 /// `temp` is the folder for saved output, such as `std.sys.temp_dir()`. A command still running
@@ -57,6 +59,12 @@ pub layer Jobs.Live(move temp: str, background_after_ms: u64): Jobs
         while !stopped(cancel) {
             let (busy, idle) = state.with_mutex { mut s => (pump_jobs(mut s, std.sys.Clock.now()), s.jobs.is_empty()) }
             if !busy { let _ = cancel.wait_timeout(if idle { SECOND / 2 } else { 5 * IDLE_NS }) }
+        }
+    }
+    fn stop_all() {
+        state.with_mutex { mut s =>
+            std.mem.take(mut s.jobs).drain_with { move job => drop_job(move job) }
+            s.ended.clear()
         }
     }
 }
