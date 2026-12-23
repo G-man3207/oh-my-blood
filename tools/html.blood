@@ -200,7 +200,7 @@ priv fn html_to_markdown(src: str, base: std.url.Url, limit: u64) -> str {
             at = lt + 1
             let tag = read_html_tag(src, mut at)
             if html_kind(tag.name) is .Raw {
-                at = std.text.find_fold_from(src, "</${tag.name}", at) ?? n
+                at = end_of_raw_text(src, at, tag.name)
             } else {
                 open_element(mut p, tag, base)
             }
@@ -217,6 +217,17 @@ priv fn html_to_markdown(src: str, base: std.url.Url, limit: u64) -> str {
     }
     close_down_to(mut p, 0)
     std.mem.take(mut p.w.out)
+}
+
+/// Stops at the matching end tag, not a longer name such as `</scripture>` inside a script.
+priv fn end_of_raw_text(src: str, from: u64, name: str) -> u64 {
+    let prefix = "</$name"
+    let at = from
+    loop {
+        let lt = std.text.find_fold_from(src, prefix, at) ?? return src.len()
+        at = lt + prefix.len()
+        if at < src.len() && ends_word(src.byte(at)) { return lt }
+    }
 }
 
 /// Reads the tag whose name starts at `at`, and moves `at` past it.
