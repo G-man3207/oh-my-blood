@@ -33,3 +33,4 @@ jobs:
           test -s out/index.html
           test -s out/icon.svg
           test -s out/opengraph-image.png
+          node --test

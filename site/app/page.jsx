@@ -7,14 +7,14 @@ const [, INSTALL] = readFileSync("../README.md", "utf8").match(/## Install\s+```
 
 const seconds = ms => (ms < 100 ? `${ms.toFixed(ms < 10 ? 1 : 0)} ms` : `${(ms / 1000).toFixed(2)} s`);
 const megabytes = mb => `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
-const METRICS = [
+const METRICS = /** @type {const} */ ([
 	["program_mb", "program size", "one file, installed", megabytes],
 	["prompt_ms", "start", "launch to first prompt sent", seconds],
 	["memory_mb", "memory", "open and idle", megabytes],
 	["stream_cpu_percent", "processor", "one core, while text streams in", percent => `${percent.toFixed(0)}%`],
 	["tool_step_ms", "per tool call", "the harness's own time", seconds],
 	["request_tokens", "instructions", "sent with every new session", tokens => `${(tokens / 1000).toFixed(1)}k tokens`],
-];
+]);
 
 const about = {
 	"@context": "https://schema.org",
@@ -110,6 +110,7 @@ export default function Page() {
 			>
 				<p className="legend">
 					<span className="red">omb {omb.version}</span> <span className="soft">oh-my-pi {omp.version}</span>
+					<small>ratio: oh-my-pi ÷ omb</small>
 				</p>
 				<ul className="bars">
 					{METRICS.map(([key, name, what, format]) => (
@@ -120,13 +121,16 @@ export default function Page() {
 							</div>
 							<div>
 								<span className="bar" style={{ "--share": omb[key] / omp[key] }}>
-									{format(omb[key])}
+									{`omb: ${format(omb[key])}`}
 								</span>
 								<span className="bar other" style={{ "--share": 1 }}>
-									{format(omp[key])}
+									{`oh-my-pi: ${format(omp[key])}`}
 								</span>
 							</div>
-							<mark>{Math.round(omp[key] / omb[key])}×</mark>
+							<mark>
+								<span className="sr-only">oh-my-pi divided by omb: </span>
+								{`${Math.round(omp[key] / omb[key])}×`}
+							</mark>
 						</li>
 					))}
 				</ul>
