@@ -111,6 +111,31 @@ test "scrolling up stops following and End resumes" {
     assert r.t.contains("last")
 }
 
+test "resume, resize and Ctrl-O lay out only the visible end of a long session" {
+    let history: Vec<omb.llm.Message> = []
+    for i in 0..500 {
+        history.push(omb.llm.Message { role: .Assistant, parts: [.ToolCall { id: "$i", name: "read", args: "{\"path\":\"$i.txt\"}" }] })
+        history.push(omb.llm.Message { role: .User, parts: [.ToolResult { id: "$i", text: "first $i\nlast $i", is_error: false }] })
+    }
+    let r = rig(60, 10)
+    r.a = App.new(r.a.start.clone(), history)
+    r.draw()
+    // Six rows fit: six folded calls or two expanded ones.
+    assert r.a.entries[493].rows() == 0 && r.a.entries[494].rows() == 1
+    r.key('o', terminal.MOD_CTRL)
+    r.t.resize(40, 10)
+    r.draw()
+    assert r.a.entries[493].rows() == 0 && r.a.entries[494].rows() == 1
+    assert r.t.contains("first 498") && r.t.contains("last 499")
+    r.key(terminal.KEY_PAGE_UP, 0)
+    assert r.t.contains("first 496") && r.t.contains("last 497") && !r.t.contains("first 498")
+    r.key(terminal.KEY_PAGE_DOWN, 0)
+    assert r.a.list.is_following_tail() && r.t.contains("last 499")
+    r.key(terminal.KEY_PAGE_UP, 0)
+    r.key('o', terminal.MOD_CTRL)
+    assert r.t.contains("494.txt") && r.t.contains("499.txt") && !r.t.contains("first 496")
+}
+
 test "a tool row marks broken arguments without echoing them" {
     let r = rig(80, 24)
     r.say(.ToolStarted { id: "1", name: "bash", arg: omb.agent.main_argument(r#"{"command":"partial"#) })
@@ -332,4 +357,31 @@ test "a resumed session shows its tool calls with their results" {
     assert !r.t.contains("hmm")
     r.key('o', terminal.MOD_CTRL)
     assert r.t.contains("hmm")
+}
+
+test "scrolling into deferred Markdown matches a transcript laid out in full" {
+    let history = [omb.llm.Message { role: .Assistant, parts: [
+        .Thinking { text: "# Step $i\n\nWork through the **details**.", signature: "" }
+        .Text("Answer $i with enough text to wrap at a narrow width.\n\n```rust\nlet n = $i;\n```")
+    ] } for i in 0..8]
+    let r = rig(70, 14)
+    let full = rig(30, 120)
+    r.a = App.new(r.a.start.clone(), history)
+    full.a = App.new(full.a.start.clone(), history)
+    r.draw()
+    r.t.resize(30, 14)
+    r.key('o', terminal.MOD_CTRL)
+    full.key('o', terminal.MOD_CTRL)
+    assert full.a.entries[0].rows() > 0 && r.a.entries[0].rows() == 0
+    full.t.resize(30, 14)
+    full.draw()
+    assert r.t.text() == full.t.text()
+    for key in [terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN] {
+        for _ in 0..12 {
+            r.key(key, 0)
+            full.key(key, 0)
+            assert r.t.text() == full.t.text()
+        }
+    }
+    assert r.a.entries[0].rows() > 0 && r.a.list.is_following_tail()
 }

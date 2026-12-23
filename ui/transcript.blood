@@ -30,6 +30,8 @@ pub struct Entry {
     pub at: u64 = 0
     pub secs: u64 = 0
     pub stale: bool = true
+    priv format: Format = Format { width: 0 }
+    priv expanded: bool = false
     pub doc: Doc = Doc {}
     /// Wrapped ranges of `src` waiting for the Markdown parser to finish their block.
     pub tail: Vec<ui.tokens.TextLine> = []
@@ -39,13 +41,8 @@ pub struct Entry {
 
 pub fn Entry.rows(e: Entry) -> u64 { e.doc.rows.len() + e.tail.len() }
 
-/// Forgets the rows, so that `lay_out` makes them again.
-pub fn Entry.reset(mut e: Entry) {
-    e.doc = Doc {}
-    e.tail = []
-    e.stream = .None
-    e.fed = 0
-    e.stale = true
+pub fn Entry.needs_layout(e: Entry, all: bool, f: Format) -> bool {
+    e.stale || e.format != f || ((e.kind is .Tool | .Thinking) && e.expanded != all)
 }
 
 pub fn Entry.add_progress(mut e: Entry, text: str) {
@@ -59,12 +56,17 @@ pub fn Entry.add_progress(mut e: Entry, text: str) {
 /// Brings the rows up to date with the text. `all` shows tool output and finished thinking in full.
 pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
     let folded = e.kind is .Thinking && e.done && !all
-    if (e.kind is .Reply | .Thinking) && !folded {
-        e.stale = false
-        return render_markdown(mut e, f)
+    let markdown = (e.kind is .Reply | .Thinking) && !folded
+    if !markdown || e.format != f {
+        e.doc = Doc {}
+        e.tail = []
+        e.stream = .None
+        e.fed = 0
     }
-    e.reset()
+    e.format = f
+    e.expanded = all
     e.stale = false
+    if markdown { return render_markdown(mut e, f) }
     match e.kind {
         .Thinking => e.plain(if e.secs > 0 { "thought for ${elapsed(e.secs)}" } else { "thought" }, .Faint, f)
         .User | .Reply => e.plain(e.src.clone(), .Text, f)
