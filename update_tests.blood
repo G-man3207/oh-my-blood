@@ -165,3 +165,27 @@ PATH="$PWD:$PATH" HOME="$PWD" OMB_INSTALL_DIR=./tools sh "$1" > /dev/null
         assert out.stdout.trim() == "omb 9.9.9"
     }
 }
+
+test "CI fetches the locked Blood installer and rejects changed bytes before execution" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-ci")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let commit = "0123456789abcdef0123456789abcdef01234567"
+        let check = r#"set -eu
+cp package.blood "$0"
+sed "/ref:/ { n; s/commit: .*/commit: \"$1\"/; }" package.lock > "$0/package.lock"
+bootstrap="$PWD/.github/install-blood.sh"
+cd "$0"
+export HOME="$PWD" RUNNER_TEMP="$PWD" GITHUB_PATH="$PWD/path"
+curl() {
+  printf '%s\n' "$@"
+  while [ "$1" != -o ]; do shift; done
+  echo 'touch ran' > "$2"
+}
+. "$bootstrap""#
+        let out = std.sys.Process.run_status(script(check, t.path(), commit))?
+        assert out.stdout.contains("https://raw.githubusercontent.com/anomalyco/blood/$commit/tools/install/install.sh")
+        assert out.status != .Code(0) && out.stderr.contains("Blood installer checksum mismatch")
+        assert !std.sys.Fs.exists(t.join("ran")?)? && !std.sys.Fs.exists(t.join("path")?)?
+    }
+}

@@ -11,7 +11,7 @@ A minimal terminal coding agent written in [Blood](https://github.com/anomalyco/
 - To release, set the version in `package.blood` and `main.blood`, then push a `v` tag. GitHub builds, tests and publishes it, and every installed omb finds it within a day. Keep `install.sh` on `main` working for first installs and older versions. To change the installer used for updates, pin its full commit ID and SHA-256 in `update.blood` after committing it. Keep that commit in the history of `main`.
 - `blood guide list`, `blood show SYM`, `blood map --sig 'http.*'`: look up the language and packages instead of guessing.
 
-The compiler version is pinned in `package.blood`. Blood has no backward compatibility yet: change the pin on purpose, then run `blood pkg update`.
+The compiler version is pinned in `package.blood`. Blood has no backward compatibility yet: change the pin on purpose, then run `blood pkg update`. Review `tools/install/install.sh` at the new Blood commit in `package.lock` and update its SHA-256 in `.github/install-blood.sh` if it changed.
 
 ## Scope
 
