@@ -9,8 +9,6 @@ pub struct BadFile {
     pub reason: str
 }
 
-pub fn BadFile.message(e: BadFile) -> str { "${e.path}:${e.line}: ${e.reason}" }
-
 @derive(Eq, Show, std.Json)
 pub struct CustomModel {
     pub id: str

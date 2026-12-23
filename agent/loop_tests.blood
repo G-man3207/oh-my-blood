@@ -50,6 +50,9 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
         // Slow enough for a call that wrongly ran beside it to finish first.
         if name == "write" { let _ = cancel.wait_timeout(50_000_000) }
         std.sync.Shared.with_mutex(ran, { mut r => r.push(name.clone()) })
+        if name == "image" {
+            return omb.tools.Output { text: "ran image", images: [omb.tools.Image { mime: "image/png", data: "aW1n" }] }
+        }
         if name == "edit" { omb.tools.Output.error("no such line") } else { omb.tools.Output.ok("ran $name") }
     }
 
@@ -110,8 +113,8 @@ fn results(m: omb.llm.Message) -> Vec<str> {
     out
 }
 
-test "tool results go back to the model in the order it called them" {
-    provide { std.tasks.PoolTasks, Fake([.Call(["a", "b", "c"]), .Say("done")]) } {
+test "the model gets tool results in call order followed by their images" {
+    provide { std.tasks.PoolTasks, Fake([.Call(["a", "image", "c"]), .Say("done")]) } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
@@ -119,7 +122,12 @@ test "tool results go back to the model in the order it called them" {
         run_turn(mut history, mut usage, source.token())?
         let asked = Probe.requests()
         assert asked.len() == 2
-        assert results(asked[1][2]) == ["id-a: ran a", "id-b: ran b", "id-c: ran c"]
+        assert asked[1][2].parts == [
+            omb.llm.Part.ToolResult { id: "id-a", text: "ran a", is_error: false },
+            .ToolResult { id: "id-image", text: "ran image", is_error: false },
+            .ToolResult { id: "id-c", text: "ran c", is_error: false },
+            .Image { mime: "image/png", data: "aW1n" },
+        ]
         assert history.len() == 4 && history[3].text() == "done"
         assert Probe.recorded() == 3
         assert Probe.events().contains(.Delta(.Text("done")))

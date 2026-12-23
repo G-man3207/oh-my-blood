@@ -118,7 +118,7 @@ test "Enter sends, Shift-Enter breaks the line, Esc stops, Ctrl-C twice quits" {
     assert r.sent().is_empty()
     assert r.t.contains("› one\n  two")
     r.key(terminal.KEY_ENTER, 0)
-    assert r.sent() == [omb.agent.Command.Prompt { text: "one\ntwo", images: [] }]
+    assert r.sent() == [omb.agent.Command.Prompt("one\ntwo")]
 
     r.key(terminal.KEY_ESCAPE, 0)
     assert r.sent().is_empty()
@@ -189,14 +189,14 @@ test "slash commands reach the agent" {
     r.key(terminal.KEY_ENTER, 0)
     r.write("/new")
     r.key(terminal.KEY_ENTER, 0)
-    assert r.sent() == [omb.agent.Command.Prompt { text: "/review", images: [] }, omb.agent.Command.New]
+    assert r.sent() == [omb.agent.Command.Prompt("/review"), omb.agent.Command.New]
     assert r.t.contains("oh my blood")
     r.say(.Notice("omb 9 is available."))
     r.draw()
     assert r.t.contains("oh my blood") && r.t.contains("omb 9 is available.")
     r.write("/tmp/x is missing")
     r.key(terminal.KEY_ENTER, 0)
-    assert r.sent() == [omb.agent.Command.Prompt { text: "/tmp/x is missing", images: [] }]
+    assert r.sent() == [omb.agent.Command.Prompt("/tmp/x is missing")]
 }
 
 test "/loop in a loop ends it after the round, and only while it runs" {
@@ -251,10 +251,10 @@ test "a long paste folds to a label and is sent whole" {
     r.draw()
     assert r.t.contains("› see [paste 1: 10 lines]")
     r.key(terminal.KEY_ENTER, 0)
-    assert r.sent() == [omb.agent.Command.Prompt { text: "see ${long.replace("\r", "\n")}", images: [] }]
+    assert r.sent() == [omb.agent.Command.Prompt("see ${long.replace("\r", "\n")}")]
     r.key(terminal.KEY_UP, 0)
     r.key(terminal.KEY_ENTER, 0)
-    assert r.sent() == [omb.agent.Command.Prompt { text: "see ${long.replace("\r", "\n")}", images: [] }]
+    assert r.sent() == [omb.agent.Command.Prompt("see ${long.replace("\r", "\n")}")]
 }
 
 test "nothing is scheduled when nothing happens" {
