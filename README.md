@@ -145,6 +145,8 @@ If you stop a turn or start a new session, omb discards pending answers. A later
 
 The model can read, write, edit and search files, run commands in the foreground or background, run Python and JavaScript cells that keep their state, search the web and fetch pages, ask you a question, hand work to subagents, and message your other omb agents.
 
+`edit` checks the latest `[path#TAG]` for each file and verifies that the file still matches what the model saw. Reading unchanged text keeps the same tag. Once omb sees a different version, the old tag no longer works in that run, even if the original text returns.
+
 `write` and `edit` finish writing a temporary file before replacing the original. They keep its permissions and follow symbolic links without replacing the links. If the folder can't be synced to disk after a replacement, omb warns that the change may not survive a crash.
 
 Only `write` and `edit` can run a Bash command in `then`. It runs after a successful change, and its output comes back with the result. `read`, `grep` and `glob` ignore `then`.

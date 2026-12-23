@@ -4,7 +4,7 @@ namespace omb.tools
 priv const EDIT_DESCRIPTION: str = """
     Edits, moves and deletes files by line number. `input` holds one section per file:
     ```
-    [src/a.txt#1A2B]
+    [src/a.txt#1A2B3]
     PUT 3.=5:
     +new line
     +another
@@ -291,11 +291,14 @@ priv fn parse_patch(input: str) -> Vec<Section> fails { FileError } {
 }
 
 priv fn parse_header(op: str, row: u64) -> Section fails { FileError } {
-    let wrong = "a header looks like `[path#1A2B]`, with the tag from the latest `read` or `grep`."
+    let wrong = "a header looks like `[path#1A2B3]`, with the tag from the latest `read` or `grep`."
     if !op.ends_with("]") { fail bad_row(row, wrong) }
     let inner = op[1..op.len() - 1]
     let parts = try { inner.rsplit_once("#")? } catch { NotFound {} => fail bad_row(row, wrong) }
-    if parts.before.is_empty() || parts.after.len() != 4 { fail bad_row(row, wrong) }
+    // Up to 16 generation digits plus four digest digits. Older sessions have only four.
+    if parts.before.is_empty() || parts.after.len() < 4 || parts.after.len() > 20 { fail bad_row(row, wrong) }
+    let digits = parts.after.skip_bytes(0) { b => std.text.is_ascii_hexdigit(b) }
+    if digits != parts.after.len() { fail bad_row(row, wrong) }
     Section { row, path: parts.before, tag: std.text.ascii_upper_str(parts.after) }
 }
 
