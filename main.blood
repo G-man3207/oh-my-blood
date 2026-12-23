@@ -2,13 +2,14 @@
 namespace omb
 
 /// Kept equal to the version in `package.blood`; a release's tag has to match it.
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.1.1"
 
 const USAGE: str = """
     omb                     start a new session in this folder
     omb resume [id]         go on with the last session of this folder, or the one with this id
     omb login <provider>    sign in, or save an API key
     omb logout <provider>   forget a login
+    omb update              install the newest version
     omb --version           show the version
 
     Providers: openai-codex (ChatGPT), xai-oauth (Grok), claude-agent (your Claude plan, through
@@ -40,6 +41,10 @@ pub fn main() -> u8 {
                 }
                 "logout" if args.len() == 2 => {
                     omb.auth.logout(args[1])?
+                    0
+                }
+                "update" if args.len() == 1 => {
+                    std.sys.Stdio.eprintln(update(official(), std.sys.home_dir() ?? "", started_as())?)
                     0
                 }
                 "--version" => {
@@ -81,6 +86,7 @@ struct Ready {
     setup: omb.agent.Setup
     config: omb.agent.TurnConfig
     start: omb.ui.Start
+    update: omb.store.Update
 }
 
 /// Reads everything a session needs. `resume` is a session id, or empty for this folder's last one.
@@ -122,6 +128,7 @@ fn prepare(resume: Option<str>) -> Ready
             plugins: [p.text.clone() for p in context.prompts]
         })
         Ready {
+            update: settings.update
             config: omb.agent.TurnConfig {
                 model: model.clone()
                 effort
@@ -171,12 +178,20 @@ layer omb.agent.Display.Screen(inbox: std.sync.Channel<omb.ui.Msg>, waker: termi
     }
 }
 
+/// A failed check says nothing: the next start tries again.
+fn tell_about_updates(update: omb.store.Update, home: str, program: str, over: std.tasks.CancelToken)
+    needs { omb.agent.Display, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if update is .Off { return }
+    let news = update_in_background(official(), home, program, update is .Auto, over) catch { std.sys.IoError { .. } => .None }
+    if news is .Some(text) { omb.agent.Display.show(.Notice(text.clone())) }
+}
+
 fn run_session(move r: Ready) -> u8
     needs {
         std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, http.HostLookup, http.Client
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
     } {
-    let Ready { setup, config, start } = move r
+    let Ready { setup, config, start, update } = move r
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let inbox = std.sync.Channel.unbounded<omb.ui.Msg>()
@@ -184,6 +199,8 @@ fn run_session(move r: Ready) -> u8
     let commands = std.sync.Channel.unbounded<omb.agent.Command>()
     defer std.sync.Channel.release(move commands)
     let cwd = setup.cwd.clone()
+    let home = setup.home.clone()
+    let program = started_as()
     provide {
         omb.auth.Creds.Live(std.sys.Env.snapshot()), omb.llm.Llm.Live(std.sys.temp_dir())
         omb.agent.Display.Screen(inbox, wake.waker()), omb.agent.Link.Live(config)
@@ -195,6 +212,7 @@ fn run_session(move r: Ready) -> u8
         scope {
             let agent = fork { omb.agent.drive(commands, setup) }
             let jobs = fork { omb.tools.Jobs.tend(over.token()) }
+            let updates = fork { tell_about_updates(update, home, program, over.token()) }
             let sink = commands.sink()
             let status = omb.ui.run(inbox, sink, wake, move start)
             std.sync.Sink.release(move sink)
@@ -203,6 +221,7 @@ fn run_session(move r: Ready) -> u8
             std.tasks.Task.join_ok(move agent)
             over.cancel()
             std.tasks.Task.join_ok(move jobs)
+            std.tasks.Task.join_ok(move updates)
             status
         }
     }

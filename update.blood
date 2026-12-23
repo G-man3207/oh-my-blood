@@ -1,0 +1,134 @@
+/// Finding and installing new versions.
+namespace omb
+
+/// Where new versions come from; tests use `file:` addresses.
+struct Source {
+    /// Leads to a page whose address ends in `/v` and the newest version.
+    latest: str
+    installer: str
+}
+
+const CHECK_EVERY_NS: i64 = 86_400_000_000_000
+
+/// Saves the newest version at `$1` in the file `$0`.
+const CHECK: str = r#"page="$(curl -fsSIL --max-time 5 -o /dev/null -w '%{url_effective}' "$1")" && printf '%s\n' "${page##*/v}" > "$0""#
+
+/// Runs the installer at `$1` for the program that was started as `$0`. It checks the download and
+/// that it starts before it replaces anything.
+const INSTALL: str = r#"set -e
+omb="$(command -v -- "$0")"
+omb="$(readlink -f -- "$omb")"
+dir="${omb%/*}"
+if [ "${omb##*/}" != omb ] || [ -e "$dir/package.blood" ]; then
+  echo "$omb didn't come from install.sh, so update it the way you installed it." >&2
+  exit 1
+fi
+script="$(curl -fsSL "$1")"
+OMB_INSTALL_DIR="$dir" sh -c "$script" > /dev/null"#
+
+fn official() -> Source {
+    Source {
+        latest: "https://github.com/G-man3207/oh-my-blood/releases/latest"
+        installer: "https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh"
+    }
+}
+
+/// `omb update`, where `program` is what the user typed to start omb.
+fn update(from: Source, home: str, program: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let file = latest_file(home)?
+    run_script(CHECK, file, from.latest)?
+    let .Some(version) = newer_version(file) else { return "omb $VERSION is the newest version." }
+    run_script(INSTALL, program, from.installer)?
+    "Updated omb from $VERSION to $version."
+}
+
+/// Looks for a new version at most once a day and installs it if the user chose that. Returns what
+/// to tell them; nothing when there is nothing new, or when the session ends first.
+fn update_in_background(from: Source, home: str, program: str, install: bool, over: std.tasks.CancelToken) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let file = latest_file(home)?
+    let due = is_due(file)
+    if due && !finishes(CHECK, file, from.latest, false, over)? { return .None }
+    let version = newer_version(file)?
+    if install && due {
+        if finishes(INSTALL, program, from.installer, true, over)? {
+            return .Some("omb $version is installed. The next start uses it.")
+        }
+        return .Some("omb $version is available, but it couldn't install itself. Run `omb update` to see why.")
+    }
+    .Some("omb $version is available. Run `omb update` to install it.")
+}
+
+fn latest_file(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(home, ".omb")
+    std.sys.Fs.make_dir_all(dir)?
+    std.path.join(dir, "latest_version")
+}
+
+fn is_due(file: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Ok(found) = (try std.sys.Fs.stat(file)) else { return true }
+    let age = std.sys.Clock.wall().ns - found.modified.ns
+    age < 0 || age >= CHECK_EVERY_NS
+}
+
+fn newer_version(file: str) -> Option<str> needs { std.sys.Fs } {
+    let version = (std.sys.Fs.read_text(file) ?? "").trim().clone()
+    if is_newer(version, VERSION) { .Some(version) } else { .None }
+}
+
+fn is_newer(a: str, b: str) -> bool {
+    let .Some(x) = numbers(a) else { return false }
+    let .Some(y) = numbers(b) else { return false }
+    x > y
+}
+
+/// The parts of a version such as `0.1.0`.
+fn numbers(version: str) -> Option<Vec<u64>> {
+    let parts: Vec<u64> = []
+    for part in version.split(".") {
+        let n: Option<u64> = try std.num.parse_u64(part)
+        parts.push(n?)
+    }
+    if parts.len() == 3 { .Some(parts) } else { .None }
+}
+
+fn started_as() -> str needs { std.sys.Env } {
+    match std.os.argv0_bytes() {
+        .Some(name) => name.into_str_lossy()
+        .None => "omb"
+    }
+}
+
+fn script(text: str, first: str, second: str) -> std.sys.Command {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, text)
+    std.sys.arg(mut cmd, first)
+    std.sys.arg(mut cmd, second)
+    cmd
+}
+
+fn run_script(text: str, first: str, second: str) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let out = std.sys.Process.run_status(script(text, first, second))?
+    if out.status != .Code(0) { fail Refused { message: "Can't update omb. ${out.stderr.trim()}" } }
+}
+
+/// Whether the script succeeded. If the session ends first, the script is stopped, or left to end
+/// by itself if it `outlives` the session.
+fn finishes(text: str, first: str, second: str, outlives: bool, over: std.tasks.CancelToken) -> bool
+    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let io = std.sys.spawn_io(script(text, first, second), quiet)?
+    let status: Option<std.sys.Exit> = .None
+    loop {
+        status = io.try_wait() ?? .Some(.Unknown)
+        if status.is_some() || over.wait_timeout(50_000_000) { break }
+    }
+    if !outlives {
+        io.abort()
+    } else if move io.detach() is .Err(e) {
+        let std.sys.IoDetachError { child, .. } = move e
+        child.abort()
+    }
+    status == .Some(.Code(0))
+}

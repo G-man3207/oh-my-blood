@@ -79,6 +79,7 @@ priv fn App.ink(a: App, hue: Hue) -> tui.Style { a.palette.style(Ink { hue }, 25
 priv fn App.draw_intro(a: App, mut v: tui.View<Msg>) {
     v.rich(ROW) { mut v => v.span("  oh my blood", a.palette.style(Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }, 255)) }
     v.rich(ROW) { mut v => v.span("  / commands   esc stop   ctrl-o expand   ctrl-c twice to quit", a.ink(.Faint)) }
+    if !a.news.is_empty() { v.rich(ROW) { mut v => v.span("  ${a.news}", a.ink(.Soft)) } }
 }
 
 priv fn App.draw_transcript(a: App, mut v: tui.View<Msg>) {

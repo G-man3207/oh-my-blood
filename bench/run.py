@@ -154,7 +154,7 @@ def homes(port):
     for i in range(TOOL_CALLS):
         open(f"{root}/work/file{i}.txt", "w").write(f"line {i}\n" * 40)
     model = {"id": "fake-1", "context_window": 200000, "max_tokens": 8000}
-    json.dump({"model": "local/fake-1", "providers": [{"name": "local", "base_url": url, "api": "Completions", "models": [model]}]}, open(f"{root}/omb/.omb/settings.json", "w"))
+    json.dump({"model": "local/fake-1", "update": "Off", "providers": [{"name": "local", "base_url": url, "api": "Completions", "models": [model]}]}, open(f"{root}/omb/.omb/settings.json", "w"))
     open(f"{root}/omp/.omp/agent/config.yml", "w").write("setupVersion: 3\nstartup:\n  checkUpdate: false\nmodelRoles:\n  default: local/fake-1\n")
     open(f"{root}/omp/.omp/agent/models.yml", "w").write(
         f"providers:\n  local:\n    baseUrl: {url}\n    api: openai-completions\n    apiKey: LOCAL_API_KEY\n"

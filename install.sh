@@ -18,7 +18,9 @@ main() {
   [ -z "${OMB_VERSION:-}" ] || from="$releases/download/$OMB_VERSION"
   dir="${OMB_INSTALL_DIR:-$HOME/.local/bin}"
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  # Its own name, because two omb windows may update at the same time.
+  new="$dir/.omb.new.$$"
+  trap 'rm -rf "$tmp" "$new"' EXIT
 
   archive="omb-$build.tar.gz"
   for file in "$archive" SHA256SUMS; do
@@ -33,8 +35,8 @@ main() {
 
   mkdir -p "$dir"
   # Moved into place in one step, so an omb that is running keeps its own file.
-  cp omb "$dir/.omb.new"
-  mv -f "$dir/.omb.new" "$dir/omb"
+  cp omb "$new"
+  mv -f "$new" "$dir/omb"
   echo "Installed $version in $dir."
   case ":$PATH:" in
     *":$dir:"*) echo "Next: omb login, then omb." ;;

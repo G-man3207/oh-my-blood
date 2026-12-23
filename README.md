@@ -11,7 +11,7 @@ A minimal coding agent for the terminal, written in [Blood](https://blood-lang.o
 curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh
 ```
 
-One 6.5 MB file goes to `~/.local/bin`, after its checksum is verified. Run the same line to update, and delete the file to uninstall. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
+One 6.5 MB file goes to `~/.local/bin`, after its checksum is verified. `omb update` installs the newest version, and deleting the file uninstalls it. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
 
 ## Small and fast
 
@@ -67,6 +67,7 @@ blood build omb.main -o ./omb
   "model": "openai-codex/gpt-6.3-astra",
   "effort": "Xhigh",
   "motion": true,
+  "update": "Notify",
   "compact_at_percent": 80,
   "providers": [
     {
@@ -78,6 +79,8 @@ blood build omb.main -o ./omb
   ]
 }
 ```
+
+`update` is what to do about new versions: `Notify` tells you, `Auto` installs them in the background for the next start, and `Off` never looks. omb asks GitHub at most once a day.
 
 `api` is `Completions`, `Responses` or `Anthropic`. The key for `my-server` is `MY_SERVER_API_KEY`, or `omb login my-server`.
 

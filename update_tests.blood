@@ -1,0 +1,72 @@
+namespace omb
+
+/// A release server and an installed `omb` in one folder.
+struct Stage { home: str, from: Source, omb: str }
+
+/// The installer writes `new` where it is told to install.
+fn stage(dir: str, version: str) -> Stage needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tags = std.path.join(dir, "tag")
+    let bin = std.path.join(dir, "bin")
+    std.sys.Fs.make_dir_all(tags)?
+    std.sys.Fs.make_dir_all(bin)?
+    std.sys.write_text(std.path.join(tags, "v$version"), "")?
+    std.sys.write_text(std.path.join(dir, "install.sh"), r#"printf new > "$OMB_INSTALL_DIR/omb""#)?
+    std.sys.write_text(std.path.join(bin, "omb"), "old")?
+    Stage {
+        home: dir.clone()
+        from: Source { latest: "file://$tags/v$version", installer: "file://$dir/install.sh" }
+        omb: std.path.join(bin, "omb")
+    }
+}
+
+test "only a higher version is an update" {
+    assert is_newer("0.1.1", "0.1.0") && is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.9.9")
+    assert !is_newer("0.1.0", "0.1.0") && !is_newer("0.0.9", "0.1.0")
+    assert !is_newer("https://github.com/x/y/releases", "0.1.0") && !is_newer("", "0.1.0") && !is_newer("9.9", "0.1.0")
+}
+
+test "a new version is announced, or installed, once a day" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = stage(t.path(), "99.0.0")?
+        let over = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move over)
+
+        let told = update_in_background(s.from, s.home, s.omb, false, over.token())?
+        assert told == .Some("omb 99.0.0 is available. Run `omb update` to install it.")
+        assert std.sys.Fs.read_text(s.omb)? == "old"
+        // Later the same day nothing is asked again, so the server may be gone.
+        let gone = Source { latest: "file:///nowhere/v100.0.0", installer: "file:///nowhere" }
+        assert update_in_background(gone, s.home, s.omb, true, over.token())? == told
+        assert std.sys.Fs.read_text(s.omb)? == "old"
+
+        std.sys.Fs.remove(latest_file(s.home)?)?
+        assert update_in_background(gone, s.home, s.omb, true, over.token())? is .None
+        assert update_in_background(s.from, s.home, s.omb, true, over.token())? == .Some("omb 99.0.0 is installed. The next start uses it.")
+        assert std.sys.Fs.read_text(s.omb)? == "new"
+    }
+}
+
+test "omb update installs next to the program itself, and leaves a source folder alone" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let old = stage(t.path(), VERSION)?
+        assert update(old.from, old.home, old.omb)? == "omb $VERSION is the newest version."
+        assert std.sys.Fs.read_text(old.omb)? == "old"
+
+        let s = stage(t.path(), "99.0.0")?
+        let source = std.path.join(std.path.parent(s.omb) ?? "", "package.blood")
+        std.sys.write_text(source, "")?
+        let refused = try { update(s.from, s.home, s.omb)? } catch {
+            Refused { message } => message.clone()
+            _ => ?
+        }
+        assert refused.contains("didn't come from install.sh") && std.sys.Fs.read_text(s.omb)? == "old"
+
+        std.sys.Fs.remove(source)?
+        assert update(s.from, s.home, s.omb)? == "Updated omb from $VERSION to 99.0.0."
+        assert std.sys.Fs.read_text(s.omb)? == "new"
+    }
+}

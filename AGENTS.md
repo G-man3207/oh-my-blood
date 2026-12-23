@@ -7,7 +7,7 @@ A minimal terminal coding agent written in [Blood](https://github.com/anomalyco/
 - `blood test`: the inner loop. Checks and tests what your edit reaches.
 - `blood check && blood lint && blood build omb.main -o ./omb`: once, before you call work done.
 - `python3 bench/run.py ./omb "$(which omp)" > bench/results.json && python3 bench/chart.py < bench/results.json > bench/results.svg`: refreshes the README's numbers.
-- To release, set the version in `package.blood` and `main.blood`, then push a `v` tag. GitHub builds, tests and publishes it, and `install.sh` picks it up.
+- To release, set the version in `package.blood` and `main.blood`, then push a `v` tag. GitHub builds, tests and publishes it, and every installed omb finds it within a day. `omb update` runs the `install.sh` on `main`, so that file has to keep working for older versions.
 - `blood guide list`, `blood show SYM`, `blood map --sig 'http.*'`: look up the language and packages instead of guessing.
 
 The compiler version is pinned in `package.blood`. Blood has no backward compatibility yet: change the pin on purpose, then run `blood pkg update`.

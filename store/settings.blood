@@ -29,6 +29,17 @@ pub struct CustomProvider {
     pub models: Vec<CustomModel>
 }
 
+/// What to do when there is a new version of omb.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Update {
+    /// Never look for one.
+    Off
+    /// Tell the user.
+    Notify
+    /// Install it, for the next start.
+    Auto
+}
+
 /// `~/.omb/settings.json`.
 @derive(Eq, Show, std.Json)
 pub struct Settings {
@@ -36,6 +47,7 @@ pub struct Settings {
     pub model: str = "anthropic/claude-opus-5-6"
     pub effort: omb.llm.Effort = omb.llm.Effort.Xhigh
     pub motion: bool = true
+    pub update: Update = Update.Notify
     /// How full the context window may get before the conversation is summarized.
     pub compact_at_percent: u64 = 80
     pub providers: Vec<CustomProvider> = []

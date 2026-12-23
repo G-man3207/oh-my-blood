@@ -154,6 +154,9 @@ test "slash commands reach the agent" {
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.Prompt { text: "/review", images: [] }, omb.agent.Command.New]
     assert r.t.contains("oh my blood")
+    r.say(.Notice("omb 9 is available."))
+    r.draw()
+    assert r.t.contains("oh my blood") && r.t.contains("omb 9 is available.")
     r.write("/tmp/x is missing")
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.Prompt { text: "/tmp/x is missing", images: [] }]
