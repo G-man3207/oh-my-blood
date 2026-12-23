@@ -179,7 +179,13 @@ pre del {
 
 .legend {
 	display: flex;
-	gap: 26px;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 26px;
+}
+
+.legend small {
+	margin-left: auto;
 }
 
 .legend span::before {
@@ -212,6 +218,16 @@ dl {
 
 .bars mark {
 	justify-self: end;
+	text-transform: none;
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
 }
 
 small {
@@ -229,7 +245,7 @@ small {
 
 /* The label needs room of its own next to the longest bar. */
 .bar::before {
-	width: max(4px, calc((100% - 110px) * var(--share)));
+	width: max(4px, calc((100% - 24ch) * var(--share)));
 	height: 10px;
 	background: var(--red);
 	content: "";
@@ -291,7 +307,9 @@ footer {
 	dd {
 		margin-bottom: 12px;
 	}
+}
 
+@media (max-width: 1024px) {
 	.bars li {
 		grid-template-columns: minmax(0, 1fr) auto;
 	}

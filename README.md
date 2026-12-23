@@ -170,7 +170,7 @@ Run `npx husky@9.1.7` once per clone from the repository root. Husky runs `blood
 
 For a cross-platform build, choose **Actions → build → Run workflow** on GitHub. Each platform runs `blood check`, `blood lint` and `blood test` before building. Pushing a `v*` tag also runs the build and publishes a release if the version matches. Manual runs never publish.
 
-To check the website locally, use Node.js 26 and run `cd site && npm ci && npm run build`. The `site` workflow runs this build and checks the exported page, icon and preview image on branch pushes that change `site/`, `README.md`, `bench/results.json` or the workflow itself.
+To check the website locally, use Node.js 26 and run `cd site && npm ci && npm run build && node --test`. The `site` workflow checks the exported page, comparison labels, icon and preview image on branch pushes that change `site/`, `README.md`, `bench/results.json` or the workflow itself.
 
 ## Settings
 
