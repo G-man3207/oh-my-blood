@@ -69,6 +69,28 @@ test "an API key is saved without being shown, and logout removes it" {
     }
 }
 
+test "login rejects a typo without prompting and accepts a custom provider" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, QuietTty, std.sys.Clock.Fixed,
+        std.sys.Random.Fixed, std.sys.Net.Live, std.sys.Poll.Test, std.sys.Process.Test,
+        http.Client.Stub(.empty())
+    } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.omb")?
+        std.sys.write_text("/h/.omb/settings.json", """
+            {"providers": [{"name": "local", "base_url": "http://localhost:8080", "api": "Completions", "models": []}]}
+            """)?
+        std.sys.Stdio.Capture.feed_text("test-key\r")
+        let refused = try login("antropic")
+        assert refused is .Err(e) && e.message.contains("antropic") && e.message.contains("anthropic") && e.message.contains("local")
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert !std.sys.Fs.exists("/h/.omb/auth.json")?
+
+        login("local")?
+        assert load_saved("/h/.omb")?.get_view("local") is .Some(.ApiKey("test-key"))
+    }
+}
+
 /// What `omb login claude-agent` says to a `claude auth status`; empty when all is well.
 priv fn complaint(code: u8, answer: str) -> str {
     match (try check_claude(std.sys.Output { status: .Code(code), stdout: answer.clone(), stderr: "" })) {

@@ -14,6 +14,15 @@ pub fn NoMatch.message(e: NoMatch) -> str {
     "`${e.query}` could be any of: ${std.text.join(e.candidates, ", ")}"
 }
 
+/// Every provider a user can log in to, even before adding models to a custom one.
+pub fn provider_names(settings: Settings) -> Vec<str> {
+    let names = [m.provider.clone() for m in builtin_models()]
+    for p in settings.providers { names.push(p.name.clone()) }
+    names.sort()
+    names.dedup()
+    names
+}
+
 /// The built-in models, with the user's own added; one with the same provider and id replaces ours.
 pub fn models(settings: Settings) -> Vec<omb.llm.Model> {
     let out = builtin_models()
