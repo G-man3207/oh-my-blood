@@ -151,6 +151,8 @@ For long `bash` output, omb shows the start and end and saves up to 256 MiB in a
 
 `web_search` uses built-in models, not the model selected for the conversation. It tries the providers you're signed in to in this order: ChatGPT, OpenAI, xAI with an API key, Grok with browser sign-in, then Anthropic. If none works, it reports any problems reading `auth.json` or refreshing a sign-in. If you're signed out of all five, it tells you how to sign in. `fetch` needs no login.
 
+When `fetch` converts HTML to Markdown, it resolves relative links against the final page URL after redirects. The first `<base href>` overrides that default if it resolves to an HTTP or HTTPS URL. `fetch` resolves a relative base against the final page URL.
+
 Tool rows and subagent progress show the tool name and a short preview of its main argument, such as the path for a write. The tool still receives the full arguments.
 
 | `eval` feature | What you need on `PATH` |

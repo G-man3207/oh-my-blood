@@ -58,7 +58,7 @@ priv struct HtmlTag {
     name: str
     self_closing: bool = false
     hidden: bool = false
-    href: str = ""
+    href: Option<str> = .None
     class: str = ""
     alt: str = ""
     start: str = ""
@@ -184,10 +184,13 @@ priv struct HtmlPage {
     lang: str = ""
 }
 
-/// Converts `src`, resolving links against `base`. Stops soon after `limit` bytes of output.
+/// Converts `src`, resolving links against the first `<base href>` or `url`. Stops soon after `limit` bytes of output.
 /// Only `<!--` opens a comment. Other declarations end at the first `>` so malformed ones don't hide the rest of the page.
-priv fn html_to_markdown(src: str, base: std.url.Url, limit: u64) -> str {
+priv fn html_to_markdown(src: str, url: std.url.Url, limit: u64) -> str {
     let p = HtmlPage {}
+    let base = url.clone()
+    let saw_base_href = false
+    let saw_link = false
     let n = src.len()
     let at: u64 = 0
     while at < n && p.w.out.len() + p.outer.out.len() + p.cell_bytes + p.pre.len() <= limit {
@@ -199,9 +202,22 @@ priv fn html_to_markdown(src: str, base: std.url.Url, limit: u64) -> str {
         if std.text.is_ascii_alpha(c) {
             at = lt + 1
             let tag = read_html_tag(src, mut at)
-            if html_kind(tag.name) is .Raw {
+            let kind = html_kind(tag.name)
+            if kind is .Raw {
                 at = end_of_raw_text(src, at, tag.name)
+            } else if tag.name == "base" && !saw_base_href && tag.href is .Some(href) && !is_dropping(p) {
+                saw_base_href = true
+                if href.len() > MAX_HREF { continue }
+                let resolved = url.resolve(href) ?? continue
+                if (resolved.scheme != "http" && resolved.scheme != "https") || resolved.text.len() > MAX_HREF { continue }
+                base = resolved
+                // A late base applies to earlier links too. Only the first base href can restart the scan.
+                if saw_link {
+                    p = HtmlPage {}
+                    at = 0
+                }
             } else {
+                if kind is .Link { saw_link = true }
                 open_element(mut p, tag, base)
             }
         } else if c == '/' && std.text.is_ascii_alpha(c2) {
@@ -286,7 +302,7 @@ priv fn skip_spaces(src: str, mut at: u64) {
 
 priv fn set_attribute(mut tag: HtmlTag, name: str, move value: str) {
     match name {
-        "href" => { tag.href = decode_entities(value) }
+        "href" => { tag.href = .Some(decode_entities(value)) }
         "class" => { tag.class = value }
         "alt" => { tag.alt = decode_entities(value) }
         "start" => { tag.start = value }
@@ -323,13 +339,14 @@ priv fn open_element(mut p: HtmlPage, tag: HtmlTag, base: std.url.Url) {
     // SVG shapes end this way; HTML's own elements can't.
     if tag.self_closing && (kind is .Inline | .Dropped) { return }
     if p.stack.len() >= MAX_NESTING { return }
+    let href: view str = tag.href ?? ""
     if p.in_pre {
         if !dropped && !is_inline(kind) && !p.pre.is_empty() && !p.pre.ends_with("\n") { p.pre.push("\n") }
         if kind is .Code && p.lang.is_empty() { p.lang = code_language(tag.class) }
         kind = .Inline
     } else if p.w.flat > 0 && (kind is .Pre) {
         kind = .Code
-    } else if (p.w.flat > 0 && !p.in_cell && (kind is .Table)) || (kind is .Link && tag.href.is_empty()) {
+    } else if (p.w.flat > 0 && !p.in_cell && (kind is .Table)) || (kind is .Link && href.is_empty()) {
         kind = .Inline
     }
     let e = OpenElement {
@@ -341,7 +358,7 @@ priv fn open_element(mut p: HtmlPage, tag: HtmlTag, base: std.url.Url) {
             .Code => { p.w.wants_code = true }
             .Link => if !p.w.wants_code {
                 end_link(mut p.w)
-                p.w.link = link_target(base, tag.href)
+                p.w.link = link_target(base, href)
             }
             .Block => add_break(mut p.w, 1)
             .Para => add_break(mut p.w, 2)
