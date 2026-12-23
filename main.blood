@@ -1,11 +1,15 @@
 /// The `omb` command.
 namespace omb
 
+/// Kept equal to the version in `package.blood`; a release's tag has to match it.
+const VERSION: str = "0.1.0"
+
 const USAGE: str = """
     omb                     start a new session in this folder
     omb resume [id]         go on with the last session of this folder, or the one with this id
     omb login <provider>    sign in, or save an API key
     omb logout <provider>   forget a login
+    omb --version           show the version
 
     Providers: openai-codex (ChatGPT), xai-oauth (Grok), anthropic, openai, zai,
     or a custom provider from ~/.omb/settings.json.
@@ -31,10 +35,15 @@ pub fn main() -> u8 {
                 "resume" if args.len() <= 2 => run_session(prepare(.Some(if args.len() == 2 { args[1].clone() } else { "" }))?)
                 "login" if args.len() == 2 => {
                     omb.auth.login(args[1])?
+                    choose_first_model(args[1])?
                     0
                 }
                 "logout" if args.len() == 2 => {
                     omb.auth.logout(args[1])?
+                    0
+                }
+                "--version" => {
+                    std.sys.Stdio.write_out("omb $VERSION\n")?
                     0
                 }
                 "help" | "--help" | "-h" => {
@@ -52,6 +61,15 @@ pub fn main() -> u8 {
             std.sys.IoError { path, kind } => complain("$path: ${kind.message()}")
         }
     }
+}
+
+/// A first login also settles the model, so `omb` works right after it.
+fn choose_first_model(provider: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let chosen = try { omb.store.choose_first_model(std.sys.home_dir() ?? "", provider)? } catch {
+        omb.store.BadFile { path, line, reason } => fail Refused { message: "$path:$line: $reason" }
+        _ => ?
+    }
+    if chosen is .Some(name) { std.sys.Stdio.eprintln("omb will use $name. Change it with /model.") }
 }
 
 fn complain(message: str) -> u8 needs { std.sys.Stdio } {

@@ -63,6 +63,21 @@ pub fn save_setting<T: std.Json>(home: str, key: str, value: T) needs { std.sys.
     std.sys.write_text(std.sys.Fs.resolve(path)?, text)?
 }
 
+/// Makes the first model of `provider` the user's model if they never chose one, and returns its name.
+pub fn choose_first_model(home: str, provider: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    let path = settings_path(home)
+    let bytes: Vec<u8> = read_optional(path)? ?? b"{}"
+    let settings = decode_settings(path, bytes)?
+    let doc = std.json.Value.parse_bytes(bytes) catch { e => fail bad_json(path, bytes, e) }
+    if doc is .Object { keys, .. } {
+        for i in 0..keys.len() { if keys.get(i) == "model" { return .None } }
+    }
+    let known = models(settings)
+    let .Some(at) = known.find_index({ m => m.provider == provider }) else { return .None }
+    save_setting(home, "model", "$provider/${known[at].id}")?
+    .Some(known[at].name.clone())
+}
+
 priv fn settings_path(home: str) -> str { std.path.join(home, ".omb/settings.json") }
 
 priv fn with_field(doc: std.json.Value, key: str, value: std.json.Value) -> str fails { std.json.Bad } {

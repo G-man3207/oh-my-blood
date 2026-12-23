@@ -81,3 +81,15 @@ test "a custom provider's models are found beside the built-in ones" {
         assert (try find_model(all, "gpt-1")).err() == .Some(NoMatch { query: "gpt-1", candidates: [] })
     }
 }
+
+test "a first login picks that provider's model, and never replaces a choice" {
+    provide { std.sys.MemFs } {
+        assert choose_first_model("/home", "openai-codex")? == .Some("GPT-6.3 Astra")
+        assert load_settings("/home")?.model == "openai-codex/gpt-6.3-astra"
+        assert choose_first_model("/home", "anthropic")? == .None
+        assert load_settings("/home")?.model == "openai-codex/gpt-6.3-astra"
+        put("/home/.omb/settings.json", CUSTOM)?
+        assert choose_first_model("/home", "nobody")? == .None
+        assert choose_first_model("/home", "local")? == .Some("qwen/coder")
+    }
+}

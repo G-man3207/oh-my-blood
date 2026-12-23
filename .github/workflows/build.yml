@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { build: linux-x86_64, os: ubuntu-24.04 }
+          - { build: linux-arm64, os: ubuntu-24.04-arm }
+          - { build: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          version=$(sed -n 's/^ *toolchain: *"\([0-9.]*\)".*/\1/p' package.blood)
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      - name: Build
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build omb.main -o ./omb
+          cp ~/.blood/default/THIRD-PARTY-NOTICES.md ~/.blood/default/UNICODE-LICENSE.txt .
+          tar czf omb-${{ matrix.build }}.tar.gz omb LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt
+      - name: Check the version
+        if: github.ref_type == 'tag'
+        run: test "$(./omb --version)" = "omb ${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.build }}
+          path: omb-*.tar.gz
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: |
+          sha256sum omb-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes omb-*.tar.gz SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
