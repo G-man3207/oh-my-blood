@@ -83,6 +83,30 @@ test "an open fence previews new text through a resize and formats once it close
     assert r.t.contains("Title\n\n    let name = \"水\";\n\n  Next") && !r.t.contains("```")
 }
 
+test "startup notices stay in order above the first prompt" {
+    let r = rig(80, 24)
+    r.say(.Notice("Model unavailable."))
+    r.say(.Notice("omb 9 is available."))
+    r.draw()
+    let notices = "Model unavailable.\n\n  omb 9 is available."
+    assert r.t.contains("oh my blood") && r.t.contains(notices)
+
+    r.write("hello")
+    r.key(terminal.KEY_ENTER, 0)
+    assert !r.t.contains("oh my blood") && r.t.contains("$notices\n\n› hello")
+    r.write("/new")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.t.contains("oh my blood") && r.a.entries.is_empty()
+}
+
+test "startup notices take priority over the introduction on a short screen" {
+    let r = rig(40, 5)
+    r.say(.Notice("first"))
+    r.say(.Notice("second"))
+    r.draw()
+    assert r.t.contains("first\n\n  second")
+}
+
 test "a retry starts a fresh reply but an update notice does not split it" {
     let r = rig(80, 24)
     r.say(.TurnStarted)

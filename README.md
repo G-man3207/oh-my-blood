@@ -119,6 +119,8 @@ omb keeps your terminal's background. In truecolor, every text color below meets
 
 </details>
 
+Startup notices stay in the transcript above your first prompt, in the order they arrived. `/new` clears them with the rest of the transcript.
+
 While a reply streams, omb shows unfinished Markdown blocks as plain text. Formatting and syntax highlighting appear when the block closes or the reply ends.
 
 If you scroll up, streaming text won't move the transcript. When the agent asks a question or a turn fails, omb jumps to the bottom and follows new output again.
