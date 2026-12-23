@@ -188,6 +188,40 @@ test "calls after an edit wait for it, and are skipped when it fails" {
     }
 }
 
+test "a skipped tool shows the same failure live and on resume" {
+    provide { std.tasks.PoolTasks, Fake([]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let calls = calls_of(["edit"])
+        calls.push(.ToolCall { id: "b", name: "bash", args: r#"{"command":"make test"}"# })
+        let live = omb.ui.App.new(omb.ui.Start {
+            folder: "/w", branch: "", model: test_config().model, effort: .Off, models: [], commands: []
+            motion: false, compact_at: .Percent(80)
+        }, [])
+        for call in calls {
+            if call is .ToolCall { id, name, .. } {
+                live.on_msg(.Agent(.Delta(.ToolCall { id: id.clone(), name: name.clone() })))
+            }
+        }
+        let parts = run_tools(calls, [0, 1], source.token())
+        assert Probe.finished() == ["edit"]
+        for e in move Probe.events() {
+            if e is .ToolStarted { id, .. } { assert id != "b" }
+            live.on_msg(.Agent(move e))
+        }
+        let resumed = omb.ui.App.new(live.start.clone(), [
+            omb.llm.Message { role: .Assistant, parts: calls }
+            omb.llm.Message { role: .User, parts }
+        ])
+        assert live.entries.len() == resumed.entries.len()
+        let row = live.entries[1]
+        let saved = resumed.entries[1]
+        assert row.arg == "make test" && row.arg == saved.arg
+        assert row.done && row.failed && saved.failed
+        assert row.src.starts_with("Not run:") && row.src == saved.src
+    }
+}
+
 test "stopping mid-turn still answers every tool call" {
     provide { std.tasks.PoolTasks, Fake([.Call(["stop", "b"])]) } {
         let source = std.tasks.CancelSource.new()

@@ -155,6 +155,8 @@ When `fetch` converts HTML to Markdown, it resolves relative links against the f
 
 Tool rows and subagent progress show the tool name and a short preview of its main argument, such as the path for a write. The tool still receives the full arguments.
 
+If a file change or its `then` check fails, omb skips the remaining calls in that reply. The transcript shows `Not run` and the reason for each skipped call, both live and on resume.
+
 | `eval` feature | What you need on `PATH` |
 |---|---|
 | Python cells | `python3` |

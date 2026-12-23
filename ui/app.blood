@@ -201,7 +201,7 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
             a.close()
             a.notice(text)
         }
-        .ToolStarted { id, name, arg } => {
+        .ToolStarted { id, name, arg } | .ToolSkipped { id, name, arg } => {
             a.close()
             let i = a.tool_entry(id, name)
             a.entries[i].arg = one_line(arg)
