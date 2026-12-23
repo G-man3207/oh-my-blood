@@ -86,7 +86,7 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 | Up, Down in a menu | Move the pointer (`›` or `>`) to a command, model, effort level or answer. Press Enter to choose it |
 | Tab | Completes the highlighted slash command and adds a space without running it |
 | 1–9 in a question (`ask`) | With the input empty, press an option number or use Up/Down and Enter. Or type your own answer and press Enter |
-| Esc | Closes the command, model or effort menu and clears the input. Otherwise stops the turn, including a running `grep` or `glob` |
+| Esc | Closes the command menu but keeps your prompt. Closes the model or effort menu and clears its filter. Otherwise stops the turn, including a running `grep` or `glob` |
 | Ctrl-O | Expands or collapses tool output and thinking |
 | Ctrl-C | Clears the input. Press again within one second to quit |
 | `/help` | Shows keyboard shortcuts without sending a prompt to the model |
