@@ -82,11 +82,13 @@ priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots, cancel: std.tas
             .None => Option<str>.None
         }) else { continue }
         if probe && !matcher.is_match_bytes_at_scratch(text, 0, mut scratch) { continue }
-        let starts = line_starts(text)
+        let at = first_line(text)
+        let n: u64 = 0
         let hits: u64 = 0
-        for n in 1..starts.len() {
+        while at < text.len() {
             check_search(cancel)?
-            let line: view str = line_at(text, starts, n)
+            let line: view str = next_line(text, mut at)
+            n += 1
             if !matcher.is_match_bytes_at_scratch(line, 0, mut scratch) { continue }
             if out.len() > MAX_SHOWN {
                 out.push("[Stopped here; there are more matches. Narrow the pattern or the path.]")

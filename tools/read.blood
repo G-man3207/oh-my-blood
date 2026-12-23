@@ -45,8 +45,7 @@ priv fn run_read(args: ReadArgs, cwd: str, mut snaps: Snapshots) -> Output
         }
         text
     }
-    let starts = line_starts(text)
-    let total = starts.len() - 1
+    let total = line_count(text)
     let raw = target.raw || is_dir
     let out = if raw { "" } else { "[$shown#${take_snapshot(mut snaps, path, text)}]\n" }
     if total == 0 && target.lines.is_empty() {
@@ -54,7 +53,7 @@ priv fn run_read(args: ReadArgs, cwd: str, mut snaps: Snapshots) -> Output
         return Output.ok(out)
     }
     let spans = parse_lines(target.lines, total, shown)?
-    let rest = push_lines(mut out, text, starts, spans, raw)
+    let rest = push_lines(mut out, text, spans, raw)
     if !rest.is_empty() {
         out.push("[Stopped here, of $total lines. Read on with $shown:")
         for i in 0..rest.len() {

@@ -117,8 +117,7 @@ priv fn check_section(s: Section, cwd: str, mut snaps: Snapshots, mut clip: Clip
 
 priv fn stale_message(s: Section, text: str, tag: str) -> str {
     let out = "#${s.tag} is not the current version of ${s.path}: the file changed, or was never read. Nothing was edited. Check your edit against the current lines, then send it again with this tag:\n[${s.path}#$tag]\n"
-    let starts = line_starts(text)
-    let total = starts.len() - 1
+    let total = line_count(text)
     let spans: Vec<LineSpan> = []
     if total > 0 {
         for h in s.hunks {
@@ -127,7 +126,7 @@ priv fn stale_message(s: Section, text: str, tag: str) -> str {
             spans.push(LineSpan { from: std.num.max(first, 4) - 3, to: std.num.min(last + 3, total) })
         }
     }
-    let _ = push_lines(mut out, text, starts, join_spans(mut spans), false)
+    let _ = push_lines(mut out, text, join_spans(mut spans), false)
     out
 }
 
@@ -154,47 +153,56 @@ priv fn apply_change(c: FileChange, mut snaps: Snapshots, mut out: Output) needs
     if c.new == c.old && c.dest.is_empty() {
         out.text.push("unchanged: the edit leaves the same text\n")
     } else {
-        out.text.push("${line_starts(c.new).len() - 1} lines$warning\n")
+        out.text.push("${line_count(c.new)} lines$warning\n")
     }
     out.diff.push(unified_diff(c.old, c.new, c.shown, shown))
 }
 
 /// `text` with every hunk applied. Hunks count lines in `text`, whatever their order.
 priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fails { FileError } {
-    let starts = line_starts(text)
-    let total = starts.len() - 1
+    let total = line_count(text)
+    let first = first_line(text)
+    let order = [i for i in 0..hunks.len()]
+    // At one place, what is inserted before a line comes ahead of what replaces the line.
+    order.sort_by { a, b =>
+        hunks[a].at.cmp(hunks[b].at).then(std.num.min(hunks[a].gone, 1).cmp(std.num.min(hunks[b].gone, 1))).then(a.cmp(b))
+    }
+    // Find hunk offsets in file order, but fill and read registers in input order.
+    let starts = [0u64 for _ in hunks]
+    let pos = first
+    let line: u64 = 0
+    for i in order {
+        let at = std.num.min(hunks[i].at, total)
+        pos = diff.advance_lines(text, pos, at - line)
+        starts[i] = pos
+        line = at
+    }
     let bodies: Vec<Vec<str>> = []
-    let order: Vec<u64> = []
     for i in 0..hunks.len() {
         let h = hunks[i]
         if h.at != AT_END && h.at + h.gone > total {
             fail bad_row(h.row, "it reaches past the end of the file, which has $total lines.")
         }
-        order.push(i)
-        bodies.push(hunk_rows(h, text, starts, mut clip)?)
+        bodies.push(hunk_rows(h, text, starts[i], mut clip)?)
     }
-    // At one place, what is inserted before a line comes ahead of what replaces the line.
-    order.sort_by { a, b =>
-        hunks[a].at.cmp(hunks[b].at).then(std.num.min(hunks[a].gone, 1).cmp(std.num.min(hunks[b].gone, 1))).then(a.cmp(b))
-    }
-    let eol = if total > 0 && text[..starts[1]].ends_with("\r\n") { "\r\n" } else { "\n" }
-    let out = text[..starts[0]].clone()
-    let done: u64 = 0
+    let eol = if text[..diff.advance_lines(text, first, 1)].ends_with("\r\n") { "\r\n" } else { "\n" }
+    let out = text[..first].clone()
+    let done = first
     let last_row: u64 = 0
     for i in order {
         let h = hunks[i]
-        let at = std.num.min(h.at, total)
+        let at = starts[i]
         if at < done { fail bad_row(h.row, "it touches lines that line $last_row of the input already changes.") }
-        out.push(text[starts[done]..starts[at]])
+        out.push(text[done..at])
         for row in bodies[i] {
-            if out.len() > starts[0] && !out.ends_with("\n") { out.push(eol) }
+            if out.len() > first && !out.ends_with("\n") { out.push(eol) }
             out.push(row)
             out.push(eol)
         }
-        done = at + h.gone
+        done = diff.advance_lines(text, at, h.gone)
         last_row = h.row
     }
-    out.push(text[starts[done]..])
+    out.push(text[done..])
     if total > 0 && !text.ends_with("\n") {
         if out.ends_with("\r\n") { return out[..out.len() - 2].clone() }
         if out.ends_with("\n") { return out[..out.len() - 1].clone() }
@@ -203,13 +211,14 @@ priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fai
 }
 
 /// The lines a hunk puts in place, reading or filling its register.
-priv fn hunk_rows(h: Hunk, text: str, starts: Vec<u64>, mut clip: Clipboard) -> Vec<str> fails { FileError } {
+priv fn hunk_rows(h: Hunk, text: str, start: u64, mut clip: Clipboard) -> Vec<str> fails { FileError } {
     let register = h.register
     match h.op {
         .Put => h.rows.clone()
         .Cut => {
             let lines: Vec<str> = []
-            for n in h.at + 1..=h.at + h.gone { lines.push(line_at(text, starts, n).to_owned()) }
+            let at = start
+            for _ in 0..h.gone { lines.push(next_line(text, mut at).to_owned()) }
             if register.is_empty() {
                 clip.unnamed = lines
                 clip.waiting += 1

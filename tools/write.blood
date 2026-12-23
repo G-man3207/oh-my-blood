@@ -19,7 +19,7 @@ priv fn run_write(args: WriteArgs, cwd: str, mut snaps: Snapshots) -> Output
     let old = if existed { (try load_text(path, shown)).ok() } else { Option.Some("") }
     let warning = save_text(path, args.content)?
     let tag = take_snapshot(mut snaps, path, args.content)
-    let lines = line_starts(args.content).len() - 1
+    let lines = line_count(args.content)
     Output {
         text: "[$shown#$tag] ${if existed { "replaced" } else { "created" }}, $lines lines$warning"
         diff: match old {
