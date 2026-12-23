@@ -23,6 +23,8 @@ pub shareable service Link {
     fn compacted(summary: str) fails { std.sys.IoError };
     /// Messages the user sent since the last call.
     fn steering() -> Vec<omb.llm.Message>;
+    /// Returns unsaved messages ahead of anything that arrived during the save.
+    fn requeue(move messages: Vec<omb.llm.Message>);
     /// Settings for the next request, including changes made during a turn.
     fn config() -> TurnConfig;
 }
@@ -55,7 +57,7 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, can
         let cfg = Link.config()
         let prior = {
             // Save fresh prompts after the summary, even when summarizing fails.
-            defer add_steering(mut history)?
+            defer add_steering(mut history, Link.steering())?
             let window = cfg.model.context_window
             let at = cfg.compact_at.threshold(window)
             let count = history.len()
@@ -114,11 +116,11 @@ priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut usage: o
     if cancel.is_cancelled() { fail cancelled() }
     Link.compacted(summary)?
     // On a refused request the fresh prompts were already recorded before the compaction.
-    let fresh = history.slice(count, history.len())
-    history = [summary_message(summary)]
+    let fresh = std.mem.replace(mut history, [summary_message(summary)])
+    fresh.drop_front(count)
     usage = omb.llm.Usage {}
     Link.emit(.Compacted)
-    for m in move fresh { add(mut history, move m)? }
+    add_steering(mut history, move fresh)?
 }
 
 priv fn summarize(cfg: TurnConfig, move asking: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> str
@@ -189,8 +191,14 @@ pub fn user_text(text: str) -> omb.llm.Message {
     omb.llm.Message { role: .User, parts: [.Text(text.clone())] }
 }
 
-priv fn add_steering(mut history: Vec<omb.llm.Message>) needs { Link } fails { std.sys.IoError } {
-    for m in Link.steering() { add(mut history, m.clone())? }
+priv fn add_steering(mut history: Vec<omb.llm.Message>, move messages: Vec<omb.llm.Message>) needs { Link } fails { std.sys.IoError } {
+    for i in 0..messages.len() {
+        errdefer {
+            messages.drop_front(i)
+            Link.requeue(move messages)
+        }
+        add(mut history, messages[i].clone())?
+    }
 }
 
 priv fn add(mut history: Vec<omb.llm.Message>, move m: omb.llm.Message) needs { Link } fails { std.sys.IoError } {

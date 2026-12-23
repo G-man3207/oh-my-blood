@@ -325,6 +325,43 @@ test "a failed turn keeps the prompt and lets the user go on" {
     }
 }
 
+priv layer FailSteering: Link needs { Link, Desk } {
+    let attempts: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+    fn record(m: omb.llm.Message) fails { std.sys.IoError } {
+        if m.parts.any({ p => p is .ToolResult { .. } }) {
+            for text in ["one", "two", "three"] { Desk.steer(user_text(text)) }
+        }
+        if m == user_text("two") {
+            let attempt = attempts.with_mutex { mut n => n += 1; n }
+            if attempt == 1 { Desk.steer(user_text("later")) }
+            // Fail both the in-turn write and the driver's retry as the turn ends.
+            if attempt <= 2 { fail std.sys.io(.Denied, "/session") }
+        }
+        Link.record(m)?
+    }
+    ..
+}
+
+test "a failed steering save keeps the unsaved prompts ahead of newer ones" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Fake([.Call(["a"]), .Say("done")]), EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept
+    } {
+        provide { Link.Live(test_config()), FailSteering } {
+            let seen = play([say("go"), say("again")])
+            assert seen.contains(.Failed("Can't save the session. /session: Permission denied"))
+            assert seen.contains(.Notice("Can't save the remaining prompts. /session: Permission denied"))
+            let asked = Probe.requests()
+            assert asked.len() == 2
+            assert asked[1].view_of()[3..] == [user_text("one"), user_text("two"), user_text("three"), user_text("later"), user_text("again")]
+            let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
+            asked[1].push(omb.llm.Message { role: .Assistant, parts: [.Text("done")] })
+            assert s.messages == asked[1]
+            assert Desk.take_prompts().is_empty()
+        }
+    }
+}
+
 priv layer FailToolResults: Link needs { Link } {
     fn record(m: omb.llm.Message) fails { std.sys.IoError } {
         if m.parts.any({ p => p is .ToolResult { .. } }) { fail std.sys.io(.Denied, "/session") }

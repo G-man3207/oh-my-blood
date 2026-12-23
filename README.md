@@ -141,6 +141,8 @@ If omb can't save a tool result, it shows the file error and stops the turn. Onc
 
 If a turn fails or you stop it, omb saves any follow-ups you sent during that turn without starting another one. You can see them again with `omb resume`.
 
+If omb can't save a follow-up during a turn, it stops the turn and retries the unsaved prompts in order. If the retry fails, they stay queued in this window. Fix the file error and send another prompt in the same session. `omb resume` can't recover unsaved prompts.
+
 You can send a prompt right after Esc or `/new`. It runs as soon as the old turn stops, in the same session after Esc or a fresh one after `/new`.
 
 If you stop a turn or start a new session, omb discards pending answers. A later question always waits for a new answer.

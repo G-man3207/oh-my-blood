@@ -57,6 +57,7 @@ priv layer Link.Quiet(call_id: str): Link needs { Link, omb.tools.Jobs } {
     fn record(m: omb.llm.Message) fails { std.sys.IoError } {}
     fn compacted(summary: str) fails { std.sys.IoError } {}
     fn steering() -> Vec<omb.llm.Message> { [user_text(report) for report in omb.tools.Jobs.drain()] }
+    fn requeue(move messages: Vec<omb.llm.Message>) {}
     fn config() -> TurnConfig { Link.config() }
 }
 

@@ -64,6 +64,7 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
     fn record(m: omb.llm.Message) fails { std.sys.IoError } { std.sync.Shared.with_mutex(saved, { mut n => { n += 1 } }) }
     fn compacted(summary: str) fails { std.sys.IoError } {}
     fn steering() -> Vec<omb.llm.Message> { [] }
+    fn requeue(move messages: Vec<omb.llm.Message>) {}
     fn config() -> TurnConfig { omb.agent.test_config() }
 
     fn requests() -> Vec<Vec<omb.llm.Message>> { std.sync.Shared.with_mutex(asked, { a => a.clone() }) }
