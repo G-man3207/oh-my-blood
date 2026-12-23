@@ -21,6 +21,23 @@ oh-my-pi does far more than omb, such as language servers, a debugger, memory an
 
 [`bench/run.py`](bench/run.py) runs both in a real terminal against a fake model server, so no network or model time is included. The numbers above are from Linux on an AMD EPYC 9354P; the raw data is in [`bench/results.json`](bench/results.json).
 
+## Does it do the work as well?
+
+Yes, and for about the same money. Both agents did six jobs ten times each with the same model, DeepSeek V4.1 Flash: build a command-line app and a web API, and fix a bug, add a feature, rename something everywhere and change four prices in a 2,400-line file. Tests that the agents never saw decided whether the work was right. omb's one miss was a comment it reworded without being asked.
+
+| Average per job | omb | oh-my-pi |
+|---|---|---|
+| Jobs done right | 59 of 60 | 60 of 60 |
+| All tokens | 216,200 | 260,400 |
+| of which new input, at full price | 25,500 | 18,400 |
+| of which output | 7,800 | 7,400 |
+| Cost | $0.018 | $0.016 |
+| Time | 50 s | 45 s |
+
+omb uses 17% fewer tokens because its instructions are shorter, but those repeat with every request and providers charge little for repeats. It also reads whole files where oh-my-pi first looks at an outline, which costs full price. Runs vary, so the differences in cost and time could be chance. A shorter run with GLM-5.3 came out just as close, with omb 7% cheaper.
+
+[`bench/tasks.py`](bench/tasks.py) repeats it with any model; the results are in [`bench/tasks.json`](bench/tasks.json) and [`bench/tasks-glm.json`](bench/tasks-glm.json).
+
 ## Use
 
 ```sh

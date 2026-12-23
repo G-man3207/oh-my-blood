@@ -70,11 +70,11 @@ class Agent:
 
     ANSWERS = [(b"\x1b[c", b"\x1b[?62;22c"), (b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b]11;?", b"\x1b]11;rgb:0000/0000/0000\x1b\\")]
 
-    def __init__(self, exe, home, box):
+    def __init__(self, exe, home, box, cwd=f"{root}/work"):
         self.box, self.out, self.begun = box, b"", time.monotonic()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.chdir(f"{root}/work")
+            os.chdir(cwd)
             env = {"HOME": home, "PATH": os.environ["PATH"], "TERM": "xterm-256color", "COLORTERM": "truecolor", "LANG": "C.UTF-8", "TMPDIR": f"{root}/tmp", "LOCAL_API_KEY": "none"}
             os.execve(exe, [exe], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 110, 0, 0))
@@ -246,7 +246,8 @@ def main():
     print(json.dumps(result, indent=2))
 
 
-try:
-    main()
-finally:
-    shutil.rmtree(root, ignore_errors=True)
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
