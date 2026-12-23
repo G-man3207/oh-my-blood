@@ -100,36 +100,41 @@ priv fn App.draw_transcript(a: App, mut v: tui.View<Msg>) {
 
 priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64) {
     let g = v.open_rich(ROW)
-    let settled = a.entries[i].doc.rows.len()
-    if a.entries[i].kind is .User && row == 0 { v.span("› ", a.ink(.Red)) } else { v.span("  ") }
-    if row < settled {
-        a.draw_runs(mut v, i, a.entries[i].doc, row, a.entries[i].tail.text.len())
+    let e = a.entries[i]
+    let d = e.doc
+    if e.kind is .User && row == 0 { v.span("› ", a.ink(.Red)) } else { v.span("  ") }
+    if row < d.rows.len() {
+        let after = if e.tail.is_empty() { 0 } else { e.src.len() - e.tail[0].start }
+        let from = d.row_start(row)
+        let at = from.text
+        for r in from.runs..d.rows[row].runs {
+            let run = d.runs[r]
+            a.draw_span(mut v, i, d.text[at..run.end], run.ink, after + d.text.len() - run.end)
+            at = run.end
+        }
     } else {
-        a.draw_runs(mut v, i, a.entries[i].tail, row - settled, 0)
+        let line = e.tail[row - d.rows.len()]
+        a.draw_span(mut v, i, e.src[line.start..line.end], Ink { hue: markdown_hue(e.kind) }, e.src.len() - line.end)
     }
     v.end_rich(move g)
 }
 
-/// `after` is how much text the entry has below this `Doc`.
-priv fn App.draw_runs(a: App, mut v: tui.View<Msg>, i: u64, d: Doc, row: u64, after: u64) {
-    let from = d.row_start(row)
-    let at = from.text
+/// `after` is how much text the entry has below this span.
+priv fn App.draw_span(a: App, mut v: tui.View<Msg>, i: u64, text: str, ink: Ink, after: u64) {
+    let at: u64 = 0
     let whole = a.strength(a.entries[i].at)
     let streaming = a.fades && i == a.arriving && a.now < a.fade_until
-    for r in from.runs..d.rows[row].runs {
-        let run = d.runs[r]
-        while at < run.end {
-            let to = run.end
-            let alpha = whole
-            if streaming {
-                let (level, bytes) = a.arrival_strength(after + d.text.len() - at)
-                let cut = std.text.floor_char_boundary(d.text, std.num.min(at + bytes, run.end))
-                if cut > at { to = cut }
-                alpha = std.num.min(alpha, level)
-            }
-            v.span(d.text[at..to], a.palette.style(run.ink, alpha))
-            at = to
+    while at < text.len() {
+        let to = text.len()
+        let alpha = whole
+        if streaming {
+            let (level, bytes) = a.arrival_strength(after + text.len() - at)
+            let cut = text.floor_char_boundary(std.num.min(at + bytes, text.len()))
+            if cut > at { to = cut }
+            alpha = std.num.min(alpha, level)
         }
+        v.span(text[at..to], a.palette.style(ink, alpha))
+        at = to
     }
 }
 

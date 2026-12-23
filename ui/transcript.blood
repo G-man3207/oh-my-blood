@@ -30,19 +30,21 @@ pub struct Entry {
     pub at: u64 = 0
     pub secs: u64 = 0
     pub stale: bool = true
-    /// Rows that can no longer change, then the ones drawn again as `src` grows.
     pub doc: Doc = Doc {}
-    pub tail: Doc = Doc {}
-    pub settled: u64 = 0
+    /// Wrapped ranges of `src` waiting for the Markdown parser to finish their block.
+    pub tail: Vec<ui.tokens.TextLine> = []
+    priv stream: Option<Box<md.EventStream>> = .None
+    priv fed: u64 = 0
 }
 
-pub fn Entry.rows(e: Entry) -> u64 { e.doc.rows.len() + e.tail.rows.len() }
+pub fn Entry.rows(e: Entry) -> u64 { e.doc.rows.len() + e.tail.len() }
 
 /// Forgets the rows, so that `lay_out` makes them again.
 pub fn Entry.reset(mut e: Entry) {
     e.doc = Doc {}
-    e.tail = Doc {}
-    e.settled = 0
+    e.tail = []
+    e.stream = .None
+    e.fed = 0
     e.stale = true
 }
 
@@ -56,15 +58,10 @@ pub fn Entry.add_progress(mut e: Entry, text: str) {
 
 /// Brings the rows up to date with the text. `all` shows tool output and finished thinking in full.
 pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
-    e.stale = false
     let folded = e.kind is .Thinking && e.done && !all
     if (e.kind is .Reply | .Thinking) && !folded {
-        // A definition at the end can change a link at the start, so the finished text is parsed whole.
-        if e.done { e.reset(); e.stale = false }
-        e.tail = Doc {}
-        let hue: Hue = if e.kind is .Reply { .Text } else { .Soft }
-        e.settled = render_markdown(e.src, e.settled, hue, f, mut e.doc, mut e.tail)
-        return
+        e.stale = false
+        return render_markdown(mut e, f)
     }
     e.reset()
     e.stale = false

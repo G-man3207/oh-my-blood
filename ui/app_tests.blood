@@ -69,6 +69,20 @@ test "streamed Markdown appears as it comes and ends like the same text at once"
     assert fast.t.contains("See docs (https://x.y).")
 }
 
+test "an open fence previews new text through a resize and formats once it closes" {
+    let r = rig(40, 20)
+    r.text("# Title\n\n```rust\nlet name = ")
+    r.draw()
+    assert r.t.contains("Title") && r.t.contains("let name")
+    r.t.resize(60, 24)
+    r.text("\"水\";\n``")
+    r.draw()
+    assert r.t.contains("let name = \"水\";")
+    r.text("`\n\nNext")
+    r.draw()
+    assert r.t.contains("Title\n\n    let name = \"水\";\n\n  Next") && !r.t.contains("```")
+}
+
 test "a retry starts a fresh reply but an update notice does not split it" {
     let r = rig(80, 24)
     r.say(.TurnStarted)
