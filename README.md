@@ -68,7 +68,9 @@ Before saving, refreshing or removing a login in `~/.omb/auth.json` (`0600`), om
 
 An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 
-`claude-agent` needs [Claude Code](https://code.claude.com) installed. omb starts it to reach the model and does the rest itself, with its own tools; your Claude Code settings, hooks and MCP servers are not loaded. You sign in through Claude Code, and omb never sees that login. Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) let you use your plan in Claude Code but restrict what other apps may do with it, and they can change. An API key is the safe choice if that matters to you. While it runs, Claude Code adds about 190 MB of memory to omb's own.
+`claude-agent` needs [Claude Code](https://code.claude.com) 2.1.248 or newer on `PATH`. If you have an older version, run `claude update`.
+
+omb starts Claude Code to reach the model and does the rest itself, with its own tools; your Claude Code settings, hooks and MCP servers are not loaded. You sign in through Claude Code, and omb never sees that login. Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) let you use your plan in Claude Code but restrict what other apps may do with it, and they can change. An API key is the safe choice if that matters to you. While it runs, Claude Code adds about 190 MB of memory to omb's own.
 
 When omb starts a new Claude Code process mid-conversation, it quotes earlier messages and tool results separately from your new prompt. It escapes closing tags such as `</conversation>` in the quoted text, not in your saved session.
 
@@ -119,7 +121,13 @@ The model can read, write, edit and search files, run commands in the foreground
 
 Tool rows and subagent progress show the tool name and a short preview of its main argument, such as the path for a write. The tool still receives the full arguments.
 
-JavaScript cells can also drive headless Chrome or Chromium. Run `omb` as a non-root user, even in a container. As root, `browser.open()` refuses to start Chrome rather than disable its sandbox.
+| `eval` feature | What you need on `PATH` |
+|---|---|
+| Python cells | `python3` |
+| JavaScript cells | `bun` or `node` (omb tries `bun` first) |
+| Headless browsing (JavaScript only) | Chrome or Chromium |
+
+On macOS, `browser.open()` also looks for `/Applications/Google Chrome.app`. Run `omb` as a non-root user to use the browser, even in a container. As root, `browser.open()` refuses to start Chrome rather than disable its sandbox.
 
 Each subagent gets its own background jobs. If a command takes more than 60 seconds, omb moves it to the background and sends the result to that subagent before it finishes. Servers and watchers started with `background: true` stop when the subagent finishes.
 

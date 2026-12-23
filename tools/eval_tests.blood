@@ -5,6 +5,15 @@ priv fn cell(language: str, code: str, cwd: str, cancel: std.tasks.CancelToken, 
     tool("eval", args, cwd, cancel)
 }
 
+test "the README lists the programs needed for each eval feature" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        assert readme.contains("| Python cells | `python3` |")
+        assert readme.contains("| JavaScript cells | `bun` or `node`")
+        assert readme.contains("| Headless browsing (JavaScript only) | Chrome or Chromium |")
+    }
+}
+
 test "Python keeps its state through cells, errors and an interrupted loop" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-eval")?
