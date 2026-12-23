@@ -27,6 +27,35 @@ test "a change comes back with its check, and a failed change is not checked" {
     }
 }
 
+test "only write and edit run then and return its output" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-then")?
+        defer t.close_quiet()
+        provide {
+            omb.tools.Jobs.Live(t.path().clone(), 60_000), omb.tools.Agents.Live(t.path(), t.path(), 1), Display.Kept, Link.Live(test_config())
+            NoWeb, omb.auth.Creds.Fixed(""), Workspace.Live(t.path()), Tools.Live
+        } {
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+
+            let wrote = Tools.run("w", "write", r#"{"path":"a.txt","content":"before\n","then":"cat a.txt"}"#, source.token())
+            assert !wrote.is_error && wrote.text.ends_with("\n$$ cat a.txt\nbefore\n")
+            let header = wrote.text.split(" ")[0]
+
+            let line = omb.tools.Output.ok("$header\n1:before\n")
+            let read = Tools.run("r", "read", r#"{"path":"a.txt","then":"touch hidden"}"#, source.token())
+            let grep = Tools.run("g", "grep", r#"{"pattern":"before","then":"touch hidden"}"#, source.token())
+            let glob = Tools.run("l", "glob", r#"{"path":"*.txt","then":"touch hidden"}"#, source.token())
+            assert !std.sys.Fs.exists(t.join("hidden"))?
+            assert read == line && grep == line && glob == omb.tools.Output.ok("a.txt\n")
+
+            let input = std.json.encode("$header\nPUT 1.=1:\n+after")
+            let edited = Tools.run("e", "edit", "{\"input\":$input,\"then\":\"cat a.txt\"}", source.token())
+            assert !edited.is_error && edited.text.ends_with("\n$$ cat a.txt\nafter\n")
+        }
+    }
+}
+
 layer NoWeb: omb.tools.Web {
     fn send(req: http.ClientRequest, local: bool, cancel: std.tasks.CancelToken) -> omb.tools.WebReply {
         assert false
