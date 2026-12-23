@@ -61,7 +61,7 @@ pub fn login(provider: str)
             status = claude_status()?
         }
         check_claude(status)?
-        std.sys.Stdio.eprintln("Claude Code is signed in, so the claude-agent models are ready. omb saved nothing.")
+        omb.eprintln("Claude Code is signed in, so the claude-agent models are ready. omb saved nothing.")
         return
     }
     let entry = match oauth_app(provider) {
@@ -69,7 +69,7 @@ pub fn login(provider: str)
         .None => Stored.ApiKey { key: ask_for_key(provider)? }
     }
     save_one(dir, provider, entry)?
-    std.sys.Stdio.eprintln("Saved the login for $provider.")
+    omb.eprintln("Saved the login for $provider.")
 }
 
 /// Forgets what `login` saved for `provider`.
@@ -80,7 +80,7 @@ pub fn logout(provider: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fa
     let all = load_saved(dir)?
     if all.shift_remove(provider).is_none() { fail denied("No login is saved for $provider.") }
     save_all(dir, all)?
-    std.sys.Stdio.eprintln("Removed the login for $provider.")
+    omb.eprintln("Removed the login for $provider.")
 }
 
 /// Asks Claude Code, the way omb will run it, who is signed in. It keeps its login to itself.
@@ -120,7 +120,8 @@ priv fn check_claude(status: std.sys.Output) fails { omb.llm.Error } {
 
 priv fn ask_for_key(provider: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { omb.llm.Error } {
     let typed = try {
-        std.sys.Tty.prompt_no_echo("API key for $provider: ", 8192)?.to_str()?
+        let name = terminal.sanitize(provider).replace("\n", " ")
+        std.sys.Tty.prompt_no_echo("API key for $name: ", 8192)?.to_str()?
     } catch {
         std.sys.IoError { kind, .. } => fail denied("Can't read the API key from the terminal: $kind")
         std.Malformed { .. } => fail denied("That API key isn't valid text.")
@@ -151,8 +152,8 @@ priv fn sign_in(provider: str, app: OauthApp) -> Stored
         ("state", state),
         ("nonce", nonce),
     ])
-    std.sys.Stdio.eprintln("Open this URL to sign in:\n\n${app.authorize_url}&$query\n")
-    std.sys.Stdio.eprintln("Is the browser on another computer? Paste the address it ends on, or the code it shows, and press Enter.")
+    omb.eprintln("Open this URL to sign in:\n\n${app.authorize_url}&$query\n")
+    omb.eprintln("Is the browser on another computer? Paste the address it ends on, or the code it shows, and press Enter.")
     let code = wait_for_code(listener, app.path, state)?
     let reply = ask_for_tokens(provider, app, [
         ("grant_type", "authorization_code"),
@@ -285,7 +286,7 @@ priv fn read_typed(mut stdin: std.sys.Poller, mut typed: std.bytes.Bytes, state:
     typed.clear()
     let answer = read_pasted(line, state)
     if answer is .Foreign {
-        std.sys.Stdio.eprintln("That isn't from this sign-in. Paste the address the browser ends on after you sign in.")
+        omb.eprintln("That isn't from this sign-in. Paste the address the browser ends on after you sign in.")
         return .None
     }
     .Some(answer)

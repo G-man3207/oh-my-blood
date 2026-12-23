@@ -77,8 +77,9 @@ test "login rejects a typo without prompting and accepts a custom provider" {
     } {
         std.sys.Env.Test.set("HOME", "/h")
         std.sys.Fs.make_dir_all("/h/.omb")?
+        let provider = "local\u{1b}]0;title\u{7}"
         std.sys.write_text("/h/.omb/settings.json", """
-            {"providers": [{"name": "local", "base_url": "http://localhost:8080", "api": "Completions", "models": []}]}
+            {"providers": [{"name": ${std.json.encode(provider)}, "base_url": "http://localhost:8080", "api": "Completions", "models": []}]}
             """)?
         std.sys.Stdio.Capture.feed_text("test-key\r")
         let refused = try login("antropic")
@@ -86,8 +87,10 @@ test "login rejects a typo without prompting and accepts a custom provider" {
         assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
         assert !std.sys.Fs.exists("/h/.omb/auth.json")?
 
-        login("local")?
-        assert load_saved("/h/.omb")?.get_view("local") is .Some(.ApiKey("test-key"))
+        login(provider)?
+        assert load_saved("/h/.omb")?.get_view(provider) is .Some(.ApiKey("test-key"))
+        logout(provider)?
+        assert std.sys.Stdio.Capture.stderr_text()? == "API key for local: \nSaved the login for local.\nRemoved the login for local.\n"
     }
 }
 
