@@ -19,6 +19,7 @@ priv linear struct Job {
     id: u64
     command: str
     background: bool
+    requested_background: bool
     io: std.sys.IoChild
     chunk: std.bytes.Bytes
     out: Stream
@@ -139,6 +140,7 @@ priv fn start_job(mut s: State, call: BashArgs, cwd: str, now: u64) -> u64 needs
         id
         command: call.command.clone()
         background: false
+        requested_background: call.background
         io: move io
         chunk: std.bytes.Bytes.new()
         out: new_stream()

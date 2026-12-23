@@ -15,6 +15,8 @@ pub shareable service Jobs {
     fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> Output;
     /// A report for each background job that ended since the last call or `wait`.
     fn drain() -> Vec<str>;
+    /// Before a subagent exits, wait for a report from a slow command, but not a server or watcher.
+    fn await_report(cancel: std.tasks.CancelToken) -> bool;
     /// Reads background output and enforces timeouts until cancelled. Fork it once, next to the
     /// agent loop: without it a background job stalls when its pipe fills.
     fn tend(cancel: std.tasks.CancelToken);
@@ -39,6 +41,17 @@ pub layer Jobs.Live(move temp: str, background_after_ms: u64): Jobs
             let _ = pump_jobs(mut s, std.sys.Clock.now())
             take_reports(mut s)
         }
+    }
+    fn await_report(cancel: std.tasks.CancelToken) -> bool {
+        while !stopped(cancel) {
+            let (ready, slow) = state.with_mutex { mut s =>
+                let _ = pump_jobs(mut s, std.sys.Clock.now())
+                (s.ended.any({ e => e.background }), s.jobs.find_index({ j => !j.requested_background }).is_some())
+            }
+            if ready || !slow { return ready }
+            let _ = cancel.wait_timeout(IDLE_NS)
+        }
+        false
     }
     fn tend(cancel: std.tasks.CancelToken) {
         while !stopped(cancel) {

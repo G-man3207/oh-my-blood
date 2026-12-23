@@ -9,11 +9,17 @@ fn ask_for_task(cancel: std.tasks.CancelToken) -> Vec<omb.llm.Message>
     history
 }
 
+layer TestWorkspace(folder: str): Workspace {
+    fn cwd() -> str { folder.clone() }
+    fn file(name: str, args: str) -> Option<omb.tools.Output> { .None }
+    fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.ok("ran $name") }
+}
+
 test "a subagent starts fresh, reports back and stays out of the session" {
     let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"count files"}"# }
     provide {
-        std.tasks.PoolTasks, std.sys.MemFs, omb.tools.Agents.Live("/h", "/w", 1)
-        Fake([.Raw(task), .Call(["a"]), .Say("7 files"), .Say("done")]), Tools.WithTask
+        std.tasks.PoolTasks, std.sys.Host, omb.tools.Agents.Live("/h", "/w", 1), TestWorkspace("/w")
+        Fake([.Raw(task), .Call(["a"]), .Say("7 files"), .Say("done")]), Tools.WithTask("/tmp", 60_000)
     } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
@@ -25,6 +31,74 @@ test "a subagent starts fresh, reports back and stays out of the session" {
         let events = Probe.events()
         assert events.contains(.ToolProgress { id: "t", text: "a {}\n" })
         assert !events.contains(.Delta(.Text("7 files")))
+    }
+}
+
+/// Both subagents use the same tool call ids. Which one asks first doesn't matter.
+layer ParallelJobs: omb.llm.Llm {
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        let history = after_place(req)
+        let task = history[0].text()
+        let parts: Vec<omb.llm.Part> = []
+        if task == "go" && history.len() == 1 {
+            for name in ["A", "B"] {
+                parts.push(.ToolCall { id: name.clone(), name: "task", args: std.json.encode(TaskArgs { task: name.clone() }) })
+            }
+        } else if history.len() == 1 {
+            let args = omb.tools.BashArgs { command: "sleep 0.3; echo $task", background: true }
+            parts.push(.ToolCall { id: "run", name: "bash", args: std.json.encode(args) })
+        } else if task != "go" && history.len() == 3 {
+            parts.push(.ToolCall { id: "wait", name: "wait", args: r#"{"timeout":3}"# })
+        } else {
+            let text = std.text.join(results(history[history.len() - 1]), "\n")
+            return omb.llm.Reply { parts: [.Text(text)], usage: omb.llm.Usage {}, stop: .End }
+        }
+        omb.llm.Reply { parts, usage: omb.llm.Usage {}, stop: .ToolUse }
+    }
+}
+
+test "two subagents wait for their own jobs without taking the parent's result" {
+    provide { std.tasks.PoolTasks, std.sys.Host, Fake([]) } {
+        let t = std.r#test.TempDir.with_prefix("omb-subagent")?
+        defer t.close_quiet()
+        provide {
+            omb.tools.Agents.Live(t.path(), t.path(), 1), omb.tools.Jobs.Live(t.path().clone(), 60_000)
+            TestWorkspace(t.path()), ParallelJobs, Tools.Live, Tools.WithTask(t.path(), 60_000)
+        } {
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+            let started = Tools.run("main", "bash", r#"{"command":"sleep 0.1; echo main","background":true}"#, source.token())
+            assert started.text.contains("background as job")
+            let history = ask_for_task(source.token())?
+            assert results(history[2]) == [
+                "A: wait: Background job 1 ended: sleep 0.3; echo A\nA\n"
+                "B: wait: Background job 1 ended: sleep 0.3; echo B\nB\n"
+            ]
+            assert omb.tools.Jobs.wait(3, source.token()).text.ends_with("\nmain\n")
+            assert omb.tools.Jobs.drain().is_empty()
+        }
+    }
+}
+
+test "a subagent gets a slow command's result even if it answers before the job ends" {
+    let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"test"}"# }
+    let command = omb.llm.Part.ToolCall { id: "run", name: "bash", args: r#"{"command":"sleep 0.3; echo late"}"# }
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-subagent")?
+        defer t.close_quiet()
+        provide {
+            omb.tools.Agents.Live(t.path(), t.path(), 1), TestWorkspace(t.path())
+            Fake([.Raw(task), .Raw(command), .Say("still running"), .Say("passed"), .Say("done")]), Tools.WithTask(t.path(), 50)
+        } {
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+            let history = ask_for_task(source.token())?
+            let asked = Probe.requests()
+            assert results(asked[2][2])[0].contains("background as job")
+            assert asked[3][asked[3].len() - 1].text().ends_with("\nlate\n")
+            assert results(history[2]) == ["t: passed"]
+            assert Probe.recorded() == 3
+        }
     }
 }
 

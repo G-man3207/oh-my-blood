@@ -7,11 +7,14 @@ priv struct AskArgs {
     options: Vec<str> = []
 }
 
-pub layer Tools.Live(cwd: str): Tools
-    needs { Link, Desk, omb.tools.Jobs, omb.tools.Web, omb.auth.Creds, std.sys.Fs, std.tasks.Tasks } {
-    // One lock for all file tools, so two edits in the same reply can't race.
-    let snaps: Shared<Mutex<omb.tools.Snapshots>> = Shared.new_mutex<omb.tools.Snapshots>(omb.tools.Snapshots.new())
+/// File snapshots and the edit lock belong to the whole workspace, not to one subagent.
+pub shareable service Workspace {
+    fn cwd() -> str;
+    fn file(name: str, args: str) -> Option<omb.tools.Output>;
+    fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output;
+}
 
+pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.Tasks } {
     fn specs() -> Vec<omb.llm.ToolSpec> {
         let all = omb.tools.file_specs()
         all.append_move(omb.tools.process_specs())
@@ -25,8 +28,22 @@ pub layer Tools.Live(cwd: str): Tools
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if Shared.with_mutex(snaps, { mut s => omb.tools.run_file_tool(name, args, cwd, mut s) }) is .Some(o) { return run_then(id, args, o, cwd, cancel) }
+        let cwd = Workspace.cwd()
+        if Workspace.file(name, args) is .Some(o) { return run_then(id, args, o, cwd, cancel) }
         if run_process(id, name, args, cwd, cancel) is .Some(o) { return o.clone() }
+        Workspace.web_or_ask(id, name, args, cancel)
+    }
+}
+
+pub layer Workspace.Live(folder: str): Workspace
+    needs { Desk, omb.tools.Web, omb.auth.Creds, std.sys.Fs } {
+    let snaps: Shared<Mutex<omb.tools.Snapshots>> = Shared.new_mutex<omb.tools.Snapshots>(omb.tools.Snapshots.new())
+
+    fn cwd() -> str { folder.clone() }
+    fn file(name: str, args: str) -> Option<omb.tools.Output> {
+        snaps.with_mutex { mut s => omb.tools.run_file_tool(name, args, folder, mut s) }
+    }
+    fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
         if omb.tools.run_web_tool(name, args, cancel) is .Some(o) { return o.clone() }
         if name != "ask" { return omb.tools.Output.error("There is no tool called $name.") }
         let .Ok(a) = try std.json.decode<AskArgs>(args) else {
