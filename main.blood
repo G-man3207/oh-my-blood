@@ -44,7 +44,7 @@ pub fn main() -> u8 {
                     0
                 }
                 "update" if args.len() == 1 => {
-                    std.sys.Stdio.eprintln(update(official(), std.sys.home_dir() ?? "", started_as())?)
+                    eprintln(update(official(), std.sys.home_dir() ?? "", started_as())?)
                     0
                 }
                 "--version" => {
@@ -56,7 +56,7 @@ pub fn main() -> u8 {
                     0
                 }
                 _ => {
-                    std.sys.Stdio.eprintln(USAGE)
+                    eprintln(USAGE)
                     2
                 }
             }
@@ -74,11 +74,16 @@ fn choose_first_model(provider: str) needs { std.sys.Env, std.sys.Fs, std.sys.St
         omb.store.BadFile { path, line, reason } => fail Refused { message: "$path:$line: $reason" }
         _ => ?
     }
-    if chosen is .Some(name) { std.sys.Stdio.eprintln("omb will use $name. Change it with /model.") }
+    if chosen is .Some(name) { eprintln("omb will use $name. Change it with /model.") }
+}
+
+/// CLI messages can include paths, settings and command output, even before the UI starts.
+pub fn eprintln(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(terminal.sanitize(message))
 }
 
 fn complain(message: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(message)
+    eprintln(message)
     1
 }
 

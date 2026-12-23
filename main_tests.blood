@@ -1,5 +1,27 @@
 namespace omb
 
+test "CLI errors strip terminal controls from paths and keep line breaks" {
+    provide { std.sys.Stdio.Capture } {
+        assert complain("/tmp/\u{1b}]0;title\u{7}file: \u{1b}[31mdenied\u{1b}[0m\u{7}\ntry again") == 1
+        assert std.sys.Stdio.Capture.stderr_text()? == "/tmp/file: denied\ntry again\n"
+    }
+}
+
+test "the first model announcement strips terminal controls from the configured name" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let model = omb.store.CustomModel {
+            id: "m", name: "Test\u{1b}]0;title\u{7}\u{7} Model", context_window: 4096, max_tokens: 512
+        }
+        let provider = omb.store.CustomProvider {
+            name: "local", base_url: "http://localhost", api: .Completions, models: [model]
+        }
+        omb.store.save_setting<Vec<omb.store.CustomProvider>>("/home", "providers", [provider])?
+        choose_first_model("local")?
+        assert std.sys.Stdio.Capture.stderr_text()? == "omb will use Test Model. Change it with /model.\n"
+    }
+}
+
 test "resume uses the model and effort from settings when the saved model is gone" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.FsSys, std.sys.Clock.Test, std.sys.Random.Live } {
         std.sys.Env.Test.set("HOME", "/home")
