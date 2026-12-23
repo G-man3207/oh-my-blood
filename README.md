@@ -99,6 +99,25 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 | `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
 | `/loop` in a loop | Ends the loop once the current round is done |
 
+<details>
+<summary>Terminal colors and contrast</summary>
+
+omb keeps your terminal's background. In truecolor, every text color below meets the WCAG AA minimum of 4.5:1 on both backgrounds in its column, even while text fades in.
+
+| Role | Dark | Light |
+|---|---|---|
+| Backgrounds checked | `#000000`, `#1e1e1e` | `#ffffff`, `#f5f5f5` |
+| Text | `#f2f2f2` | `#141414` |
+| Soft | `#a2a2a2` | `#5a5a5a` |
+| Faint (hints and notices) | `#949494` | `#6c6c6c` |
+| Red | `#ff4258` | `#d81f3a` |
+| Added | `#86a886` | `#4a7a4f` |
+| Removed | `#b8737c` | `#a65560` |
+| Literal | `#d1bc8c` | `#7a6431` |
+| Type | `#a8a195` | `#6b6456` |
+
+</details>
+
 While a reply streams, omb shows unfinished Markdown blocks as plain text. Formatting and syntax highlighting appear when the block closes or the reply ends.
 
 When you resume a session, resize the terminal or press Ctrl-O, omb formats only the entries on screen. It formats the rest as you scroll.

@@ -1,0 +1,14 @@
+namespace omb.ui
+
+test "both palettes meet WCAG AA for normal text throughout a fade" {
+    for light in [false, true] {
+        let palette = Palette { light }
+        let backgrounds: [u32; 2] = if light { [0xffffff, 0xf5f5f5] } else { [0x000000, 0x1e1e1e] }
+        for hue in [Hue.Text, .Soft, .Faint, .Red, .Added, .Removed, .Literal, .Type] {
+            for alpha in 0..=255 {
+                let fg = palette.style(Ink { hue }, alpha.to_u8()).foreground.raw()
+                for bg in backgrounds { assert ui.tokens.contrast_ratio(fg, bg) >= 4.5 }
+            }
+        }
+    }
+}

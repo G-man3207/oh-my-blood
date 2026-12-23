@@ -127,8 +127,8 @@ pub fn Palette.color(p: Palette, hue: Hue) -> tui.Color {
     tui.Color.hex(match hue {
         .Text => if p.light { 0x141414 } else { 0xf2f2f2 }
         .Soft => if p.light { 0x5a5a5a } else { 0xa2a2a2 }
-        .Faint => if p.light { 0x8f8f8f } else { 0x686868 }
-        .Red => if p.light { 0xdc1f3a } else { 0xff4258 }
+        .Faint => if p.light { 0x6c6c6c } else { 0x949494 }
+        .Red => if p.light { 0xd81f3a } else { 0xff4258 }
         .Added => if p.light { 0x4a7a4f } else { 0x86a886 }
         .Removed => if p.light { 0xa65560 } else { 0xb8737c }
         .Literal => if p.light { 0x7a6431 } else { 0xd1bc8c }
