@@ -1,4 +1,4 @@
-/// Every tool the main agent has, except `task`, which wraps these.
+/// The tools that the main agent and its subagents share.
 namespace omb.agent
 
 @derive(std.Json)

@@ -48,7 +48,7 @@ fn setup() -> Setup {
 /// Plays the user: sends the next of `lines` each time a turn ends, then quits.
 fn play(lines: Vec<Command>) -> Vec<Event>
     needs {
-        omb.llm.Llm, Tools, Link, Desk, Display, Watch, omb.tools.Jobs, std.tasks.Tasks,
+        omb.llm.Llm, Tools, Link, Desk, Display, Watch, omb.tools.Jobs, omb.tools.Agents, std.tasks.Tasks,
         std.sys.Fs, std.sys.Clock, std.sys.Random
     } {
     let commands = std.sync.Channel.new<Command>(16)
@@ -90,7 +90,7 @@ fn say(text: str) -> Command { .Prompt { text: text.clone(), images: [] } }
 test "a session is saved as it goes and loads back the same" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["one", "two"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let _ = play([say("first"), say("/p:fix the bug")])
         let saved = omb.store.list_sessions("/home/u", "/w")?
@@ -104,7 +104,7 @@ test "a session is saved as it goes and loads back the same" {
 test "the global context limit summarizes between prompts and survives model and session changes" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["one", "summary", "two", "three"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        Script(["one", "summary", "two", "three"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let _ = play([say("first"), .SetContext(.Tokens(5)), .SetModel { provider: "other", id: "m", effort: .Off }, say("second"), .New, say("third")])
         let asked = Asked.requests()
@@ -119,7 +119,7 @@ test "the global context limit summarizes between prompts and survives model and
 test "a failed context summary leaves the old conversation and new prompt on disk" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["one"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        Script(["one"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let seen = play([.SetContext(.Tokens(5)), say("first"), say("second")])
         assert seen.contains(.Failed("no key"))
@@ -132,7 +132,7 @@ test "a failed context summary leaves the old conversation and new prompt on dis
 test "a new session starts empty and in its own file" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["one", "two"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let _ = play([say("first"), .New, say("second")])
         assert Asked.requests()[1] == [user_text("second")]
@@ -143,7 +143,7 @@ test "a new session starts empty and in its own file" {
 test "a failed turn keeps the prompt and lets the user go on" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script([]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        Script([]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let seen = play([say("first"), say("again")])
         assert seen.contains(.Failed("no key"))
@@ -154,7 +154,7 @@ test "a failed turn keeps the prompt and lets the user go on" {
 test "a loop starts fresh each round and ends when a round fails" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["one", "two"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let commands = std.sync.Channel.new<Command>(16)
         scope {
@@ -174,7 +174,7 @@ test "a loop starts fresh each round and ends when a round fails" {
 test "stopping ends the turn and the session stays usable" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["hang", "two"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        Script(["hang", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let commands = std.sync.Channel.new<Command>(16)
         scope {
@@ -196,7 +196,7 @@ test "stopping ends the turn and the session stays usable" {
 test "an idle agent hears that a background job ended" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["noted"]), NoTools, EndedJobs(["job 1 ended: ok"]), Display.Kept, Link.Live(test_config())
+        Script(["noted"]), NoTools, EndedJobs(["job 1 ended: ok"]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let commands = std.sync.Channel.new<Command>(16)
         scope {
@@ -207,5 +207,30 @@ test "an idle agent hears that a background job ended" {
         }
         std.sync.Channel.release(move commands)
         assert Asked.requests() == [[user_text("job 1 ended: ok")]]
+    }
+}
+
+test "a message from another agent wakes an idle one, and the user sees it" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        let commands = std.sync.Channel.new<Command>(16)
+        let message = "Message from agent 2 in /w2, not from the user:\nIs the machine free?"
+        scope {
+            let agent = fork { drive(commands, setup()) }
+            let _ = commands.send(say("first"))
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            provide { omb.tools.Agents.Live("/home/u", "/w2", 2) } {
+                assert omb.tools.Agents.list().text == "- 1 in /w, last asked: first"
+                assert !omb.tools.Agents.send(1, "Is the machine free?").is_error
+            }
+            assert Watch.next() == .Notice(message.clone())
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            let _ = commands.send(.Quit)
+            std.tasks.Task.join_ok(move agent)
+        }
+        std.sync.Channel.release(move commands)
+        assert Asked.requests()[1] == [user_text("first"), omb.llm.Message { role: .Assistant, parts: [.Text("one")] }, user_text(message)]
     }
 }

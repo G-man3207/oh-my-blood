@@ -1,0 +1,59 @@
+namespace omb.tools
+
+test "agents find each other, and a message arrives once" {
+    provide { std.sys.MemFs, Agents.Live("/h", "/w", 1) } {
+        Agents.heard_user("  fix issue 7\nand test it")
+        provide { Agents.Live("/h", "/w2", 2) } {
+            assert Agents.list().text == "- 1 in /w, last asked: fix issue 7"
+            // Its user hasn't written yet, so nobody can answer it.
+            assert Agents.send(2, "me").is_error
+            Agents.heard_user("tests")
+            assert run_agent_tool("message", r#"{"to":1,"text":"Is the \"test\" machine\nfree?"}"#) == .Some(Output.ok("Sent."))
+            assert Agents.send(1, "Hello?").text == "Sent."
+        }
+        assert Agents.received() == [
+            "Message from agent 2 in /w2, not from the user:\nIs the \"test\" machine\nfree?"
+            "Message from agent 2 in /w2, not from the user:\nHello?"
+        ]
+        assert Agents.received().is_empty()
+        // Agent 2 has quit.
+        assert Agents.list().text == "No other omb agent is at work."
+        assert Agents.send(2, "yes").is_error
+    }
+}
+
+test "a crashed agent is not listed, and its files go" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-agents")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.join(".omb/agents")?
+        provide { Agents.Live(t.path(), "/w", 1) } {
+            Agents.heard_user("go")
+            assert std.sys.Fs.stat(dir)?.mode & 511 == 448
+            std.sys.Fs.write_atomic(about_path(dir, 9), r#"{"cwd":"/x","asked":"y"}"#)?
+            std.sys.Fs.write_atomic(inbox_path(dir, 9), "")?
+            assert Agents.send(9, "there?").is_error
+            assert Agents.list().text == "No other omb agent is at work."
+            assert !std.sys.Fs.exists(about_path(dir, 9))? && !std.sys.Fs.exists(inbox_path(dir, 9))?
+            provide { Agents.Live(t.path(), "/w2", 2) } {
+                assert Agents.list().text == "- 1 in /w, last asked: go"
+                assert Agents.send(1, "hi").text == "Sent."
+            }
+            assert Agents.received().len() == 1
+        }
+        assert std.sys.Fs.list(dir)?.is_empty()
+    }
+}
+
+test "agents can't keep each other busy without their user" {
+    provide { std.sys.MemFs, Agents.Live("/h", "/w", 1) } {
+        Agents.heard_user("go")
+        provide { Agents.Live("/h", "/w2", 2) } {
+            Agents.heard_user("go")
+            for _ in 0..MAX_SENT { assert !Agents.send(1, "ping").is_error }
+            assert Agents.send(1, "ping").is_error
+            Agents.heard_user("go on")
+            assert !Agents.send(1, "ping").is_error
+        }
+    }
+}

@@ -150,7 +150,7 @@ export default function Page() {
 				<p className="soft">any server that speaks the OpenAI or Anthropic API works too, including one on your own machine.</p>
 			</Section>
 
-			<Section title="what it can do" intro="twelve tools, and no more than that. what isn't there can't slow you down.">
+			<Section title="what it can do" intro="fourteen tools, and no more than that. what isn't there can't slow you down.">
 				<ul className="can">
 					<li>read, write, edit and search files</li>
 					<li>run commands, also in the background</li>
@@ -158,6 +158,7 @@ export default function Page() {
 					<li>drive a headless Chrome</li>
 					<li>search the web and fetch pages</li>
 					<li>hand work to subagents</li>
+					<li>message your other omb agents</li>
 					<li>follow your AGENTS.md and skills</li>
 					<li>update itself, if you want it to</li>
 				</ul>

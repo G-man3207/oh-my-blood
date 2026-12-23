@@ -1,4 +1,5 @@
-/// The `task` tool: a subagent is this same loop with its own history and no `task` tool of its own.
+/// The tools only the main agent has: `task`, whose subagent is this same loop with its own history,
+/// and those that reach other omb agents, whose answers a subagent wouldn't get.
 namespace omb.agent
 
 @derive(std.Json)
@@ -6,7 +7,7 @@ priv struct TaskArgs {
     task: str
 }
 
-pub layer Tools.WithTask: Tools needs { Tools, Link, omb.llm.Llm, std.tasks.Tasks } {
+pub layer Tools.WithTask: Tools needs { Tools, Link, omb.llm.Llm, omb.tools.Agents, std.tasks.Tasks } {
     fn specs() -> Vec<omb.llm.ToolSpec> {
         let all = Tools.specs()
         all.push(omb.llm.ToolSpec {
@@ -14,10 +15,12 @@ pub layer Tools.WithTask: Tools needs { Tools, Link, omb.llm.Llm, std.tasks.Task
             description: "Give a self-contained piece of work to a subagent and get its report back. It has your tools but sees nothing of this conversation, so include the goal, the files, the limits and how to check the result. Call it several times in one reply to run independent pieces side by side, and give each its own files."
             schema: r#"{"type":"object","properties":{"task":{"type":"string","description":"Everything the subagent needs to know"}},"required":["task"],"additionalProperties":false}"#
         })
+        all.append_move(omb.tools.agent_specs())
         all
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
+        if omb.tools.run_agent_tool(name, args) is .Some(o) { return o.clone() }
         if name != "task" { return Tools.run(id, name, args, cancel) }
         let .Ok(parsed) = try std.json.decode<TaskArgs>(args) else {
             return omb.tools.Output.error("task needs {\"task\": \"...\"}")

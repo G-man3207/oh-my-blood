@@ -24,7 +24,8 @@ priv struct DeskState {
     answers: Map<str, str>
 }
 
-pub layer Link.Live(first: TurnConfig): Link, Desk needs { Display, omb.tools.Jobs, std.sys.Fs, std.tasks.Tasks } {
+pub layer Link.Live(first: TurnConfig): Link, Desk
+    needs { Display, omb.tools.Jobs, omb.tools.Agents, std.sys.Fs, std.tasks.Tasks } {
     let state: Shared<Mutex<DeskState>> = new_desk(first)
 
     fn emit(move e: Event) { Display.show(move e) }
@@ -37,6 +38,7 @@ pub layer Link.Live(first: TurnConfig): Link, Desk needs { Display, omb.tools.Jo
     fn steering() -> Vec<omb.llm.Message> {
         let all = Shared.with_mutex(state, { mut s => std.mem.take(mut s.waiting) })
         for report in omb.tools.Jobs.drain() { all.push(user_text(report)) }
+        for message in agent_messages() { all.push(user_text(message)) }
         all
     }
     fn config() -> TurnConfig { Shared.with_mutex(state, { s => s.config.clone() }) }
@@ -80,7 +82,7 @@ priv struct TurnResult {
 /// Serves `commands` until `Quit`, or until the channel closes.
 pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
     needs {
-        omb.llm.Llm, Tools, Link, Desk, Display, omb.tools.Jobs, std.tasks.Tasks,
+        omb.llm.Llm, Tools, Link, Desk, Display, omb.tools.Jobs, omb.tools.Agents, std.tasks.Tasks,
         std.sys.Fs, std.sys.Clock, std.sys.Random
     } {
     let s = first.clone()
@@ -113,18 +115,36 @@ pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
     }
 }
 
-/// The user's next command, or a finished background job put to the agent as a prompt.
-priv fn await_command(commands: std.sync.Channel<Command>) -> Option<Command> needs { Display, omb.tools.Jobs } {
+/// Messages from other agents, which the user gets to see too.
+priv fn agent_messages() -> Vec<str> needs { Display, omb.tools.Agents } {
+    let all = omb.tools.Agents.received()
+    for m in all { Display.show(.Notice(m.clone())) }
+    all
+}
+
+/// Tells the other agents what the user asked this one.
+priv fn note_prompt(c: Command) needs { omb.tools.Agents } {
+    match c {
+        .Prompt { text, .. } | .Loop { text } => omb.tools.Agents.heard_user(text)
+        _ => {}
+    }
+}
+
+/// The user's next command, or a finished background job or another agent's message as a prompt.
+priv fn await_command(commands: std.sync.Channel<Command>) -> Option<Command>
+    needs { Display, omb.tools.Jobs, omb.tools.Agents } {
     loop {
         match move commands.recv_timeout(1_000_000_000) {
-            .Ok(c) => return .Some(c.clone())
+            .Ok(c) => {
+                note_prompt(c)
+                return .Some(c.clone())
+            }
             .Err(.Closed) => return .None
             .Err(.Timeout) => {
                 let ended = omb.tools.Jobs.drain()
-                if !ended.is_empty() {
-                    Display.show(.Notice("A background job ended."))
-                    return .Some(.Prompt { text: std.text.join(ended, "\n\n"), images: [] })
-                }
+                if !ended.is_empty() { Display.show(.Notice("A background job ended.")) }
+                ended.append_move(agent_messages())
+                if !ended.is_empty() { return .Some(.Prompt { text: std.text.join(ended, "\n\n"), images: [] }) }
             }
         }
     }
@@ -195,7 +215,7 @@ priv fn Setup.record_model(s: Setup) needs { Link, std.sys.Fs } fails { std.sys.
 /// Runs one turn, plus another for anything typed as it ended. True when it finished by itself.
 priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: omb.llm.Message, mut later: Vec<Command>) -> bool
     needs {
-        omb.llm.Llm, Tools, Link, Desk, Display, std.tasks.Tasks,
+        omb.llm.Llm, Tools, Link, Desk, Display, omb.tools.Agents, std.tasks.Tasks,
         std.sys.Fs, std.sys.Clock, std.sys.Random
     } {
     try {
@@ -256,7 +276,7 @@ priv fn turn_task(commands: std.sync.Channel<Command>, session: omb.store.Sessio
 
 /// Handles what the user does while a turn runs, until it ends.
 priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: Vec<Command>, home: str)
-    needs { Desk, Link, Display, std.sys.Fs } {
+    needs { Desk, Link, Display, omb.tools.Agents, std.sys.Fs } {
     loop {
         let c = commands.recv() catch {
             std.sync.ChannelClosed { .. } => {
@@ -264,6 +284,7 @@ priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSour
                 return
             }
         }
+        note_prompt(c)
         match c {
             .TurnDone => return
             .Stop => source.cancel()

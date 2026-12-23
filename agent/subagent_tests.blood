@@ -11,7 +11,10 @@ fn ask_for_task(cancel: std.tasks.CancelToken) -> Vec<omb.llm.Message>
 
 test "a subagent starts fresh, reports back and stays out of the session" {
     let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"count files"}"# }
-    provide { std.tasks.PoolTasks, Fake([.Raw(task), .Call(["a"]), .Say("7 files"), .Say("done")]), Tools.WithTask } {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, omb.tools.Agents.Live("/h", "/w", 1)
+        Fake([.Raw(task), .Call(["a"]), .Say("7 files"), .Say("done")]), Tools.WithTask
+    } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history = ask_for_task(source.token())?

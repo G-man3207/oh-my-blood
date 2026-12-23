@@ -2,7 +2,7 @@
 namespace omb
 
 /// Kept equal to the version in `package.blood`; a release's tag has to match it.
-const VERSION: str = "0.1.2"
+const VERSION: str = "0.1.3"
 
 const USAGE: str = """
     omb                     start a new session in this folder
@@ -207,6 +207,7 @@ fn run_session(move r: Ready) -> u8
         omb.auth.Creds.Live(std.sys.Env.snapshot()), omb.llm.Llm.Live(std.sys.temp_dir())
         omb.agent.Display.Screen(inbox, wake.waker()), omb.agent.Link.Live(config)
         omb.tools.Jobs.Live(std.sys.temp_dir(), BACKGROUND_AFTER_MS), omb.tools.Web.Live
+        omb.tools.Agents.Live(home, cwd, std.sys.Process.pid().to_u64())
         omb.agent.Tools.Live(cwd), omb.agent.Tools.WithTask
     } {
         let over = std.tasks.CancelSource.new()
