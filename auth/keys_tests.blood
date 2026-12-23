@@ -21,6 +21,39 @@ test "the saved file and its folder are private, and a shared one is refused" {
     }
 }
 
+test "saving a credential makes an existing ~/.omb private" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("auth") { home =>
+            let dir = state_dir(.Some(home.clone()))?
+            std.sys.Fs.make_dir_all(dir)?
+            let fd = std.sys.Fs.open(dir, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o755)?
+            assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o755
+
+            save_one(dir, "openai", .ApiKey("test-key"))?
+            assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700
+            assert load_saved(dir)?.get_view("openai") is .Some(.ApiKey("test-key"))
+        }?
+    }
+}
+
+test "saving a credential refuses a linked ~/.omb without changing its target" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("auth") { home =>
+            let dir = state_dir(.Some(home.clone()))?
+            let target = std.path.join(home, "shared")
+            std.sys.Fs.create_dir(target)?
+            let before = std.sys.Fs.stat(target)?.mode
+            std.sys.Fs.symlink(target, dir)?
+            let .Err(e) = try save_one(dir, "openai", .ApiKey("test-key")) else { fail std.NotFound {} }
+            assert e.kind is .Auth && e.message.contains("Can't make $dir private")
+            assert std.sys.Fs.stat(target)?.mode == before
+            assert std.sys.Fs.list(target)?.is_empty()
+        }?
+    }
+}
+
 test "a damaged file is reported and left alone" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/h/.omb")?

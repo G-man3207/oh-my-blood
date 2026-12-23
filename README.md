@@ -54,6 +54,8 @@ omb resume               # go on with this folder's last session
 
 If `omb login` doesn't recognize the provider, it lists the names it knows without asking for a key. For a custom provider, add it to [settings](#settings) first.
 
+Before saving, refreshing or removing a login in `~/.omb/auth.json` (`0600`), omb makes `~/.omb` private (`0700`), even if it already exists. If the folder is a symbolic link or can't be made private, omb leaves the file alone.
+
 `omb` strips terminal escape sequences from paths, provider and model names, and update errors before printing them. This doesn't change the names in your settings.
 
 `omb resume` keeps the session's model and effort. If that model is no longer available, omb tells you and uses the model and effort from your settings.
