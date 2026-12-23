@@ -68,6 +68,8 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 | `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
 | `/loop` in a loop | Ends the loop once the current round is done |
 
+You can send a prompt right after Esc or `/new`. It runs as soon as the old turn stops, in the same session after Esc or a fresh one after `/new`.
+
 The model can read, write, edit and search files, run commands in the foreground or background, run Python and JavaScript cells that keep their state, drive a headless Chrome from them, search the web and fetch pages, ask you a question, hand work to subagents, and message your other omb agents.
 
 Agents you run side by side, in the same folder or anywhere else on the computer, can find and message each other: to settle who takes an issue, to take turns on a test machine, or to ask who removed a worktree. A message wakes an idle agent, and you see it in that agent's window. Agents see each other's folder and the start of your last prompt, once you have written to them. Each can send 50 messages before you have to write to it again, so two of them can't keep each other busy forever.

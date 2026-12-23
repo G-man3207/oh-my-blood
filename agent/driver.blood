@@ -288,6 +288,7 @@ priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSour
         match c {
             .TurnDone => return
             .Stop => source.cancel()
+            .Prompt { .. } if source.is_cancelled() => later.push(c.clone())
             .Prompt { text, images } => {
                 let m = user_text(text)
                 for i in images { m.parts.push(.Image { mime: i.mime.clone(), data: i.data.clone() }) }
