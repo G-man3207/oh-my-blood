@@ -237,6 +237,19 @@ test "Up recalls a prompt and Down brings back the draft" {
     assert r.a.composer.input.text() == "draft"
 }
 
+test "Esc closes the slash menu without clearing the prompt or stopping the turn" {
+    let r = rig(60, 24)
+    r.say(.TurnStarted)
+    r.write("/mo")
+    assert !r.a.choices.is_empty()
+    r.key(terminal.KEY_ESCAPE, 0)
+    assert r.a.choices.is_empty() && r.a.composer.input.text() == "/mo"
+    assert r.sent().is_empty()
+    r.write("d")
+    r.key(terminal.KEY_TAB, 0)
+    assert r.a.composer.input.text() == "/model "
+}
+
 test "the model picker filters, asks for an effort and sends SetModel" {
     let r = rig(60, 24)
     r.write("/mod")

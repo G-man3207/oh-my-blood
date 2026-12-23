@@ -412,10 +412,10 @@ priv fn App.escape(mut a: App) {
     if a.asking() {
         a.asks.clear()
         a.unstash()
-    } else if !(a.picking is .Nothing) || !a.choices.is_empty() {
-        a.picking = .Nothing
-        a.composer.set("")
-        return a.refresh()
+    } else if !(a.picking is .Nothing) {
+        return a.pick(.Nothing)
+    } else if !a.choices.is_empty() {
+        return a.choices.clear()
     }
     if a.since is .Some(_) || a.looping {
         a.looping = false
