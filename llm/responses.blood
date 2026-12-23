@@ -38,16 +38,33 @@ pub fn responses_body(req: Request) -> str {
         }
         b.push_byte(']')
     }
+    finish_responses(move b, m, req.system, req.messages)
+}
+
+priv fn responses_search_body(m: Model, system: str, query: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(r#"{"stream":true,"store":false,"tools":[{"type":"web_search"}]"#)
+    push_field(mut b, "model", m.id)
+    if m.provider is "xai" | "xai-oauth" {
+        b.push_str(r#","tool_choice":"required""#)
+    } else {
+        b.push_str(r#","tool_choice":{"type":"web_search"},"include":["web_search_call.action.sources"]"#)
+    }
+    finish_responses(move b, m, system, [Message { role: .User, parts: [.Text(query.clone())] }])
+}
+
+priv fn finish_responses(move b: std.bytes.Bytes, m: Model, system: str, messages: Vec<Message>) -> str {
+    let codex = m.provider == "openai-codex"
     // Codex requires `instructions`; newer OpenAI models can't cache them, so the rest get a message.
-    if codex { push_field(mut b, "instructions", req.system) }
+    if codex { push_field(mut b, "instructions", system) }
     b.push_str(",\"input\":[")
     let empty = b.len()
-    if !codex && !req.system.is_empty() {
+    if !codex && !system.is_empty() {
         b.push_str(r#"{"role":"system""#)
-        push_field(mut b, "content", req.system)
+        push_field(mut b, "content", system)
         b.push_byte('}')
     }
-    for msg in req.messages {
+    for msg in messages {
         if msg.role is .User { push_user_items(mut b, m, msg, empty) } else { push_assistant_items(mut b, m, msg, empty) }
     }
     b.push_str("]}")

@@ -57,45 +57,38 @@ pub fn find_model(models: Vec<omb.llm.Model>, query: str) -> omb.llm.Model fails
     fail NoMatch { query: query.clone(), candidates: ["${models[i].provider}/${models[i].id}" for i in hits] }
 }
 
+/// Provider labels and their built-in models, in the order web search tries them.
+pub fn search_models() -> Vec<(str, omb.llm.Model)> {
+    [
+        ("ChatGPT", gpt("openai-codex")),
+        ("OpenAI", gpt("openai")),
+        ("xAI", grok("xai")),
+        ("Grok sign-in", grok("xai-oauth")),
+        ("Anthropic", haiku()),
+    ]
+}
+
 // Limits and effort levels come from omp's catalog (models.json).
 priv fn builtin_models() -> Vec<omb.llm.Model> {
     [
         claude("claude-opus-5-6", "Claude Opus 5.6")
         claude("claude-opus-5-5", "Claude Opus 5.5")
         claude("claude-fable-5-2", "Claude Fable 5.2")
-        claude("claude-haiku-5-5", "Claude Haiku 5.5")
+        haiku()
         plan("opus", "Claude Opus (your plan)")
         plan("sonnet", "Claude Sonnet (your plan)")
         plan("haiku", "Claude Haiku (your plan)")
         plan("fable", "Claude Fable (may cost extra)")
-        omb.llm.Model {
-            provider: "openai-codex"
-            id: "gpt-6.3-astra"
-            name: "GPT-6.3 Astra"
-            api: .Responses
-            base_url: "https://chatgpt.com/backend-api"
-            context_window: 272_000
-            max_tokens: 128_000
-            efforts: [.Low, .Medium, .High, .Xhigh, .Max]
-            images: true
-        }
-        omb.llm.Model {
-            provider: "openai"
-            id: "gpt-6.3-astra"
-            name: "GPT-6.3 Astra"
-            api: .Responses
-            base_url: "https://api.openai.com/v1"
-            context_window: 1_050_000
-            max_tokens: 128_000
-            efforts: [.Low, .Medium, .High, .Xhigh, .Max]
-            images: true
-        }
+        gpt("openai-codex")
+        gpt("openai")
         grok("xai-oauth")
         grok("xai")
         glm("glm-5.4", "GLM-5.4", true)
         glm("glm-5.3", "GLM-5.3", false)
     ]
 }
+
+priv fn haiku() -> omb.llm.Model { claude("claude-haiku-5-5", "Claude Haiku 5.5") }
 
 priv fn claude(id: str, name: str) -> omb.llm.Model {
     omb.llm.Model {
@@ -114,6 +107,21 @@ priv fn claude(id: str, name: str) -> omb.llm.Model {
 /// A Claude Code alias, which always means the newest model of its family.
 priv fn plan(id: str, name: str) -> omb.llm.Model {
     omb.llm.Model { provider: "claude-agent", api: .ClaudeAgent, base_url: "", ..claude(id, name) }
+}
+
+priv fn gpt(provider: str) -> omb.llm.Model {
+    let codex = provider == "openai-codex"
+    omb.llm.Model {
+        provider: provider.clone()
+        id: "gpt-6.3-astra"
+        name: "GPT-6.3 Astra"
+        api: .Responses
+        base_url: if codex { "https://chatgpt.com/backend-api" } else { "https://api.openai.com/v1" }
+        context_window: if codex { 272_000 } else { 1_050_000 }
+        max_tokens: 128_000
+        efforts: [.Low, .Medium, .High, .Xhigh, .Max]
+        images: true
+    }
 }
 
 priv fn grok(provider: str) -> omb.llm.Model {

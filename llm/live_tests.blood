@@ -133,6 +133,27 @@ test "each provider gets its own credential header and path" {
     }
 }
 
+test "web search uses the chat endpoint and credential headers for each provider" {
+    for (_, m) in omb.store.search_models() {
+        let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
+        for oauth in [false, true] {
+            let cred = omb.auth.Cred { token: "t", oauth, account_id: "acct" }
+            let chat = http_request(req, cred)?
+            let search = search_request(m, cred, "Search the web.", "blood")?
+            assert search.url == chat.url
+            // Search has no chat session, and Anthropic returns JSON rather than a stream.
+            chat.headers.remove("session-id")
+            if m.api is .Anthropic { chat.headers.remove("Accept") }
+            assert search.headers == chat.headers
+            if m.api is .Anthropic && !oauth {
+                assert search.headers.get("x-api-key") == .Some("t")
+            } else {
+                assert search.headers.get("authorization") == .Some("Bearer t")
+            }
+        }
+    }
+}
+
 test "a wait may be given in seconds, milliseconds or as a date" {
     let now = std.time.Timestamp { ns: 1_445_412_420_000_000_000 }
     assert retry_after_ms(.None, .Some("3"), now) == 3000
