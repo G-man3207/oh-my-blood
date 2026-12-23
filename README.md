@@ -11,30 +11,30 @@ A minimal coding agent for the terminal, written in [Blood](https://blood-lang.o
 curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh
 ```
 
-One 6.5 MB file goes to `~/.local/bin`, after its checksum is verified. `omb update` installs the newest version, and deleting the file uninstalls it. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
+One 6.6 MB file goes to `~/.local/bin`, after its checksum is verified. `omb update` installs the newest version, and deleting the file uninstalls it. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
 
 ## Small and fast
 
-<img src="bench/results.svg" alt="Oh My Blood compared with oh-my-pi: Program size 6.5 MB against 388 MB; Start 47 ms against 0.70 s; Memory 5.9 MB against 307 MB; Processor 6% against 37%; Per tool call 2.1 ms against 34 ms; Instructions 2.5k tokens against 12.0k tokens" width="880">
+<img src="bench/results.svg" alt="Oh My Blood compared with oh-my-pi: Program size 6.6 MB against 388 MB; Start 52 ms against 0.75 s; Memory 5.8 MB against 306 MB; Processor 7% against 45%; Per tool call 2.9 ms against 36 ms; Instructions 2.9k tokens against 12.0k tokens" width="880">
 
-oh-my-pi does far more than omb, such as language servers, a debugger, memory and voice, and part of the difference is the price of that. What the two share is the work measured here. Its code is about 2.1 million lines, omb's about 7,800, both without tests, dependencies and generated files. omb's libraries come with Blood, and omp's from npm and crates.io.
+oh-my-pi does far more than omb, such as language servers, a debugger, memory and voice, and part of the difference is the price of that. What the two share is the work measured here. Its code is about 2.1 million lines, omb's about 8,300, both without tests, dependencies and generated files. omb's libraries come with Blood, and omp's from npm and crates.io.
 
 [`bench/run.py`](bench/run.py) runs both in a real terminal against a fake model server, so no network or model time is included. The numbers above are from Linux on an AMD EPYC 9354P; the raw data is in [`bench/results.json`](bench/results.json).
 
 ## Does it do the work as well?
 
-Yes, for about the same money. Both agents did six jobs ten times each with the same model, DeepSeek V4.1 Flash: build a command-line app and a web API, and fix a bug, add a feature, rename something everywhere and change four prices in a 2,400-line file. Tests that the agents never saw decided whether the work was right.
+Yes, for about the same money. Both agents did the same six jobs, omb twenty times each and oh-my-pi ten, with the same model, DeepSeek V4.1 Flash: build a command-line app and a web API, and fix a bug, add a feature, rename something everywhere and change four prices in a 2,400-line file. Tests that the agents never saw decided whether the work was right.
 
 | Average per job | omb | oh-my-pi |
 |---|---|---|
-| Jobs done right | 60 of 60 | 60 of 60 |
-| All tokens | 160,600 | 260,400 |
-| of which new input, at full price | 19,700 | 18,400 |
-| of which output | 6,900 | 7,400 |
-| Cost | $0.015 | $0.016 |
-| Time | 44 s | 45 s |
+| Jobs done right | 120 of 120 | 60 of 60 |
+| All tokens | 181,700 | 260,400 |
+| of which new input, at full price | 20,800 | 18,400 |
+| of which output | 7,200 | 7,400 |
+| Cost | $0.016 | $0.016 |
+| Time | 46 s | 45 s |
 
-omb uses 38% fewer tokens. Its instructions are shorter, and an edit can name the command that checks it, so both take one request instead of two. Most of oh-my-pi's extra tokens are repeats, which providers charge little for, so the cost ends up close. Runs vary: the differences in cost and time could be chance. A shorter run with GLM-5.3, from before edits could do that, was just as close.
+omb uses 30% fewer tokens. Its instructions are shorter, and an edit can name the command that checks it, so both take one request instead of two. Most of oh-my-pi's extra tokens are repeats, which providers charge little for, so the cost ends up close. Runs vary: the differences in cost and time could be chance. A shorter run with GLM-5.3, from before edits could do that, was just as close.
 
 [`bench/tasks.py`](bench/tasks.py) repeats it with any model; the results are in [`bench/tasks.json`](bench/tasks.json) and [`bench/tasks-glm.json`](bench/tasks-glm.json).
 
