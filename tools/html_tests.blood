@@ -78,6 +78,13 @@ test "text in scripts, styles, navigation and hidden parts never shows" {
     assert markdown("<p hidden>X<div>b</div>") == "b"
 }
 
+test "raw text ends only at a complete tag name" {
+    assert markdown("<script>var x = '</scripture>';</script><p>after</p>") == "after"
+    assert markdown("<style>/* </styleish> */ p { color: red }</STYLE/>after") == "after"
+    assert markdown("<textarea></textareas>hidden</textarea-x>hidden</textarea\t>after") == "after"
+    assert markdown("before<script></scripture>hidden</script") == "before"
+}
+
 test "a declaration with one dash is not a comment" {
     assert markdown("a<!-foo>b") == "ab"
     assert markdown("a<!-foo>b<!-- x > y -->c") == "abc"
