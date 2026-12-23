@@ -120,9 +120,11 @@ blood build omb.main -o ./omb
 
 ### Development checks
 
-Run `npx husky@9.1.7` once per clone from the repository root. Husky runs `blood check` and `blood lint` before each commit, then tests and builds omb before each push. Node.js is only needed to install the hooks.
+Run `npx husky@9.1.7` once per clone from the repository root. Husky runs `blood check` and `blood lint` before each commit, then tests and builds omb before each push.
 
 For a cross-platform build, choose **Actions → build → Run workflow** on GitHub. Each platform runs `blood check`, `blood lint` and `blood test` before building. Pushing a `v*` tag also runs the build and publishes a release if the version matches. Manual runs never publish.
+
+To check the website locally, use Node.js 26 and run `cd site && npm ci && npm run build`. The `site` workflow runs this build and checks the exported page, icon and preview image on branch pushes that change `site/`, `README.md`, `bench/results.json` or the workflow itself.
 
 ## Settings
 
