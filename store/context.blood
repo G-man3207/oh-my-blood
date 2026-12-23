@@ -59,7 +59,7 @@ pub fn load_context(home: str, cwd: str) -> Context needs { std.sys.Fs } fails {
             let stem = file.strip_suffix(".md") catch { NotFound {} => continue }
             if read_context(commands, file)? is .Some(f) {
                 let doc = Doc.parse(f.text)
-                let taken = out.commands.any({ c => c.name == stem })
+                let taken = stem == "context" || out.commands.any({ c => c.name == stem })
                 out.commands.push(SlashCommand { name: if taken { "$name:$stem" } else { stem }, description: doc.field("description"), body: doc.body.clone() })
             }
         }

@@ -16,6 +16,8 @@ pub struct Start {
     /// Slash commands besides the built-in ones, without the slash. They are sent as prompts.
     pub commands: Vec<str>
     pub motion: bool
+    pub compact_at: omb.store.ContextLimit
+    pub used: u64 = 0
     /// The conversation so far, when a session is resumed.
     pub messages: Vec<omb.llm.Message>
 }
@@ -27,8 +29,9 @@ const FADE: u64 = 160 * MS
 const WHEEL_ROWS: i64 = 3
 const MENU_ROWS: u64 = 8
 
-const COMMANDS: [(str, str); 5] = [
+const COMMANDS: [(str, str); 6] = [
     ("model", "choose a model and effort"),
+    ("context", "summarize at a token count or percent (300k, 75%)"),
     ("new", "start a new session"),
     ("loop", "repeat a prompt until you stop it"),
     ("login", "sign in to a provider"),
@@ -92,7 +95,6 @@ pub struct App {
     /// When the running turn started.
     pub since: Option<u64> = .None
     pub looping: bool = false
-    pub used: u64 = 0
     /// Until when a second Ctrl-C quits.
     pub quit_until: u64 = 0
     pub quit: bool = false
@@ -204,10 +206,12 @@ pub fn App.on_msg(mut a: App, msg: Msg) {
             a.asks.push(Ask { id: id.clone(), options: options.clone() })
             a.refresh()
         }
+        .ContextUsed(tokens) => {
+            a.close()
+            a.start.used = tokens
+        }
         .TurnEnded { usage } => {
-            let used = usage.input + usage.cache_read + usage.cache_write + usage.output
-            // A turn stopped before its first reply has no usage to report.
-            if used > 0 { a.used = used }
+            a.start.used = omb.agent.context_used(usage)
             a.end_turn()
         }
         .ModelChanged { model, effort } => {
@@ -489,12 +493,14 @@ priv fn App.submit(mut a: App) {
     a.refresh()
     if text == "/model" {
         if a.start.models.is_empty() { a.notice("No models yet. Run `omb login` in a shell first.") } else { a.pick(.Model) }
+    } else if text == "/context" || text.starts_with("/context ") {
+        a.context(text[8..].trim())
     } else if text == "/new" {
         a.entries.clear()
         a.list.clear()
         a.list.set_follow_tail(true, 0)
         a.open = .None
-        a.used = 0
+        a.start.used = 0
         a.looping = false
         a.out.push(.New)
     } else if text == "/login" {
@@ -510,6 +516,37 @@ priv fn App.submit(mut a: App) {
             a.out.push(.Prompt { text: move text, images: [] })
         }
     }
+}
+
+priv fn parse_limit(arg: str) -> Option<omb.store.ContextLimit> {
+    if arg == "reset" { return .Some(.Percent(omb.store.DEFAULT_COMPACT_PERCENT)) }
+    let percent = arg.ends_with("%")
+    let thousands = arg.ends_with("k") || arg.ends_with("K")
+    let digits = if percent || thousands { arg[..arg.len() - 1].clone() } else { arg.clone() }
+    let n = std.num.parse_u64(digits) ?? return .None
+    if n == 0 || (percent && n > 100) { return .None }
+    if percent { return .Some(.Percent(n)) }
+    if thousands { return .Some(.Tokens(n.checked_mul(1000) ?? return .None)) }
+    .Some(.Tokens(n))
+}
+
+priv fn App.context(mut a: App, arg: str) {
+    let help = "Use /context 300k, /context 75% or /context reset."
+    if !arg.is_empty() {
+        let .Some(limit) = parse_limit(arg) else { return a.notice("Enter a positive token count or 1–100%. $help") }
+        a.start.compact_at = limit
+        a.out.push(.SetContext(limit))
+    }
+    let at = a.start.compact_at.threshold(a.start.model.context_window)
+    let label = match a.start.compact_at {
+        .Percent(p) => "$p%"
+        .Tokens(n) if n != at => "$n tokens (using ${omb.store.DEFAULT_COMPACT_PERCENT}% here because the window is only ${a.start.model.context_window} tokens)"
+        .Tokens(n) => "$n tokens"
+    }
+    let text = "Global summary limit: $label."
+    if at > 0 { text.push(" Used ${a.start.used} of $at tokens.") }
+    if arg.is_empty() { text.push(" $help") }
+    a.notice(text)
 }
 
 priv fn App.notice(mut a: App, text: str) {

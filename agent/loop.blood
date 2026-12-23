@@ -7,7 +7,7 @@ const MAX_BACKOFF_MS: u64 = 30_000
 const MAX_PAUSE_MS: u64 = 300_000
 
 const COMPACT_PROMPT: str = """
-    Context is nearly full, so this conversation will be replaced by your next message. Write what is needed to carry on without it:
+    This conversation will be replaced by your next message. Write what is needed to carry on without it:
     - the user's goal, and every instruction and preference they gave, in their own words where the wording matters
     - what is done, with file paths, and what was checked and how it went
     - what is in progress or left, decisions made and why, and dead ends not to repeat
@@ -23,7 +23,7 @@ pub shareable service Link {
     fn compacted(summary: str) fails { std.sys.IoError };
     /// Messages the user sent since the last call.
     fn steering() -> Vec<omb.llm.Message>;
-    /// The model and prompt in use now; the user can change them between turns.
+    /// Settings for the next request, including changes made during a turn.
     fn config() -> TurnConfig;
 }
 
@@ -37,7 +37,7 @@ pub struct TurnConfig {
     pub effort: omb.llm.Effort
     pub system: str
     pub session_id: str
-    pub compact_at_percent: u64
+    pub compact_at: omb.store.ContextLimit
 }
 
 priv struct ToolCall {
@@ -51,14 +51,24 @@ pub fn context_used(u: omb.llm.Usage) -> u64 { u.input + u.cache_read + u.cache_
 
 /// Runs until the model stops calling tools. `history` stays valid to send again on every way out:
 /// each tool call in it has a result, even after a cancel.
-pub fn run_turn(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> omb.llm.Usage
+pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, cancel: std.tasks.CancelToken)
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
     fails { omb.llm.Error, std.sys.IoError } {
     Link.emit(.TurnStarted)
     loop {
-        for m in Link.steering() { add(mut history, m.clone())? }
+        let cfg = Link.config()
+        {
+            // Save fresh prompts after the summary, even when summarizing fails.
+            defer add_steering(mut history)?
+            let at = cfg.compact_at.threshold(cfg.model.context_window)
+            if at > 0 && context_used(usage) >= at {
+                compact(cfg, mut history, cancel)?
+                usage = omb.llm.Usage {}
+                Link.emit(.ContextUsed(0))
+            }
+        }
         let reply = ask(cfg, history, cancel)?
-        let usage = reply.usage
+        usage = reply.usage
         let calls = tool_calls(reply.parts)
         add(mut history, omb.llm.Message { role: .Assistant, parts: reply.parts.clone() })?
         if calls.is_empty() {
@@ -68,13 +78,11 @@ pub fn run_turn(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, cancel: std.
                 _ => {}
             }
             Link.emit(.TurnEnded(usage))
-            return usage
+            return
         }
+        Link.emit(.ContextUsed(context_used(usage)))
         add(mut history, omb.llm.Message { role: .User, parts: run_tools(calls, cancel) })?
         if cancel.is_cancelled() { fail cancelled() }
-        if context_used(usage) * 100 >= cfg.model.context_window * cfg.compact_at_percent {
-            compact(cfg, mut history, cancel)?
-        }
     }
 }
 
@@ -82,7 +90,7 @@ pub fn run_turn(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, cancel: std.
 pub fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken)
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
     fails { omb.llm.Error, std.sys.IoError } {
-    Link.emit(.Notice("Context is nearly full. Summarizing the conversation."))
+    Link.emit(.Notice("Context limit reached. Summarizing the conversation."))
     let asking = history.clone()
     asking.push(user_text(COMPACT_PROMPT))
     let reply = ask(cfg, asking, cancel)?
@@ -101,6 +109,10 @@ pub fn summary_message(summary: str) -> omb.llm.Message {
 
 pub fn user_text(text: str) -> omb.llm.Message {
     omb.llm.Message { role: .User, parts: [.Text(text.clone())] }
+}
+
+priv fn add_steering(mut history: Vec<omb.llm.Message>) needs { Link } fails { std.sys.IoError } {
+    for m in Link.steering() { add(mut history, m.clone())? }
 }
 
 priv fn add(mut history: Vec<omb.llm.Message>, move m: omb.llm.Message) needs { Link } fails { std.sys.IoError } {

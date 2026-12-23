@@ -39,7 +39,7 @@ fn setup() -> Setup {
     Setup {
         home: "/home/u"
         cwd: "/w"
-        models: [test_config().model]
+        models: [test_config().model, omb.llm.Model { provider: "other", api: .Responses, context_window: 2000, ..test_config().model }]
         commands: [omb.store.SlashCommand { name: "p:fix", description: "", body: r"Fix $ARGUMENTS now" }]
         session: empty_session("/w")
     }
@@ -57,7 +57,7 @@ fn play(lines: Vec<Command>) -> Vec<Event>
         let agent = fork { drive(commands, setup()) }
         for line in lines {
             let _ = commands.send(line.clone())
-            if line is .New { continue }
+            if line is .New | .SetContext { .. } | .SetModel { .. } { continue }
             loop {
                 let e = Watch.next()
                 seen.push(e.clone())
@@ -98,6 +98,34 @@ test "a session is saved as it goes and loads back the same" {
         let s = omb.store.load_session(saved[0].path)?
         assert [m.text() for m in s.messages] == ["first", "one", "Fix the bug now", "two"]
         assert s.usage.input == 5
+    }
+}
+
+test "the global context limit summarizes between prompts and survives model and session changes" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "summary", "two", "three"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+    } {
+        let _ = play([say("first"), .SetContext(.Tokens(5)), .SetModel { provider: "other", id: "m", effort: .Off }, say("second"), .New, say("third")])
+        let asked = Asked.requests()
+        assert asked.len() == 4 && asked[1].len() == 3
+        assert asked[2] == [summary_message("summary"), user_text("second")]
+        assert asked[3] == [user_text("third")]
+        assert Link.config().model.provider == "other" && Link.config().compact_at == .Tokens(5)
+        assert omb.store.load_settings("/home/u")?.context_limit() == .Tokens(5)
+    }
+}
+
+test "a failed context summary leaves the old conversation and new prompt on disk" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one"]), NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+    } {
+        let seen = play([.SetContext(.Tokens(5)), say("first"), say("second")])
+        assert seen.contains(.Failed("no key"))
+        let saved = omb.store.list_sessions("/home/u", "/w")?
+        let s = omb.store.load_session(saved[0].path)?
+        assert [m.text() for m in s.messages] == ["first", "one", "second"]
     }
 }
 

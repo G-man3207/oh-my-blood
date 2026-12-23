@@ -40,6 +40,25 @@ pub enum Update {
     Auto
 }
 
+pub const DEFAULT_COMPACT_PERCENT: u64 = 80
+
+@derive(Copy, Eq, Show)
+pub enum ContextLimit {
+    Percent { value: u64 }
+    Tokens { value: u64 }
+}
+
+/// A token limit that won't fit leaves the usual headroom for the summary instead.
+pub fn ContextLimit.threshold(limit: ContextLimit, window: u64) -> u64 {
+    let percent = match limit {
+        .Tokens(n) if window == 0 || n < window => return n
+        .Tokens(_) => DEFAULT_COMPACT_PERCENT
+        .Percent(p) => p
+    }
+    // Round up to the first whole token at the threshold, without overflowing on a large window.
+    window / 100 * percent + (window % 100 * percent + 99) / 100
+}
+
 /// `~/.omb/settings.json`.
 @derive(Eq, Show, std.Json)
 pub struct Settings {
@@ -49,8 +68,13 @@ pub struct Settings {
     pub motion: bool = true
     pub update: Update = Update.Notify
     /// How full the context window may get before the conversation is summarized.
-    pub compact_at_percent: u64 = 80
+    pub compact_at_percent: u64 = DEFAULT_COMPACT_PERCENT
+    pub compact_at_tokens: Option<u64> = .None
     pub providers: Vec<CustomProvider> = []
+}
+
+pub fn Settings.context_limit(s: Settings) -> ContextLimit {
+    if s.compact_at_tokens is .Some(n) { .Tokens(n) } else { .Percent(s.compact_at_percent) }
 }
 
 pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
@@ -59,7 +83,7 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } fails { std.sys
     decode_settings(path, bytes)?
 }
 
-/// Changes the one field `key`, keeping every other field in the file, known or not.
+/// Changes one setting, keeping unrelated fields, known or not.
 pub fn save_setting<T: std.Json>(home: str, key: str, value: T) needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
     let path = settings_path(home)
     let bytes: Vec<u8> = read_optional(path)? ?? b"{}"
@@ -97,11 +121,15 @@ priv fn with_field(doc: std.json.Value, key: str, value: std.json.Value) -> str 
     let found = false
     if doc is .Object { keys, values } {
         for i in 0..keys.len() {
-            if keys.get(i) == key {
+            let name = keys.get(i)
+            // The two units of the context limit replace each other in the same write.
+            if key == "compact_at_percent" && name == "compact_at_tokens" { continue }
+            if key == "compact_at_tokens" && name == "compact_at_percent" { continue }
+            if name == key {
                 out.push(key, value)
                 found = true
             } else {
-                out.push(keys.get(i), values.get(i))
+                out.push(name, values.get(i))
             }
         }
     }
@@ -117,6 +145,10 @@ priv fn decode_settings(path: str, bytes: [u8]) -> Settings fails { BadFile } {
         if s.compact_at_percent == 0 || s.compact_at_percent > 100 {
             let at = std.json.Cursor.new(bytes).field("compact_at_percent")?.offset()
             fail std.json.Bad { at, field: .Some("compact_at_percent"), expected: "1 to 100", found: .Number }
+        }
+        if s.compact_at_tokens is .Some(0) {
+            let at = std.json.Cursor.new(bytes).field("compact_at_tokens")?.offset()
+            fail std.json.Bad { at, field: .Some("compact_at_tokens"), expected: "a positive token count", found: .Number }
         }
         s
     } catch {

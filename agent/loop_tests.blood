@@ -70,14 +70,15 @@ fn test_config() -> TurnConfig {
         effort: .Off
         system: ""
         session_id: "s"
-        compact_at_percent: 80
+        compact_at: .Percent(80)
     }
 }
 
 fn failure_of(mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> Option<omb.llm.ErrorKind>
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
     try {
-        let _ = run_turn(test_config(), mut history, cancel)?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, cancel)?
         .None
     } catch {
         omb.llm.Error { kind, .. } => .Some(kind)
@@ -98,7 +99,8 @@ test "tool results go back to the model in the order it called them" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        run_turn(test_config(), mut history, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         let asked = Probe.requests()
         assert asked.len() == 2
         assert results(asked[1][2]) == ["id-a: ran a", "id-b: ran b", "id-c: ran c"]
@@ -123,7 +125,8 @@ test "a busy provider is asked again, a bad key or a used-up plan is not" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        run_turn(test_config(), mut history, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         assert Probe.requests().len() == 3 && history.len() == 2
     }
     provide { std.tasks.PoolTasks, Fake([.Fail(.Auth), .Say("never")]) } {
@@ -146,10 +149,12 @@ test "a full context is summarized and the turn carries on" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        run_turn(test_config(), mut history, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         let asked = Probe.requests()
         assert asked.len() == 3
         assert asked[2] == [summary_message("the summary")]
         assert history.len() == 2
+        assert Probe.events().contains(.ContextUsed(900)) && Probe.events().contains(.ContextUsed(0))
     }
 }

@@ -98,6 +98,7 @@ pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
             .Quit => return
             .New => s.start_over()
             .SetModel { provider, id, effort } => s.set_model(provider, id, effort)
+            .SetContext(limit) => set_context(s.home, limit)
             .Prompt { text, images } => {
                 let _ = s.turn(commands, s.prompt(text, images), mut later)
             }
@@ -169,6 +170,19 @@ priv fn Setup.set_model(mut s: Setup, provider: str, id: str, effort: omb.llm.Ef
     }
 }
 
+priv fn set_context(home: str, limit: omb.store.ContextLimit) needs { Link, Desk, Display, std.sys.Fs } {
+    Desk.configure(TurnConfig { compact_at: limit, ..Link.config() })
+    try {
+        match limit {
+            .Percent(p) => omb.store.save_setting(home, "compact_at_percent", p)?
+            .Tokens(n) => omb.store.save_setting(home, "compact_at_tokens", n)?
+        }
+    } catch {
+        omb.store.BadFile { path, line, reason } => Display.show(.Notice("Context limit set for this session only. $path:$line: $reason"))
+        std.sys.IoError { path, kind } => Display.show(.Notice("Context limit set for this session only. Can't write $path: $kind"))
+    }
+}
+
 priv fn Setup.record_model(s: Setup) needs { Link, std.sys.Fs } fails { std.sys.IoError } {
     let c = Link.config()
     omb.store.append_record(s.session.path, .Model(omb.store.ModelChoice {
@@ -202,11 +216,12 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let result = scope {
-            let task = fork { turn_task(commands, s.session.messages, source.token()) }
-            listen(commands, source, mut later)
+            let task = fork { turn_task(commands, s.session, source.token()) }
+            listen(commands, source, mut later, s.home)
             std.tasks.Task.join_ok(move task)
         }
         s.session.messages = result.history.clone()
+        s.session.usage = result.usage
         if result.error is .Some(e) {
             if e.kind is .Cancelled {
                 Display.show(.Notice("Stopped."))
@@ -216,8 +231,7 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
             }
             return false
         }
-        s.session.usage = result.usage
-        // Only the context gauge of a resumed session needs this, so failing to save it is no reason to stop.
+        // Usage helps a resumed session decide when to summarize; its messages are already saved.
         omb.store.append_record(s.session.path, .Usage(result.usage)) ?? ()
         let typed = Link.steering()
         if typed.is_empty() { return true }
@@ -225,13 +239,13 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
     }
 }
 
-priv fn turn_task(commands: std.sync.Channel<Command>, before: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> TurnResult
+priv fn turn_task(commands: std.sync.Channel<Command>, session: omb.store.Session, cancel: std.tasks.CancelToken) -> TurnResult
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
-    let history = before.clone()
-    let usage = omb.llm.Usage {}
+    let history = session.messages.clone()
+    let usage = session.usage
     let error: Option<omb.llm.Error> = .None
     try {
-        usage = run_turn(Link.config(), mut history, cancel)?
+        run_turn(mut history, mut usage, cancel)?
     } catch {
         omb.llm.Error { kind, message, retry_after_ms } => error = .Some(omb.llm.Error { kind, message, retry_after_ms })
         std.sys.IoError { path, kind } => error = .Some(omb.llm.Error { kind: .BadRequest, message: "Can't save the session. $path: $kind" })
@@ -241,7 +255,8 @@ priv fn turn_task(commands: std.sync.Channel<Command>, before: Vec<omb.llm.Messa
 }
 
 /// Handles what the user does while a turn runs, until it ends.
-priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: Vec<Command>) needs { Desk } {
+priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: Vec<Command>, home: str)
+    needs { Desk, Link, Display, std.sys.Fs } {
     loop {
         let c = commands.recv() catch {
             std.sync.ChannelClosed { .. } => {
@@ -263,6 +278,7 @@ priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSour
                 later.push(c.clone())
             }
             .SetModel { .. } => later.push(c.clone())
+            .SetContext(limit) => set_context(home, limit)
         }
     }
 }

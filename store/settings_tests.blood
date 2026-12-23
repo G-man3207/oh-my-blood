@@ -35,10 +35,27 @@ test "no settings file means the defaults" {
     }
 }
 
+test "one context limit applies to every window and changing units replaces the old setting" {
+    provide { std.sys.MemFs } {
+        put("/home/.omb/settings.json", CUSTOM)?
+        save_setting("/home", "compact_at_percent", 75u64)?
+        let percent = load_settings("/home")?.context_limit()
+        assert percent.threshold(1_000_000) == 750_000 && percent.threshold(32_001) == 24_001
+        save_setting("/home", "compact_at_tokens", 300_000u64)?
+        let tokens = load_settings("/home")?.context_limit()
+        assert tokens.threshold(1_000_000) == 300_000 && tokens.threshold(500_000) == 300_000
+        assert tokens.threshold(272_000) == 217_600
+        assert !std.sys.Fs.read_text("/home/.omb/settings.json")?.contains("compact_at_percent")
+        save_setting("/home", "compact_at_percent", 100u64)?
+        let s = load_settings("/home")?
+        assert s.context_limit() == .Percent(100) && s.providers.len() == 1
+    }
+}
+
 test "a malformed settings file is reported by line and never overwritten" {
     provide { std.sys.MemFs } {
         let path = "/home/.omb/settings.json"
-        for text in ["{\n  \"motion\": false,\n  \"effort\": High\n}", "{\n\n\"compact_at_percent\": 0}", "{\n\n\"effort\": \"Huge\"}"] {
+        for text in ["{\n  \"motion\": false,\n  \"effort\": High\n}", "{\n\n\"compact_at_percent\": 0}", "{\n\n\"compact_at_tokens\": 0}", "{\n\n\"effort\": \"Huge\"}"] {
             put(path, text)?
             assert bad_settings_line()? == 3
             let saved: Option<()> = try save_setting("/home", "motion", true)

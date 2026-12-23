@@ -45,7 +45,8 @@ priv fn run_subagent(task: str, cancel: std.tasks.CancelToken) -> omb.tools.Outp
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
     let history: Vec<omb.llm.Message> = [user_text(task)]
     try {
-        let _ = run_turn(Link.config(), mut history, cancel)?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, cancel)?
         omb.tools.Output.ok(history[history.len() - 1].text())
     } catch {
         omb.llm.Error { message, .. } => omb.tools.Output.error("The subagent failed: $message")

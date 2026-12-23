@@ -42,5 +42,7 @@ test "a plugin adds commands and a prompt" {
         assert c.commands[0].expand(r"the $ARGUMENTS bug") == r"Fix the $ARGUMENTS bug now"
         assert c.commands[2].name == "other:go"
         assert c.commands[1].expand("fast") == "Go\n\nfast" && c.commands[1].expand("") == "Go"
+        put("/home/.omb/plugins/kit/commands/context.md", "Show files")?
+        assert load_context("/home", "/repo")?.commands[0].name == "kit:context"
     }
 }

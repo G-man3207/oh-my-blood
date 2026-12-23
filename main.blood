@@ -2,7 +2,7 @@
 namespace omb
 
 /// Kept equal to the version in `package.blood`; a release's tag has to match it.
-const VERSION: str = "0.1.1"
+const VERSION: str = "0.1.2"
 
 const USAGE: str = """
     omb                     start a new session in this folder
@@ -134,7 +134,7 @@ fn prepare(resume: Option<str>) -> Ready
                 effort
                 system
                 session_id: session.id.clone()
-                compact_at_percent: settings.compact_at_percent
+                compact_at: settings.context_limit()
             }
             start: omb.ui.Start {
                 folder: session.cwd.clone()
@@ -144,6 +144,8 @@ fn prepare(resume: Option<str>) -> Ready
                 models: models.clone()
                 commands: [c.name.clone() for c in context.commands]
                 motion: settings.motion
+                compact_at: settings.context_limit()
+                used: omb.agent.context_used(session.usage)
                 messages: session.messages.clone()
             }
             setup: omb.agent.Setup { home, cwd: session.cwd.clone(), models, commands: context.commands.clone(), session }

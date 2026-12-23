@@ -18,6 +18,7 @@ priv fn rig(cols: u16, rows: u16) -> Rig {
         models: [model("alpha", []), model("beta", [.Low, .High])]
         commands: ["review"]
         motion: true
+        compact_at: .Percent(80)
         messages: []
     }
     let r = Rig { a: App.new(move start), t: tui.TestApp.new<Msg>(cols, rows) }
@@ -140,6 +141,29 @@ test "the model picker filters, asks for an effort and sends SetModel" {
     assert r.t.contains("~/work  main  beta low")
 }
 
+test "context shows the limit, accepts tokens or percent and never sends a prompt" {
+    let r = rig(80, 24)
+    r.say(.ContextUsed(420))
+    r.write("/cont")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.sent().is_empty() && r.t.contains("80%") && r.t.contains("420 of 800 tokens")
+    for arg in ["300k", "400K", "12345", "75%", "reset"] {
+        r.write("/context $arg")
+        r.key(terminal.KEY_ENTER, 0)
+        if arg == "300k" { assert r.t.contains("using 80% here") }
+    }
+    assert r.sent() == [
+        omb.agent.Command.SetContext(.Tokens(300_000)), .SetContext(.Tokens(400_000)),
+        .SetContext(.Tokens(12345)), .SetContext(.Percent(75)), .SetContext(.Percent(80))
+    ]
+    for arg in ["0", "0k", "0%", "101%", "-1", "3.5k", "1k%", "80% more", "18446744073709551615k"] {
+        r.write("/context $arg")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.sent().is_empty() && r.t.contains("positive token count")
+    }
+    assert r.a.start.compact_at == .Percent(80)
+}
+
 test "slash commands reach the agent" {
     let r = rig(60, 24)
     r.write("/loop")
@@ -234,6 +258,7 @@ test "a resumed session shows its tool calls with their results" {
     let r = rig(80, 24)
     let start = std.mem.replace(mut r.a, App.new(Start {
         folder: "x", branch: "", model: model("alpha", []), effort: .Off, models: [], commands: [], motion: false
+        compact_at: .Percent(80)
         messages: [
             omb.llm.Message { role: .User, parts: [.Text("hi there")] },
             omb.llm.Message { role: .Assistant, parts: [.Thinking { text: "hmm", signature: "" }, .Text("ok"), .ToolCall { id: "7", name: "read", args: r#"{"path":"a.txt"}"# }] },

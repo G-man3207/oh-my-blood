@@ -12,6 +12,8 @@ pub enum Event {
     ToolFinished { id: str, output: omb.tools.Output }
     /// The agent waits for `Command.Answer` with this id.
     Ask { id: str, question: str, options: Vec<str> }
+    /// Usage between requests in the same turn; zero just after a summary.
+    ContextUsed { tokens: u64 }
     TurnEnded { usage: omb.llm.Usage }
     ModelChanged { model: omb.llm.Model, effort: omb.llm.Effort }
     Notice { text: str }
@@ -26,6 +28,7 @@ pub enum Command {
     Stop
     Answer { id: str, text: str }
     SetModel { provider: str, id: str, effort: omb.llm.Effort }
+    SetContext { limit: omb.store.ContextLimit }
     New
     /// Repeats `text` after every finished turn, each in a fresh session, until stopped.
     Loop { text: str }

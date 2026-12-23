@@ -44,6 +44,9 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 | Ctrl-O | Expands or collapses tool output and thinking |
 | Ctrl-C twice, `/quit` | Quits |
 | `/model` | Chooses the model and effort |
+| `/context` | Shows usage and when omb will summarize the conversation |
+| `/context 300k`, `/context 400000`, `/context 75%` | Sets one limit for all models and providers |
+| `/context reset` | Restores the default of 80% |
 | `/new` | Starts a new session |
 | `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
 
@@ -79,6 +82,10 @@ blood build omb.main -o ./omb
   ]
 }
 ```
+
+`/context` saves either `compact_at_percent` (1–100) or `compact_at_tokens` (a positive integer). The percentage is of each model's full window. If a token limit is as large as a model's window or larger, omb uses 80% on that model to leave room for the summary.
+
+omb checks the last usage the provider reported before sending the next prompt or tool results. The limit triggers a summary, not a hard cap: a single request can go over it, and it can't increase the model's window.
 
 `update` is what to do about new versions: `Notify` tells you, `Auto` installs them in the background for the next start, and `Off` never looks. omb asks GitHub at most once a day.
 
