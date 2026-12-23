@@ -173,22 +173,6 @@ priv fn diff_size(diff: str) -> (u64, u64) {
     (added, removed)
 }
 
-/// The argument worth showing next to a tool's name: a path, command or query, else its first text.
-priv fn main_argument(args: str) -> str {
-    try {
-        let c = std.json.Cursor.new(args)
-        for key in ["command", "pattern", "query", "url", "path"] {
-            if c.opt_str(key)? is .Some(v) { return one_line(v) }
-        }
-        while c.next_field()? is .Some(field) {
-            if field.value.kind()? is .Str { return one_line(field.value.as_str()?) }
-        }
-        ""
-    } catch {
-        std.json.Bad { .. } => "(invalid arguments)"
-    }
-}
-
 priv fn elapsed(secs: u64) -> str {
     if secs < 60 { return "${secs}s" }
     let out = if secs < 3600 { "${secs / 60}m" } else { "${secs / 3600}h${(secs / 60) % 60}m" }

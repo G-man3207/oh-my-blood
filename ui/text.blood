@@ -105,6 +105,11 @@ priv fn clean(s: str) -> str {
     terminal.sanitize(s.replace("\t", "    "))
 }
 
+priv fn clean_owned(move s: str) -> str {
+    if terminal.has_term_hazard(s) { return clean(s) }
+    s
+}
+
 priv fn one_line(s: str) -> str { clean(s).replace("\n", " ").trim() }
 
 @derive(Copy)

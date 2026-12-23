@@ -21,7 +21,7 @@ pub layer Tools.WithTask(temp: str, background_after_ms: u64): Tools
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if omb.tools.run_agent_tool(name, args) is .Some(o) { return o.clone() }
+        if omb.tools.run_agent_tool(name, args) is .Some(o) { return move o }
         if name != "task" { return Tools.run(id, name, args, cancel) }
         let .Ok(parsed) = try std.json.decode<TaskArgs>(args) else {
             return omb.tools.Output.error("task needs {\"task\": \"...\"}")
@@ -46,7 +46,10 @@ pub layer Tools.WithTask(temp: str, background_after_ms: u64): Tools
 priv layer Link.Quiet(call_id: str): Link needs { Link, omb.tools.Jobs } {
     fn emit(move e: Event) {
         match e {
-            .ToolStarted { name, args, .. } => Link.emit(.ToolProgress { id: call_id.clone(), text: "$name $args\n" })
+            .ToolStarted { name, arg, .. } => {
+                let text = if arg.is_empty() { "$name\n" } else { "$name ${arg.replace("\n", " ")}\n" }
+                Link.emit(.ToolProgress { id: call_id.clone(), text })
+            }
             .Notice(text) | .Retrying(text) => Link.emit(.ToolProgress { id: call_id.clone(), text: "$text\n" })
             _ => {}
         }
