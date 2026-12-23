@@ -134,6 +134,8 @@ omb checks the last usage the provider reported before sending the next prompt o
 
 `api` is `Completions`, `Responses` or `Anthropic`. The key for `my-server` is `MY_SERVER_API_KEY`, or `omb login my-server`.
 
+Use HTTPS for `base_url`, even on a private network. Plain HTTP is allowed only on loopback, such as `http://localhost:8000/v1` or `http://127.0.0.1:8000/v1`.
+
 ## Instructions, skills and plugins
 
 - `AGENTS.md`, or else `CLAUDE.md`, from the working folder up to the repository root, and `~/.omb/AGENTS.md`.
