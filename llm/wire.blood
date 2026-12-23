@@ -199,7 +199,8 @@ priv fn error_kind(status: u64, code: str, message: str) -> ErrorKind {
     if status >= 400 || code.contains("invalid") { .BadRequest } else { .BadReply }
 }
 
-priv fn text_at(v: std.json.Value, key: str) -> str {
+/// A provider's text field, or "" if absent or not a string.
+pub fn json_text(v: std.json.Value, key: str) -> str {
     let .Some(found) = v.get_view(key) else { return "" }
     found.as_str() ?? ""
 }
@@ -207,19 +208,19 @@ priv fn text_at(v: std.json.Value, key: str) -> str {
 /// Reads a provider's error, from a refused response (`status`) or from inside a stream (`status` 0).
 pub fn error_from(status: u16, body: str) -> Error {
     let root = std.json.Value.parse(body) ?? std.json.Value.Null
-    let code = "${text_at(root, "type")} ${text_at(root, "code")}"
+    let code = "${json_text(root, "type")} ${json_text(root, "code")}"
     let message = ""
     let wait_s: u64 = 0
     let shown: u64 = status.to_u64()
     if root.get_view("error") is .Some(inner) {
-        code = "${text_at(inner, "type")} ${text_at(inner, "code")} $code"
-        message = inner.as_str() ?? text_at(inner, "message")
+        code = "${json_text(inner, "type")} ${json_text(inner, "code")} $code"
+        message = inner.as_str() ?? json_text(inner, "message")
         // OpenRouter puts the upstream's HTTP status here.
         if shown == 0 && inner.get_view("code") is .Some(c) { shown = c.as_u64() ?? 0 }
         if inner.get_view("resets_in_seconds") is .Some(s) { wait_s = s.as_u64() ?? 0 }
     }
-    if message.is_empty() { message = text_at(root, "message") }
-    if message.is_empty() { message = text_at(root, "detail") }
+    if message.is_empty() { message = json_text(root, "message") }
+    if message.is_empty() { message = json_text(root, "detail") }
     if message.is_empty() {
         let end = body.floor_char_boundary(std.num.min(body.len(), 300))
         message = if shown == 0 { body[..end].clone() } else { "HTTP $shown ${body[..end].trim()}" }

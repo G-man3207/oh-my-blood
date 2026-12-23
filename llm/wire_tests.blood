@@ -77,6 +77,7 @@ test "each provider's errors get the right kind and keep their message" {
     assert error_from(429, r#"{"error":{"type":"rate_limit_error","message":"too many tokens; prompt is too long"}}"#).kind == .RateLimit
     assert error_from(529, r#"{"error":{"type":"overloaded_error","message":"Overloaded"}}"#).kind == .Overloaded
     assert error_from(401, r#"{"detail":"Unauthorized"}"#) == Error { kind: .Auth, message: "Unauthorized" }
+    assert error_from(400, r#"{"error":{"message":42},"detail":"Unknown model"}"#).message == "Unknown model"
     assert error_from(400, r#"{"code":"invalid-argument","error":"Incorrect API key provided."}"#).kind == .Auth
     assert error_from(400, r#"{"error":{"type":"invalid_request_error","message":"bad tool"}}"#).kind == .BadRequest
     assert error_from(502, "<html>bad gateway</html>") == Error { kind: .Overloaded, message: "HTTP 502 <html>bad gateway</html>" }

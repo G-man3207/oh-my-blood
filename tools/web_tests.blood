@@ -193,7 +193,7 @@ test "a search request is valid JSON whatever the query says, and carries the cr
             continue
         }
         let v = std.json.Value.parse(body)?
-        assert json_text(v, "model") == p.model && body.contains(r#""say \"hi\"\n\\ x""#)
+        assert omb.llm.json_text(v, "model") == p.model && body.contains(r#""say \"hi\"\n\\ x""#)
     }
 }
 
