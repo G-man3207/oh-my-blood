@@ -107,6 +107,22 @@ test "long output keeps its start and end, and the saved file has all of it" {
     }
 }
 
+test "a failed log write counts neither that chunk nor later output" {
+    provide { std.sys.MemFs } {
+        for prefix in ["", "saved"] {
+            let fd = std.sys.Fs.open("/out", .CreateNew)?
+            let log = Log { path: "/out", file: .Some(move fd), bytes: 0, partial: false, mentioned: false }
+            defer close_log(move log)
+            if !prefix.is_empty() { push_log(mut log, prefix) }
+            provide { std.sys.Fs.Empty } { push_log(mut log, "lost") }
+            push_log(mut log, "later")
+            assert log.partial
+            assert log.bytes == prefix.len()
+            assert std.sys.Fs.read_text(log.path)? == prefix
+        }
+    }
+}
+
 test "a stream's memory stays bounded" {
     let s = new_stream()
     let chunk = std.bytes.of_str("0123456789abcde\n".repeat(4096))
