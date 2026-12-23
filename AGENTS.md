@@ -26,6 +26,7 @@ Minimal is the point. Leave out MCP, language servers, debuggers, memory, voice,
 | `agent/` | `omb.agent` | The turn loop, prompts, compaction, subagents |
 | `store/` | `omb.store` | Settings and session files |
 | `ui/` | `omb.ui` | The terminal interface |
+| `site/` | | ohmyblood.com: one static Next.js page that Vercel builds from `main`. `cd site && npm ci && npm run build` checks it |
 
 ## Rules
 
