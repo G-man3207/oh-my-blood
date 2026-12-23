@@ -14,13 +14,13 @@ globalThis.browser = (() => {
   let shots = 0;
 
   const start = () => {
+    if (process.getuid() === 0 || process.geteuid() === 0)
+      throw new Error("Chrome's sandbox can't run as root. Run omb as a non-root user.");
     const folders = process.env.PATH.split(":");
     const exe = [...NAMES.flatMap((name) => folders.map((folder) => path.join(folder, name))), MAC].find((file) => fs.existsSync(file));
     if (!exe) throw new Error("Chrome or Chromium isn't installed, or not on PATH.");
     const profile = fs.mkdtempSync(path.join(process.env.OMB_TMP, "chrome-"));
     const args = ["--headless=new", "--remote-debugging-pipe", "--user-data-dir=" + profile, "--no-first-run", "--window-size=1280,900"];
-    // Chrome refuses to run its sandbox as root.
-    if (process.getuid() === 0) args.push("--no-sandbox");
     // Detached, so interrupting a cell doesn't end it.
     const child = spawn(exe, args, { detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
     const calls = new Map();
