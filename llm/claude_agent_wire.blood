@@ -42,7 +42,7 @@ priv fn has_result(m: Message) -> bool {
 }
 
 /// Quotes one message. Images can't be quoted, so they move to `images` and leave a number behind.
-priv fn push_past(mut text: str, mut images: Vec<Part>, m: Message) {
+pub fn push_past(mut text: str, mut images: Vec<Part>, m: Message) {
     let tag = if m.role is .User { "user" } else { "assistant" }
     text.push("<$tag>\n")
     for p in m.parts {

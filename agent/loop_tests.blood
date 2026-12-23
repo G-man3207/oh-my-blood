@@ -186,3 +186,39 @@ test "a full context is summarized and the turn carries on" {
         assert Probe.events().contains(.ContextUsed(900)) && Probe.events().contains(.ContextUsed(0))
     }
 }
+
+test "an unexpectedly large tool result triggers a summary without running the tool twice" {
+    provide { std.tasks.PoolTasks, Fake([.Call(["read"]), .Fail(.ContextOverflow), .Say("summary"), .Say("done")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
+        let asked = Probe.requests()
+        assert Probe.finished() == ["read"]
+        assert asked[2][0].text().contains("ran read") && asked[3] == [summary_message("summary")]
+        assert history.len() == 2 && history[1].text() == "done"
+    }
+}
+
+test "an overflow while summarizing leaves history intact if a later piece fails" {
+    provide { std.tasks.PoolTasks, Fake([.CallWhenFull("a"), .Fail(.ContextOverflow), .Say("partial"), .Fail(.Auth)]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("x".repeat(2400))]
+        assert failure_of(mut history, source.token()) is .Some(.Auth)
+        assert Probe.requests().len() == 4 && history.len() == 3
+        assert history[0].text().len() == 2400 && results(history[2]) == ["id-a: ran a"]
+        assert !Probe.events().contains(.ContextUsed(0))
+    }
+}
+
+test "a second overflow after summarizing stops instead of retrying forever" {
+    provide { std.tasks.PoolTasks, Fake([.Fail(.ContextOverflow), .Say("summary"), .Fail(.ContextOverflow)]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .Some(.ContextOverflow)
+        assert Probe.requests().len() == 3 && history == [summary_message("summary")]
+    }
+}

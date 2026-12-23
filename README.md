@@ -109,7 +109,7 @@ blood build omb.main -o ./omb
 
 `/context` saves either `compact_at_percent` (1–100) or `compact_at_tokens` (a positive integer). The percentage is of each model's full window. If a token limit is as large as a model's window or larger, omb uses 80% on that model to leave room for the summary.
 
-omb checks the last usage the provider reported before sending the next prompt or tool results. The limit triggers a summary, not a hard cap: a single request can go over it, and it can't increase the model's window.
+omb checks the last usage the provider reported before sending the next prompt or tool results. The limit triggers a summary, not a hard cap. If the conversation no longer fits, for example after switching to a smaller model, omb summarizes it in pieces. If the provider refuses a request for its size, omb summarizes and tries once more.
 
 `update` is what to do about new versions: `Notify` tells you, `Auto` installs them in the background for the next start, and `Off` never looks. omb asks GitHub at most once a day.
 

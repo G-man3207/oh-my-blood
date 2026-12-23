@@ -117,6 +117,55 @@ test "the global context limit summarizes between prompts and survives model and
     }
 }
 
+/// Counts two bytes per token, including the request to summarize.
+layer Limited: omb.llm.Llm needs { omb.llm.Llm } {
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        let bytes: u64 = 0
+        for m in req.messages { bytes += m.text().len() }
+        if bytes > req.model.context_window * 2 { fail omb.llm.Error { kind: .ContextOverflow, message: "too long" } }
+        let reply = omb.llm.Llm.stream(req, out, cancel)?
+        reply.usage.input = bytes / 2
+        reply
+    }
+}
+
+test "switching to a smaller window summarizes the whole conversation before the new prompt" {
+    let large = TurnConfig { model: setup().models[1].clone(), ..test_config() }
+    let long = "start${"€".repeat(900)}end"
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "first part", "both parts", "two"]), Limited, NoTools, EndedJobs([]),
+        omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(large)
+    } {
+        let _ = play([say(long), .SetModel { provider: "p", id: "m", effort: .Off }, say("second")])
+        let asked = Asked.requests()
+        assert asked.len() == 4 && asked[1][0].text().contains("start")
+        assert asked[2][0].text().contains("first part") && asked[2][1].text().contains("end")
+        assert asked[3] == [summary_message("both parts"), user_text("second")]
+        let saved = omb.store.list_sessions("/home/u", "/w")?
+        let s = omb.store.load_session(saved[0].path)?
+        assert [m.text() for m in s.messages] == [summary_message("both parts").text(), "second", "two"]
+    }
+}
+
+test "a refused request keeps the fresh prompt out of the summary and saves it once" {
+    // The last usage doesn't count the reply. It fits alone, but not with the prompt to summarize.
+    let fresh = "next".repeat(100)
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["x".repeat(1650), "first part", "both parts", "done"]), Limited, NoTools, EndedJobs([]),
+        omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        let _ = play([.SetContext(.Percent(100)), say("first"), say(fresh)])
+        let asked = Asked.requests()
+        assert asked.len() == 4 && !asked[2][1].text().contains("next")
+        assert asked[3] == [summary_message("both parts"), user_text(fresh)]
+        let saved = omb.store.list_sessions("/home/u", "/w")?
+        let s = omb.store.load_session(saved[0].path)?
+        assert [m.text() for m in s.messages] == [summary_message("both parts").text(), fresh, "done"]
+    }
+}
+
 test "a failed context summary leaves the old conversation and new prompt on disk" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
