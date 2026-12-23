@@ -97,24 +97,78 @@ test "the updater pins the checksum of install.sh" {
     }
 }
 
+fn Stage.expect_failure(s: Stage, reason: str)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let refused = try { update(s.from, s.home, s.omb)? } catch {
+        Refused { message } => message.clone()
+        _ => ?
+    }
+    assert refused.contains(reason) && std.sys.Fs.read_text(s.omb)? == "old"
+
+    std.sys.Fs.remove(latest_file(s.home)?)?
+    let over = std.tasks.CancelSource.new()
+    let news = try update_in_background(s.from, s.home, s.omb, true, over.token())
+    over.close()
+    assert news is .Ok(.Some("omb 99.0.0 is available, but it couldn't install itself. Run `omb update` to see why."))
+    assert std.sys.Fs.read_text(s.omb)? == "old"
+}
+
 test "manual and automatic updates leave omb alone if the installer changed" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-update")?
         defer std.r#test.TempDir.close_quiet(move t)
         let s = stage(t.path(), "99.0.0")?
         std.sys.write_text(t.join("install.sh")?, r#"printf changed > "$OMB_INSTALL_DIR/omb""#)?
-        let refused = try { update(s.from, s.home, s.omb)? } catch {
-            Refused { message } => message.clone()
-            _ => ?
-        }
-        assert refused.contains("installer checksum") && std.sys.Fs.read_text(s.omb)? == "old"
+        s.expect_failure("installer checksum")?
+    }
+}
 
-        std.sys.Fs.remove(latest_file(s.home)?)?
-        let over = std.tasks.CancelSource.new()
-        defer std.tasks.CancelSource.close(move over)
-        let news = update_in_background(s.from, s.home, s.omb, true, over.token())?
-        assert news == .Some("omb 99.0.0 is available, but it couldn't install itself. Run `omb update` to see why.")
-        assert std.sys.Fs.read_text(s.omb)? == "old"
+test "a verified installer that exits nonzero reports failure for manual and automatic updates" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = stage(t.path(), "99.0.0")?
+        let installer = "echo 'missing archive' >&2; exit 7"
+        std.sys.write_text(t.join("install.sh")?, installer)?
+        s.from.sha256 = std.enc.hex_32(std.crypto.sha256(installer))
+        s.expect_failure("Can't update omb. missing archive")?
+    }
+}
+
+test "ending a session stops an update check but lets the installer finish" {
+    provide { std.tasks.PoolTasks, std.sys.Host, std.sys.ProcSys } {
+        for outlives in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("omb-update")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let path = t.join("pid")?
+            // Wait for the child to start, and release it only after finishes returns.
+            let cmd = script(r#"echo $$ > "$0"
+i=0
+while [ -f "$0" ] && [ "$i" -lt 500 ]; do sleep 0.01; i=$((i+1)); done"#, path, "")
+            let over = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move over)
+            let token = over.token()
+            let (result, _) = all {
+                try finishes(cmd, outlives, token),
+                {
+                    for _ in 0..500 {
+                        if !(std.sys.Fs.read_text(path) ?? "").is_empty() { break }
+                        std.sys.Clock.sleep(std.time.millis(10))
+                    }
+                    token.cancel()
+                },
+            }
+            assert result is .Ok(false)
+            let pid = std.num.parse_u64(std.sys.Fs.read_text(path)?.trim())?
+            if outlives {
+                std.sys.Fs.remove(path)?
+                let status = std.sys.SpawnStatus { value: 0 }
+                assert std.sys.ProcSys.wait(pid.to_i32(), mut status, 0)? == pid.to_i32()
+                assert status.value == 0
+            } else {
+                assert (try std.sys.Process.kill(pid, 0)) is .Err(_)
+            }
+        }
     }
 }
 
@@ -139,30 +193,10 @@ test "the updater refuses an HTTP redirect even if curl wrote a valid installer"
     }
 }
 
-test "install.sh resolves a relative OMB_INSTALL_DIR from the caller's folder" {
+test "install.sh verifies the selected release and replaces omb in a relative folder" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("omb-install")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let installer = std.sys.Fs.resolve("install.sh")?
-        let check = r#"set -eu
-cd "$0"
-printf '%s\n' '#!/bin/sh' 'echo Linux x86_64' > ./uname
-printf '%s\n' '#!/bin/sh' 'echo omb 9.9.9' > ./omb
-cat > ./curl <<'EOF'
-#!/bin/sh
-set -eu
-while [ "$1" != -o ]; do shift; done
-cp "${2##*/}" "$2"
-EOF
-chmod +x uname omb curl
-tar czf omb-linux-x86_64.tar.gz omb
-if command -v sha256sum > /dev/null; then sha256sum omb-*.tar.gz; else shasum -a 256 omb-*.tar.gz; fi > SHA256SUMS
-
-PATH="$PWD:$PATH" HOME="$PWD" OMB_INSTALL_DIR=./tools sh "$1" > /dev/null
-./tools/omb --version"#
-        let out = std.sys.Process.run_status(script(check, t.path(), installer))?
+        let out = std.sys.Process.run_status(std.sys.argv_command(["sh", "install_tests.sh"]))?
         std.r#test.assert_msg(out.status == .Code(0), out.stderr)
-        assert out.stdout.trim() == "omb 9.9.9"
     }
 }
 
