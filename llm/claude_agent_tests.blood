@@ -259,6 +259,14 @@ test "a cancel ends the reply at once and leaves no process or file" {
     }
 }
 
+test "the README gives the minimum Claude Code version" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        let version = std.text.join(["$n" for n in OLDEST_CLAUDE], ".")
+        assert readme.contains("$version or newer")
+    }
+}
+
 test "what the user has to fix is said plainly" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-claude")?
