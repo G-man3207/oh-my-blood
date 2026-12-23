@@ -216,10 +216,7 @@ priv fn run_tools(reply: Vec<omb.llm.Part>, calls: Vec<u64>, cancel: std.tasks.C
         let edits = is_edit(reply[calls[from]])
         let to = from + 1
         while !edits && to < calls.len() && !is_edit(reply[calls[to]]) { to += 1 }
-        let skip = failed && !cancel.is_cancelled()
-        let done = std.tasks.par_map(calls.view_of()[from..to], { i =>
-            if skip { omb.tools.Output.error("Not run: an edit before it, or its check, failed.") } else { run_tool(reply[i], cancel) }
-        })
+        let done = std.tasks.par_map(calls.view_of()[from..to], { i => run_tool(reply[i], failed, cancel) })
         failed = failed || edits && done.any({ o => o.is_error })
         outputs.append_move(move done)
         from = to
@@ -236,11 +233,17 @@ priv fn run_tools(reply: Vec<omb.llm.Part>, calls: Vec<u64>, cancel: std.tasks.C
     parts
 }
 
-priv fn run_tool(p: omb.llm.Part, cancel: std.tasks.CancelToken) -> omb.tools.Output needs { Tools, Link, std.tasks.Tasks } {
+priv fn run_tool(p: omb.llm.Part, skip: bool, cancel: std.tasks.CancelToken) -> omb.tools.Output needs { Tools, Link, std.tasks.Tasks } {
     let .ToolCall { id, name, args } = p else { return omb.tools.Output.error("Not a tool call.") }
     if cancel.is_cancelled() { return omb.tools.Output.error("Not run: the user stopped the turn.") }
-    Link.emit(.ToolStarted { id: id.clone(), name: name.clone(), arg: main_argument(args) })
-    let out = Tools.run(id, name, args, cancel)
+    let arg = main_argument(args)
+    let out = if skip {
+        Link.emit(.ToolSkipped { id: id.clone(), name: name.clone(), arg })
+        omb.tools.Output.error("Not run: an edit before it, or its check, failed.")
+    } else {
+        Link.emit(.ToolStarted { id: id.clone(), name: name.clone(), arg })
+        Tools.run(id, name, args, cancel)
+    }
     // Only the text needs two owners: the UI takes the diff and the model gets the images.
     Link.emit(.ToolFinished { id: id.clone(), text: out.text.clone(), diff: std.mem.take(mut out.diff), is_error: out.is_error })
     out

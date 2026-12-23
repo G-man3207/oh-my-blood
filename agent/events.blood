@@ -9,6 +9,8 @@ pub enum Event {
     /// The next attempt starts a fresh reply in the same turn.
     Retrying { text: str }
     ToolStarted { id: str, name: str, arg: str }
+    /// Also followed by ToolFinished, but not reported as work in subagent progress.
+    ToolSkipped { id: str, name: str, arg: str }
     /// Output of a tool that is still running.
     ToolProgress { id: str, text: str }
     ToolFinished { id: str, text: str, diff: str, is_error: bool }
