@@ -43,8 +43,9 @@ omb uses 30% fewer tokens. Its instructions are shorter, and an edit can name th
 ```sh
 omb login openai-codex   # ChatGPT, in the browser
 omb login xai-oauth      # Grok, in the browser
+omb login xai            # Grok, with an API key
 omb login claude-agent   # your Claude plan, through your own Claude Code
-omb login anthropic      # an API key; also openai, xai, zai
+omb login anthropic      # an API key; also openai, zai
 omb                      # start in this folder
 omb resume               # go on with this folder's last session
 ```
@@ -108,6 +109,8 @@ blood build omb.main -o ./omb
   ]
 }
 ```
+
+For Grok, set `model` to `xai/grok-4.7` for an API key or `xai-oauth/grok-4.7` for browser sign-in.
 
 `/context` saves either `compact_at_percent` (1–100) or `compact_at_tokens` (a positive integer). The percentage is of each model's full window. If a token limit is as large as a model's window or larger, omb uses 80% on that model to leave room for the summary.
 

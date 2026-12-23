@@ -140,10 +140,12 @@ export default function Page() {
 					<dd>ChatGPT, in the browser</dd>
 					<dt>omb login xai-oauth</dt>
 					<dd>Grok, in the browser</dd>
+					<dt>omb login xai</dt>
+					<dd>Grok, with an API key</dd>
 					<dt>omb login claude-agent</dt>
 					<dd>Claude, through your own Claude Code</dd>
 					<dt>omb login anthropic</dt>
-					<dd>an API key; also openai, xai, zai</dd>
+					<dd>an API key; also openai, zai</dd>
 					<dt>omb</dt>
 					<dd>start in this folder</dd>
 				</dl>

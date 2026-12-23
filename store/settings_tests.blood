@@ -110,3 +110,16 @@ test "a first login picks that provider's model, and never replaces a choice" {
         assert choose_first_model("/home", "local")? == .Some("qwen/coder")
     }
 }
+
+test "Grok uses the provider the user logged in to" {
+    provide { std.sys.MemFs } {
+        for provider in ["xai", "xai-oauth"] {
+            let home = "/$provider"
+            assert choose_first_model(home, provider)? == .Some("Grok 4.7")
+            let s = load_settings(home)?
+            assert s.model == "$provider/grok-4.7"
+            let m = find_model(models(s), s.model)?
+            assert m.provider == provider && m.api is .Responses && m.base_url == "https://api.x.ai/v1"
+        }
+    }
+}

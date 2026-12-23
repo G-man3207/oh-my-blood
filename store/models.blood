@@ -81,18 +81,8 @@ priv fn builtin_models() -> Vec<omb.llm.Model> {
             efforts: [.Low, .Medium, .High, .Xhigh, .Max]
             images: true
         }
-        omb.llm.Model {
-            provider: "xai-oauth"
-            id: "grok-4.7"
-            name: "Grok 4.7"
-            api: .Responses
-            base_url: "https://api.x.ai/v1"
-            context_window: 500_000
-            // The catalog repeats the context size here; omp never asked for more than this.
-            max_tokens: 64_000
-            efforts: [.Low, .Medium, .High, .Xhigh]
-            images: true
-        }
+        grok("xai-oauth")
+        grok("xai")
         glm("glm-5.4", "GLM-5.4", true)
         glm("glm-5.3", "GLM-5.3", false)
     ]
@@ -115,6 +105,21 @@ priv fn claude(id: str, name: str) -> omb.llm.Model {
 /// A Claude Code alias, which always means the newest model of its family.
 priv fn plan(id: str, name: str) -> omb.llm.Model {
     omb.llm.Model { provider: "claude-agent", api: .ClaudeAgent, base_url: "", ..claude(id, name) }
+}
+
+priv fn grok(provider: str) -> omb.llm.Model {
+    omb.llm.Model {
+        provider: provider.clone()
+        id: "grok-4.7"
+        name: "Grok 4.7"
+        api: .Responses
+        base_url: "https://api.x.ai/v1"
+        context_window: 500_000
+        // The catalog repeats the context size here; omp never asked for more than this.
+        max_tokens: 64_000
+        efforts: [.Low, .Medium, .High, .Xhigh]
+        images: true
+    }
 }
 
 priv fn glm(id: str, name: str, images: bool) -> omb.llm.Model {
