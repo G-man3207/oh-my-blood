@@ -83,7 +83,7 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 | Mouse wheel | Scrolls the transcript three rows at a time |
 | End | After scrolling up, jumps to the bottom and follows new output again |
 | `/` | Lists commands. Keep typing to filter them |
-| Up, Down in a menu | Highlight a command, model or effort level. Press Enter to choose it |
+| Up, Down in a menu | Move the pointer (`›` or `>`) to a command, model, effort level or answer. Press Enter to choose it |
 | Tab | Completes the highlighted slash command and adds a space without running it |
 | 1–9 in a question (`ask`) | With the input empty, press an option number or use Up/Down and Enter. Or type your own answer and press Enter |
 | Esc | Closes the command, model or effort menu and clears the input. Otherwise stops the turn, including a running `grep` or `glob` |
