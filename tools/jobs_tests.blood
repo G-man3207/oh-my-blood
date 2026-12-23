@@ -132,6 +132,33 @@ test "a stream's memory stays bounded" {
     assert take_text(mut s, "").is_empty()
 }
 
+test "live command output strips escapes split by idle periods" {
+    let s = new_stream()
+    let shown = ""
+    let now = LIVE_EVERY_NS
+    for part in ["\u{1b}[31", "mred \u{1b}]0;", "hidden\u{1b}", "\\text"] {
+        push_stream(mut s, part)
+        shown.push(take_live(mut s, true, now))
+        now += LIVE_EVERY_NS
+    }
+    assert shown == "red text" && shown == take_text(mut s, "")
+}
+
+test "the live buffer keeps escape state when a C1 control splits or a long payload rolls off" {
+    let s = new_stream()
+    let src = std.bytes.of_str("a\u{9b}31m水\u{9d}title\u{9c}b")
+    let shown = ""
+    for i in 0..src.len() {
+        push_stream(mut s, src[i..i + 1])
+        shown.push(take_live(mut s, true, (i + 1) * LIVE_EVERY_NS))
+    }
+    assert shown == "a水b"
+    push_stream(mut s, "\u{1b}]0;")
+    push_stream(mut s, "x".repeat(2 * LIVE_BYTES))
+    push_stream(mut s, "\u{7}tail")
+    assert take_live(mut s, true, SECOND) == "tail"
+}
+
 test "a line redrawn with carriage returns keeps its last state" {
     assert plain("\n10%\r50%\r100%\r\ndone\r\n90%\r") == "\n100%\ndone\n90%"
 }
