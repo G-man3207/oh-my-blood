@@ -138,6 +138,7 @@ priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64) {
         }
     } else {
         let line = e.tail[row - d.rows.len()]
+        if e.kind is .Tool && a.format.indents(2) && line.start < line.end { v.span("  ") }
         a.draw_span(mut v, i, e.src[line.start..line.end], Ink { hue: markdown_hue(e.kind) }, e.src.len() - line.end)
     }
     v.end_rich(move g)

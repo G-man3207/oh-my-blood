@@ -1,0 +1,78 @@
+namespace omb.ui
+
+test "tool previews skip blank lines but the count includes them" {
+    let f = Format { width: 80 }
+    let e = Entry { kind: .Tool, name: "bash", done: false, src: "\n  first  \r\n\n  last 水  \n  \n" }
+    e.lay_out(false, f)
+    assert e.doc.text == "bash  last 水"
+    e.done = true
+    e.lay_out(false, f)
+    assert e.doc.text == "bash  5 lines  Ctrl-O to expand"
+    e.failed = true
+    e.lay_out(false, f)
+    assert e.doc.text == "bash  first"
+    e.failed = false
+    e.src = "\n only \n \n"
+    e.lay_out(false, f)
+    assert e.doc.text == "bash  only"
+    e.src = "  \n\n"
+    e.lay_out(false, f)
+    assert e.doc.text == "bash"
+}
+
+test "counting a long result needs only the space for the tool row" {
+    let e = Entry { kind: .Tool, name: "read", src: "line\n".repeat(100_000) }
+    e.src.push("last")
+    let before = std.perf.heap_bytes()
+    e.lay_out(false, Format { width: 80 })
+    let allocated = std.perf.heap_bytes() - before
+    assert e.doc.text == "read  100001 lines  Ctrl-O to expand"
+    assert allocated < 4096
+}
+
+test "expanded progress wraps like a fresh layout across chunks, resizes and the retention limit" {
+    let e = Entry { kind: .Tool, done: false }
+    let f = Format { width: 14 }
+    for chunk in ["one\n\n  123456789012", "3", "\n水", " word", "\n水".repeat(44_000), "last"] {
+        e.add_progress(chunk)
+        e.lay_out(true, f)
+        let fresh = Entry { kind: .Tool, done: false, src: e.src.clone() }
+        fresh.lay_out(true, f)
+        assert e.tail == fresh.tail
+        if chunk == "3" { f.width = 20 }
+    }
+    assert e.src.len() < 70_000
+    e.lay_out(false, f)
+    assert e.rows() == 1
+}
+
+priv fn stream_tool(chunk: str, updates: u64, all: bool) -> u64 {
+    let e = Entry { kind: .Tool, name: "bash", done: false }
+    let before = std.perf.heap_bytes()
+    for _ in 0..updates {
+        e.add_progress(chunk)
+        e.lay_out(all, Format { width: 80 })
+    }
+    std.perf.heap_bytes() - before
+}
+
+test "doubling tool progress roughly doubles allocations folded or expanded" {
+    for all in [false, true] {
+        for chunk in ["one long line without a newline ", "a\nb\nc\nd\n"] {
+            let small = stream_tool(chunk, 256, all)
+            assert stream_tool(chunk, 512, all) < 3 * small
+        }
+    }
+}
+
+test "a folded diff counts changes beyond the preview without storing every row" {
+    let diff = "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+one\n@@ -8 +8 @@\n--- body\n+++ body\n"
+    diff.push("+more than twenty three bytes per line\n".repeat(10_000))
+    let e = Entry { kind: .Tool, name: "edit", diff, failed: true }
+    let before = std.perf.heap_bytes()
+    e.lay_out(false, Format { width: 80 })
+    let allocated = std.perf.heap_bytes() - before
+    assert e.doc.text.starts_with("edit  +10002 -2 check failed  -old  +one  …  --- body  +++ body")
+    assert e.doc.text.ends_with("9994 more lines  Ctrl-O to expand")
+    assert e.rows() == 13 && allocated < 32_768
+}
