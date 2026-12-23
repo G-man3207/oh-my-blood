@@ -92,6 +92,31 @@ test "cancelling a cell returns at once, and output streams while it runs" {
     }
 }
 
+test "Chrome refuses to start as root and keeps its sandbox for other users" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-eval")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let token = source.token()
+            let fake = r#"process.env.PATH = process.cwd();
+require("node:fs").writeFileSync("google-chrome", '#!/bin/sh\nprintf "%s\\n" "$@" > args\n', { mode: 0o755 });
+process.getuid = process.geteuid = () => 0;
+await browser.open()"#
+            let root = cell("javascript", fake, t.path(), token, 30)
+            assert root.is_error && root.text.contains("as root")
+            let elevated = cell("javascript", "process.getuid = () => 1000; await browser.open()", t.path(), token, 30)
+            assert elevated.is_error && elevated.text.contains("as root")
+            assert !std.sys.Fs.exists(t.join("args"))?
+            let user = cell("javascript", "process.geteuid = () => 1000; await browser.open()", t.path(), token, 30)
+            assert user.is_error && user.text.contains("The browser closed.")
+            let args = std.sys.Fs.read_text(t.join("args"))?
+            assert args.contains("--headless") && !args.contains("--no-sandbox")
+        }
+    }
+}
+
 test "a JavaScript cell drives a page in Chrome" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-eval")?
@@ -102,6 +127,10 @@ test "a JavaScript cell drives a page in Chrome" {
             let token = source.token()
             let page = "data:text/html,<input id=name value=old><button onclick=\\\"alert(1);out.textContent='hi '+document.getElementById('name').value+confirm('sure?')\\\">go</button><p id=out>none</p>"
             let opened = cell("javascript", "const tab = await browser.open(\"$page\")", t.path(), token, 30)
+            if cell("javascript", "process.getuid() === 0 || process.geteuid() === 0", t.path(), token, 30).text == "true\n" {
+                assert opened.is_error && opened.text.contains("as root")
+                return
+            }
             // Not every machine that runs the tests has Chrome.
             if opened.text.contains("isn't installed") { return }
             assert !opened.is_error
