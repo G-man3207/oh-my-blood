@@ -193,6 +193,55 @@ test "a failed context summary leaves the old conversation and new prompt on dis
     }
 }
 
+priv layer FailCompaction: Link needs { Link } {
+    fn compacted(summary: str) fails { std.sys.IoError } { fail std.sys.io(.Denied, "/session") }
+    ..
+}
+
+priv fn check_failed_compaction(problem: str)
+    needs {
+        omb.llm.Llm, Asked, Tools, Link, Desk, Display, Watch, omb.tools.Jobs, omb.tools.Agents, std.tasks.Tasks,
+        std.sys.Fs, std.sys.Clock, std.sys.Random, std.r#test.Asserts
+    } fails { std.sys.IoError, omb.store.BadFile, NotFound, std.Malformed, std.json.Bad } {
+    // Raise the limit to see the surviving conversation in the next request without summarizing again.
+    let seen = play([.SetContext(.Tokens(5)), say("first"), say("second"), .SetContext(.Percent(80)), say("again")])
+    assert seen.contains(.Failed(problem.clone()))
+    assert !seen.contains(.Compacted)
+    let asked = Asked.requests()
+    let history: Vec<omb.llm.Message> = [
+        user_text("first")
+        omb.llm.Message { role: .Assistant, parts: [.Text("one")] }
+        user_text("second")
+        user_text("again")
+    ]
+    assert asked.len() == 3 && asked[2] == history
+    let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
+    history.push(omb.llm.Message { role: .Assistant, parts: [.Text("done")] })
+    assert s.messages == history
+    for line in std.sys.Fs.read_text(s.path)?.trim().lines() {
+        assert !(std.json.decode<omb.store.Record>(line)? is .Compaction { .. })
+    }
+}
+
+test "a failed compaction save keeps the conversation and fresh prompt live and on disk" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "summary", "done"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept,
+        Link.Live(test_config()), FailCompaction
+    } {
+        check_failed_compaction("Can't save the session. /session: Permission denied")?
+    }
+}
+
+test "a blank summary keeps the conversation and fresh prompt live and on disk" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", " \n\t", "done"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        check_failed_compaction("the model returned an empty summary; nothing was removed")?
+    }
+}
+
 test "a new session starts empty and in its own file" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,

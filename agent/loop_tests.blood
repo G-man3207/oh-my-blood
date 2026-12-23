@@ -357,6 +357,17 @@ test "an overflow while summarizing leaves history intact if a later piece fails
     }
 }
 
+test "an empty summary after an overflow is a bad reply and leaves history intact" {
+    provide { std.tasks.PoolTasks, Fake([.Fail(.ContextOverflow), .Say("")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .Some(.BadReply)
+        assert history == [user_text("go")]
+        assert !Probe.events().contains(.Compacted)
+    }
+}
+
 test "a second overflow after summarizing stops instead of retrying forever" {
     provide { std.tasks.PoolTasks, Fake([.Fail(.ContextOverflow), .Say("summary"), .Fail(.ContextOverflow)]) } {
         let source = std.tasks.CancelSource.new()
