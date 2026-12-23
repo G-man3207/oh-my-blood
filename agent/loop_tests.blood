@@ -7,6 +7,8 @@ enum Step {
     /// A reply that reports a nearly full context along with its tool call.
     CallWhenFull { name: str }
     Fail { kind: omb.llm.ErrorKind }
+    /// A provider that takes requests again in an hour.
+    UsedUp
 }
 
 service Probe {
@@ -34,6 +36,7 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
             .Raw(part) => omb.llm.Reply { parts: [part.clone()], usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
             .CallWhenFull(name) => omb.llm.Reply { parts: calls_of([name.clone()]), usage: omb.llm.Usage { input: 10, cache_read: 890 }, stop: .ToolUse }
             .Fail(kind) => fail omb.llm.Error { kind, message: "scripted", retry_after_ms: 1 }
+            .UsedUp => fail omb.llm.Error { kind: .RateLimit, message: "used up", retry_after_ms: 3_600_000 }
         }
     }
 
@@ -115,7 +118,7 @@ test "stopping mid-turn still answers every tool call" {
     }
 }
 
-test "a busy provider is asked again, a bad key is not" {
+test "a busy provider is asked again, a bad key or a used-up plan is not" {
     provide { std.tasks.PoolTasks, Fake([.Fail(.Overloaded), .Fail(.Network), .Say("ok")]) } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
@@ -129,6 +132,12 @@ test "a busy provider is asked again, a bad key is not" {
         let history: Vec<omb.llm.Message> = [user_text("go")]
         assert failure_of(mut history, source.token()) is .Some(.Auth)
         assert Probe.requests().len() == 1
+    }
+    provide { std.tasks.PoolTasks, Fake([.UsedUp, .Say("never")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .Some(.RateLimit)
     }
 }
 

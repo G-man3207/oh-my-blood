@@ -41,8 +41,18 @@ priv fn oauth_app(provider: str) -> Option<OauthApp> {
 pub fn login(provider: str)
     needs {
         std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Tty,
-        std.sys.Net, std.sys.Poll, http.Client
+        std.sys.Net, std.sys.Poll, std.sys.Process, http.Client
     } fails { omb.llm.Error } {
+    if provider == "claude-agent" {
+        let status = claude_status()?
+        if auth_method(status) == "none" {
+            claude_sign_in()?
+            status = claude_status()?
+        }
+        check_claude(status)?
+        std.sys.Stdio.eprintln("Claude Code is signed in, so the claude-agent models are ready. omb saved nothing.")
+        return
+    }
     let entry = match oauth_app(provider) {
         .Some(app) => sign_in(provider, app)?
         .None => Stored.ApiKey { key: ask_for_key(provider)? }
@@ -60,6 +70,41 @@ pub fn logout(provider: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fa
     if all.shift_remove(provider).is_none() { fail denied("No login is saved for $provider.") }
     save_all(dir, all)?
     std.sys.Stdio.eprintln("Removed the login for $provider.")
+}
+
+/// Asks Claude Code, the way omb will run it, who is signed in. It keeps its login to itself.
+priv fn claude_status() -> std.sys.Output needs { std.sys.Process } fails { omb.llm.Error } {
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "${omb.llm.CLAUDE_PLAN_ONLY}exec claude auth status")
+    std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => fail denied("Can't run Claude Code: $kind")
+    }
+}
+
+/// Hands the terminal to Claude Code's own sign-in, which opens the browser. omb sees none of it.
+priv fn claude_sign_in() needs { std.sys.Process } fails { omb.llm.Error } {
+    let words = ["bash", "-c", "${omb.llm.CLAUDE_PLAN_ONLY}exec claude auth login"]
+    let cmd = std.sys.RawCommand.new([std.bytes.Bytes.from_vec(std.bytes.of_str(w)) for w in words])
+    // In a group of its own it would be a background job, which may not read from the terminal.
+    let terminal = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let _ = std.sys.run_raw_inherit(cmd, terminal) catch {
+        std.sys.IoError { kind, .. } => fail denied("Can't run Claude Code: $kind")
+    }
+}
+
+priv fn auth_method(status: std.sys.Output) -> str {
+    text_field(std.json.Value.parse(status.stdout) ?? .Null, "authMethod")
+}
+
+priv fn check_claude(status: std.sys.Output) fails { omb.llm.Error } {
+    if status.status == .Code(127) { fail denied(omb.llm.CLAUDE_MISSING) }
+    match auth_method(status) {
+        "claude.ai" | "oauth_token" => {}
+        "none" => fail denied("Claude Code isn't signed in. Run `claude auth login`, then try again.")
+        "" => fail denied("Claude Code didn't say whether it is signed in. Run `claude update`, then try again.")
+        _ => fail denied("Claude Code is signed in, but not with a Claude plan. Run `claude auth login` and pick your plan's account.")
+    }
 }
 
 priv fn ask_for_key(provider: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { omb.llm.Error } {

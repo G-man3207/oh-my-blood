@@ -1,0 +1,428 @@
+/// Claude on the user's own plan. Their installed, signed-in `claude` calls the model; omb gives it
+/// the prompt and, as an MCP server, the tools, and takes over whenever the model calls one.
+namespace omb.llm
+
+/// Without this, Claude Code would bill an API key or another cloud instead of the plan.
+pub const CLAUDE_PLAN_ONLY: str = "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_SIMPLE\n"
+
+pub const CLAUDE_MISSING: str = "Claude Code isn't installed. Get it from https://code.claude.com, then run `claude auth login`."
+
+priv const SIGN_IN: str = "Run `claude auth login`"
+
+/// The first version that honors `client_composed`.
+priv const OLDEST_CLAUDE: [u64; 3] = [2, 1, 248]
+
+/// Runs the command in `$@` with `$0` as its private folder. All of it is killed when the command
+/// ends, and when omb does: the pipe on descriptor 3 closes however that happens. MCP requests
+/// arrive on stderr. Descriptor 4 keeps `results` open between two answers.
+priv const RUN_CLAUDE: str = r#"unset CLAUDE_CODE_EFFORT_LEVEL MCP_TOOL_TIMEOUT
+export DISABLE_COMPACT=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1
+export CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=0 CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0 CLAUDE_CODE_MAX_RETRIES=2
+exec 3<&0 </dev/null
+mkfifo -m 600 "$0/calls" "$0/results" && exec 4<>"$0/results" || exit
+cat "$0/calls" >&2 &
+{ cat <&3; rm -rf -- "$0"; kill -KILL 0; } | { "$@" 2>"$0/stderr"; printf '\n{"type":"exited","code":%d}\n' $?; kill -KILL 0; }"#
+
+/// The MCP server that `claude` starts: it passes requests on to omb, and answers with the files
+/// omb names. A file can't fill up a pipe, so omb never blocks on a long result.
+priv const RELAY: str = r#"while read -r name; do cat "$0/$name"; rm "$0/$name"; done <"$0/results" & exec cat >"$0/calls""#
+
+/// A `claude` with one conversation in it.
+priv linear struct Claude {
+    io: std.sys.IoChild
+    dir: str
+    /// Output that hasn't been handled yet, up to the start of a line that is still arriving.
+    events: std.bytes.Bytes
+    calls: std.bytes.Bytes
+    /// The last request, with its reply added to the messages.
+    last: Request
+    /// The tool calls of that reply; empty when the turn was over.
+    waiting: Vec<str>
+    asked: Vec<McpCall>
+    answers: Vec<ToolAnswer>
+    /// How many answers were written, to name their files.
+    written: u64
+    /// Claude hasn't read the message that was sent along with tool results.
+    unread: bool
+}
+
+/// A tool call Claude Code waits for: the JSON-RPC id, as JSON, and the id the model gave it.
+priv struct McpCall {
+    rpc: str
+    id: str
+}
+
+priv fn new_claudes() -> Shared<Mutex<Vec<Claude>>> { Shared.new_mutex<Vec<Claude>>(Vec.new_linear()) }
+
+priv fn close_claudes(move all: Shared<Mutex<Vec<Claude>>>) needs { std.sys.Process, std.sys.Fs } {
+    all.release_mutex_with { move list => list.drain_with { move c => drop_claude(move c) } }
+}
+
+priv fn drop_claude(move c: Claude) needs { std.sys.Process, std.sys.Fs } {
+    let Claude { io, dir, .. } = move c
+    io.abort()
+    std.sys.Fs.remove_tree(dir) ?? ()
+}
+
+/// `Llm.stream` for a model that runs in Claude Code. `program` is the `claude` to run, and `temp`
+/// the folder for its private files.
+priv fn claude_reply(all: Shared<Mutex<Vec<Claude>>>, program: str, temp: str, req: Request, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let found = all.with_mutex { mut list => take_claude(mut list, req) }
+    let c = match move found {
+        .Some(have) => {
+            let known = have.last.messages.len()
+            have.answers = tool_answers(req.messages, known)
+            let typed = user_blocks(req.messages, known)
+            have.unread = !typed.is_empty() && !have.waiting.is_empty()
+            if !typed.is_empty() || have.waiting.is_empty() { have.say(user_line(typed)) }
+            move have
+        }
+        .None => {
+            let made = start_claude(program, temp, req) catch {
+                std.sys.IoError { kind, .. } => fail Error { kind: .BadRequest, message: "Can't start Claude Code: $kind" }
+            }
+            made.say(first_message(req.messages))
+            move made
+        }
+    }
+    let result = try c.follow(req, out, cancel)
+    match move result {
+        .Ok(reply) => {
+            c.last = req.clone()
+            c.last.messages.push(Message { role: .Assistant, parts: reply.parts.clone() })
+            c.waiting = call_ids(reply.parts)
+            all.with_mutex { mut list => list.push_linear(move c) }
+            move reply
+        }
+        .Err(e) => {
+            drop_claude(move c)
+            fail move e
+        }
+    }
+}
+
+priv fn call_ids(parts: Vec<Part>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for p in parts {
+        if p is .ToolCall { id, .. } { ids.push(id.clone()) }
+    }
+    ids
+}
+
+/// Takes the process `req` goes on with, and ends those no request will come back to.
+priv fn take_claude(mut list: Vec<Claude>, req: Request) -> Option<Claude> needs { std.sys.Process, std.sys.Fs } {
+    let mine = list.find_index({ c =>
+        same_setup(c.last, req) && c.last.tools == req.tools && goes_on(c.last.messages, c.waiting, req.messages)
+    }) ?? list.len()
+    let found: Option<Claude> = match move (try list.remove(mine)) {
+        .Ok(c) => .Some(move c)
+        .Err(_) => .None
+    }
+    let i: u64 = 0
+    while i < list.len() {
+        // Subagents get fewer tools than the agent that waits for them, so one with fewer tools
+        // than this request has nobody left to report to.
+        if same_setup(list[i].last, req) && !list[i].waiting.is_empty() && list[i].last.tools.len() >= req.tools.len() {
+            i += 1
+            continue
+        }
+        match move (try list.remove(i)) {
+            .Ok(c) => drop_claude(move c)
+            .Err(_) => {}
+        }
+    }
+    move found
+}
+
+/// All but the tools and the conversation.
+priv fn same_setup(a: Request, b: Request) -> bool {
+    a.session_id == b.session_id && a.effort == b.effort && a.model == b.model && a.system == b.system
+}
+
+/// Whether `now` is `before` plus what the user said since, with a result for every waiting call.
+priv fn goes_on(before: Vec<Message>, waiting: Vec<str>, now: Vec<Message>) -> bool {
+    if now.len() <= before.len() { return false }
+    for i in 0..before.len() {
+        if before[i] != now[i] { return false }
+    }
+    let answered: u64 = 0
+    for i in before.len()..now.len() {
+        if now[i].role is .Assistant { return false }
+        for p in now[i].parts {
+            if p is .ToolResult { id, .. } {
+                if !waiting.contains(id) { return false }
+                answered += 1
+            }
+        }
+    }
+    answered == waiting.len()
+}
+
+priv fn start_claude(program: str, temp: str, req: Request) -> Claude
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("omb")
+    let dir = std.path.join(temp, "omb-claude-$pid-$nonce")
+    // Only the owner may read the prompt, or write to the pipes that run tools.
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    errdefer { std.sys.Fs.remove_tree(dir) ?? () }
+    let system = std.path.join(dir, "system.md")
+    let servers = std.path.join(dir, "mcp.json")
+    std.sys.Fs.write_atomic(system, req.system)?
+    let relay = std.bytes.Bytes.new()
+    relay.push_str(r#"{"mcpServers":{"omb":{"alwaysLoad":true,"command":"bash","args":["-c","#)
+    std.json.push_str(mut relay, RELAY)
+    relay.push_byte(',')
+    std.json.push_str(mut relay, dir)
+    relay.push_str("]}}}")
+    std.sys.Fs.write_atomic(servers, relay)?
+    let args: Vec<str> = [
+        "-c", "$CLAUDE_PLAN_ONLY$RUN_CLAUDE", dir.clone(), program.clone()
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"
+        "--include-partial-messages", "--replay-user-messages", "--model", req.model.id.clone()
+        "--append-system-prompt-file", system, "--mcp-config", servers, "--strict-mcp-config"
+        "--tools", "", "--allowedTools", "mcp__omb", "--permission-mode", "dontAsk", "--setting-sources", ""
+        "--settings", r#"{"showThinkingSummaries":true}"#
+        "--disable-slash-commands", "--no-session-persistence", "--no-chrome"
+    ]
+    if effort_for(req.model, req.effort) is .Some(e) {
+        args.push("--effort")
+        args.push(effort_name(e))
+    }
+    let cmd = std.sys.command("bash")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions { detached: true, ..std.sys.SpawnOptions.piped() })?
+    Claude {
+        io: move io
+        dir
+        events: std.bytes.Bytes.new()
+        calls: std.bytes.Bytes.new()
+        last: req.clone()
+        waiting: []
+        asked: []
+        answers: []
+        written: 0
+        unread: false
+    }
+}
+
+/// Sends a user message. A process that is gone says why in its last event, which `follow` reads.
+priv fn Claude.say(mut c: Claude, line: str) { c.io.write_all(line) ?? () }
+
+/// What `follow` learned from the events so far.
+priv struct Turn {
+    draft: Draft
+    /// Claude Code's word for what went wrong with the last request.
+    problem: str = ""
+    /// When a spent plan limit resets, in Unix seconds.
+    resets_at: u64 = 0
+}
+
+/// Reads until the model calls tools or its turn ends.
+priv fn Claude.follow(mut c: Claude, req: Request, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let turn = Turn { draft: Draft.new(req.model.provider) }
+    loop {
+        if cancel.is_cancelled() { fail Error { kind: .Cancelled, message: "cancelled" } }
+        try {
+            while take_line(mut c.calls) is .Some(line) { c.serve(line, req.tools)? }
+            c.answer()?
+            while take_line(mut c.events) is .Some(line) {
+                let deltas: Vec<Delta> = []
+                let over = c.event(mut turn, line, req.tools, mut deltas)?
+                for d in move deltas { let _ = out.send(d) }
+                if over {
+                    let reply = std.mem.replace(mut turn.draft, Draft.new("")).reply()?
+                    reply.parts = own_parts(reply.parts, req.tools)
+                    return reply
+                }
+            }
+        } catch {
+            std.json.Bad { at, expected, .. } => fail bad_event(at, expected)
+            std.sys.IoError { kind, .. } => fail Error { kind: .Network, message: "Can't answer Claude Code: $kind" }
+            e => fail e
+        }
+        c.read()?
+    }
+}
+
+/// Moves what has arrived into the buffers, waiting a moment when nothing has.
+priv fn Claude.read(mut c: Claude) fails { Error } {
+    let _ = c.io.read_stderr_within(mut c.calls, 0) ?? 0
+    let is_open: bool = try {
+        c.io.read_stdout_within(mut c.events, 5_000_000)? > 0
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => true
+        std.sys.IoError { kind, .. } => fail Error { kind: .Network, message: "Can't read from Claude Code: $kind" }
+    }
+    if !is_open { fail Error { kind: .Network, message: "Claude Code stopped" } }
+}
+
+priv fn take_line(mut from: std.bytes.Bytes) -> Option<str> {
+    loop {
+        let end = std.bytes.find_byte_opt(from, '\n')?
+        let line = std.text.from_utf8_lossy(from.view_range(0, end))
+        from.consume(end + 1)
+        if !line.trim().is_empty() { return .Some(line) }
+    }
+}
+
+/// Handles one line of Claude Code's output. True when the reply is complete.
+priv fn Claude.event(mut c: Claude, mut turn: Turn, line: str, tools: Vec<ToolSpec>, mut deltas: Vec<Delta>) -> bool
+    needs { std.sys.Fs, std.sys.Clock } fails { Error, std.json.Bad } {
+    let ev = std.json.Cursor.new(line)
+    match ev.str_or("type", "")? {
+        "stream_event" => {
+            let inner = std.text.from_utf8_lossy(ev.field("event")?.raw()?)
+            // One turn can take several requests; only the last one is the reply.
+            if ev.field("event")?.str_or("type", "")? == "message_start" { turn.draft = Draft.new(turn.draft.provider) }
+            let last = anthropic_event(mut turn.draft, inner, mut deltas)?
+            for i in 0..deltas.len() {
+                if deltas[i] is .ToolCall { id, name } { deltas[i] = .ToolCall { id: id.clone(), name: own_name(name) } }
+            }
+            if !last { return false }
+            for b in turn.draft.blocks {
+                if b.kind == .Tool && is_own(b.name, tools) { return true }
+            }
+        }
+        "assistant" => turn.problem = ev.str_or("error", "")?
+        "user" => if ev.bool_or("isReplay", false)? { c.unread = false }
+        "rate_limit_event" => {
+            let info = ev.field("rate_limit_info")?
+            turn.resets_at = if info.str_or("status", "")? == "rejected" { info.u64_or("resetsAt", 0)? } else { 0 }
+        }
+        "system" => if ev.str_or("subtype", "")? == "init" { check_init(ev)? }
+        "result" => {
+            if ev.bool_or("is_error", false)? { fail turn_error(turn, ev)? }
+            // A message that came too late for this turn gets the next one.
+            return !c.unread
+        }
+        "exited" => fail exit_error(ev.u64_or("code", 0)?, std.sys.Fs.read_text(std.path.join(c.dir, "stderr")) ?? "")
+        _ => {}
+    }
+    false
+}
+
+priv fn check_init(ev: std.json.Cursor) fails { Error, std.json.Bad } {
+    let version = ev.str_or("claude_code_version", "")?
+    if is_too_old(version) { fail too_old(version) }
+    let servers = ev.field("mcp_servers")?
+    while servers.next_elem()? is .Some(s) {
+        let status = s.str_or("status", "")?
+        if s.str_or("name", "")? == "omb" && status != "connected" { fail Error { kind: .Network, message: "Claude Code can't reach omb's tools: $status" } }
+    }
+}
+
+priv fn is_too_old(version: str) -> bool {
+    let parts = version.split(".")
+    if parts.len() != 3 { return false }
+    for i in 0..3 {
+        let n = std.num.parse_u64(parts[i]) ?? return false
+        if n != OLDEST_CLAUDE[i] { return n < OLDEST_CLAUDE[i] }
+    }
+    false
+}
+
+priv fn too_old(version: str) -> Error {
+    Error { kind: .BadRequest, message: "This Claude Code ($version) is too old for omb. Run `claude update`." }
+}
+
+/// Why a turn failed, from its `result` event.
+priv fn turn_error(turn: Turn, ev: std.json.Cursor) -> Error needs { std.sys.Clock } fails { std.json.Bad } {
+    let message = ev.str_or("result", "")?
+    if ev.opt_field("errors")? is .Some(all) {
+        while all.next_elem()? is .Some(one) { message.push("${one.as_str()?} ") }
+    }
+    message = message.trim().replace("Please run /login", SIGN_IN)
+    if message.is_empty() { message = "Claude Code couldn't finish the reply" }
+    let kind = error_kind(ev.u64_or("api_error_status", 0)?, turn.problem, message)
+    if kind is .Auth && !message.contains(SIGN_IN) { message = "$message. $SIGN_IN." }
+    let wait: u64 = 0
+    if kind is .RateLimit {
+        let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        if turn.resets_at > now { wait = millis(turn.resets_at - now) }
+    }
+    Error { kind, message, retry_after_ms: wait }
+}
+
+/// Why `claude` ended without finishing a turn, from its exit code and stderr.
+priv fn exit_error(code: u64, stderr: str) -> Error {
+    if code == 127 { return Error { kind: .BadRequest, message: CLAUDE_MISSING } }
+    if stderr.contains("unknown option") { return too_old(stderr.trim()) }
+    let end = stderr.floor_char_boundary(std.num.min(stderr.len(), 300))
+    Error { kind: .Network, message: "Claude Code stopped with exit code $code. ${stderr[..end].trim()}" }
+}
+
+/// The name omb knows a tool by.
+priv fn own_name(name: str) -> str { name.strip_prefix(TOOL_PREFIX) ?? name }
+
+priv fn is_own(name: str, tools: Vec<ToolSpec>) -> bool {
+    if !name.starts_with(TOOL_PREFIX) { return false }
+    for t in tools {
+        if t.name == own_name(name) { return true }
+    }
+    false
+}
+
+/// Drops calls to tools omb didn't offer, which Claude Code answers itself.
+priv fn own_parts(parts: Vec<Part>, tools: Vec<ToolSpec>) -> Vec<Part> {
+    let own: Vec<Part> = []
+    for p in parts {
+        if p is .ToolCall { id, name, args } {
+            if is_own(name, tools) { own.push(.ToolCall { id: id.clone(), name: own_name(name), args: args.clone() }) }
+        } else {
+            own.push(p.clone())
+        }
+    }
+    own
+}
+
+/// Handles one JSON-RPC message from Claude Code to omb's MCP server.
+priv fn Claude.serve(mut c: Claude, line: str, tools: Vec<ToolSpec>) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
+    let call = std.json.Cursor.new(line)
+    let method = call.str_or("method", "")?
+    let .Some(id) = call.opt_field("id")? else { return }
+    let rpc = std.text.from_utf8_lossy(id.raw()?)
+    match method {
+        "initialize" => {
+            let version = std.text.from_utf8_lossy(call.field("params")?.field("protocolVersion")?.raw()?)
+            c.reply_rpc(rpc, "\"result\":{\"protocolVersion\":$version,\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"omb\",\"version\":\"1\"}}")?
+        }
+        "ping" => c.reply_rpc(rpc, "\"result\":{}")?
+        "tools/list" => c.reply_rpc(rpc, "\"result\":${mcp_tools(tools)}")?
+        "tools/call" => {
+            let call_id = ""
+            if call.field("params")?.opt_field("_meta")? is .Some(meta) { call_id = meta.str_or("claudecode/toolUseId", "")? }
+            c.asked.push(McpCall { rpc, id: call_id })
+        }
+        _ => c.reply_rpc(rpc, "\"error\":{\"code\":-32601,\"message\":\"omb doesn't have this method\"}")?
+    }
+}
+
+/// Answers the calls whose results have come in. A call without an id gets the oldest result:
+/// Claude Code makes its calls in the model's order.
+priv fn Claude.answer(mut c: Claude) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let i: u64 = 0
+    while i < c.asked.len() {
+        let id = c.asked[i].id.clone()
+        let .Some(at) = c.answers.find_index({ a => id.is_empty() || a.id == id }) else {
+            i += 1
+            continue
+        }
+        let rpc = c.asked[i].rpc.clone()
+        let json = c.answers[at].json.clone()
+        c.reply_rpc(rpc, "\"result\":$json")?
+        c.asked.remove(i) ?? return
+        c.answers.remove(at) ?? return
+    }
+}
+
+priv fn Claude.reply_rpc(mut c: Claude, rpc: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    c.written += 1
+    let name = "${c.written}.json"
+    std.sys.Fs.write_atomic(std.path.join(c.dir, name), "{\"jsonrpc\":\"2.0\",\"id\":$rpc,$body}\n")?
+    // Opened for reading too, because opening only to write waits for a reader that may have died.
+    let pipe = std.sys.Fs.open(std.path.join(c.dir, "results"), .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move pipe)
+    std.sys.Fs.write_all(pipe, "$name\n")?
+}

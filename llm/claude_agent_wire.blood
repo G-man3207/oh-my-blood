@@ -1,0 +1,160 @@
+/// What omb writes to Claude Code: user messages, the history of a conversation, and MCP replies.
+namespace omb.llm
+
+/// How Claude Code names a tool of the MCP server called `omb`.
+priv const TOOL_PREFIX: str = "mcp__omb__"
+
+priv const HISTORY_INTRO: str = """
+    This conversation began in another process and is quoted here so that you can carry on with it. The tool calls in it are over; call tools the normal way, not by writing tags. Whatever follows </conversation> is new.
+
+    <conversation>
+
+    """
+
+/// The first message for a new process: everything up to the last reply or tool result as quoted
+/// history, then what the user wrote after it.
+priv fn first_message(messages: Vec<Message>) -> str {
+    let start: u64 = 0
+    for i in 0..messages.len() {
+        let m: view Message = messages[i]
+        if m.role is .Assistant || has_result(m) { start = i + 1 }
+    }
+    let fresh = user_blocks(messages, start)
+    if start == 0 { return user_line(fresh) }
+    let text = HISTORY_INTRO.clone()
+    let images: Vec<Part> = []
+    for i in 0..start { push_past(mut text, mut images, messages[i]) }
+    text.push("</conversation>")
+    let blocks: Vec<str> = [text_block(text)]
+    for p in images {
+        if p is .Image { mime, data } { blocks.push(image_block(mime, data)) }
+    }
+    if fresh.is_empty() { fresh.push(text_block("Carry on from where the conversation stopped.")) }
+    blocks.append_move(move fresh)
+    user_line(blocks)
+}
+
+priv fn has_result(m: Message) -> bool {
+    for p in m.parts {
+        if p is .ToolResult { .. } { return true }
+    }
+    false
+}
+
+/// Quotes one message. Images can't be quoted, so they move to `images` and leave a number behind.
+priv fn push_past(mut text: str, mut images: Vec<Part>, m: Message) {
+    let tag = if m.role is .User { "user" } else { "assistant" }
+    text.push("<$tag>\n")
+    for p in m.parts {
+        match p {
+            .Text(t) => text.push("$t\n")
+            .Thinking { .. } => {}
+            .Image { .. } => {
+                images.push(p.clone())
+                text.push("[image ${images.len()}, attached below]\n")
+            }
+            .ToolCall { id, name, args } => text.push("<tool_call id=\"$id\" name=\"$name\">$args</tool_call>\n")
+            .ToolResult { id, text: result, is_error } => {
+                let failed = if is_error { " failed=\"true\"" } else { "" }
+                text.push("<tool_result id=\"$id\"$failed>\n$result\n</tool_result>\n")
+            }
+        }
+    }
+    text.push("</$tag>\n")
+}
+
+/// What the user wrote in `messages[from..]`. Images beside a tool result belong to that result.
+priv fn user_blocks(messages: Vec<Message>, from: u64) -> Vec<str> {
+    let blocks: Vec<str> = []
+    for i in from..messages.len() {
+        let m: view Message = messages[i]
+        let with_result = has_result(m)
+        for p in m.parts {
+            match p {
+                .Text(t) => if !t.trim().is_empty() { blocks.push(text_block(t)) }
+                .Image { mime, data } => if !with_result { blocks.push(image_block(mime, data)) }
+                _ => {}
+            }
+        }
+    }
+    blocks
+}
+
+priv fn text_block(text: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(text.len() + 32)
+    b.push_str(r#"{"type":"text""#)
+    push_field(mut b, "text", text)
+    b.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move b)
+}
+
+priv fn image_block(mime: str, data: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(data.len() + 96)
+    b.push_str(r#"{"type":"image","source":{"type":"base64""#)
+    push_field(mut b, "media_type", mime)
+    push_field(mut b, "data", data)
+    b.push_str("}}")
+    std.bytes.Bytes.into_str_lossy(move b)
+}
+
+/// `client_composed` keeps Claude Code from running text that starts with `/` or opening an `@path`.
+priv fn user_line(blocks: Vec<str>) -> str {
+    let content = std.text.join(blocks, ",")
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[$content]},\"parent_tool_use_id\":null,\"client_composed\":true}\n"
+}
+
+priv struct ToolAnswer {
+    id: str
+    /// An MCP `CallToolResult`.
+    json: str
+}
+
+/// The tool results in `messages[from..]`, encoded for MCP. A message's images go with its last result.
+priv fn tool_answers(messages: Vec<Message>, from: u64) -> Vec<ToolAnswer> {
+    let answers: Vec<ToolAnswer> = []
+    for i in from..messages.len() {
+        let m: view Message = messages[i]
+        let images = ""
+        let last: u64 = 0
+        for j in 0..m.parts.len() {
+            if m.parts[j] is .ToolResult { .. } { last = j }
+            if m.parts[j] is .Image { mime, data } {
+                let b = std.bytes.Bytes.with_capacity(data.len() + 64)
+                b.push_str(r#",{"type":"image""#)
+                push_field(mut b, "mimeType", mime)
+                push_field(mut b, "data", data)
+                b.push_byte('}')
+                images.push(std.bytes.Bytes.into_str_lossy(move b))
+            }
+        }
+        for j in 0..m.parts.len() {
+            if m.parts[j] is .ToolResult { id, text, is_error } {
+                let shown = if text.trim().is_empty() { "(no output)" } else { text }
+                let more = if j == last { images.clone() } else { "" }
+                answers.push(ToolAnswer {
+                    id: id.clone()
+                    json: "{\"content\":[${text_block(shown)}$more],\"isError\":$is_error}"
+                })
+            }
+        }
+    }
+    answers
+}
+
+/// The MCP server's tool list. The size limit is the highest Claude Code allows: omb cuts long
+/// output itself.
+priv fn mcp_tools(tools: Vec<ToolSpec>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"tools\":[")
+    for i in 0..tools.len() {
+        let t: view ToolSpec = tools[i]
+        if i > 0 { b.push_byte(',') }
+        b.push_str("{\"inputSchema\":")
+        b.push_str(t.schema)
+        push_field(mut b, "name", t.name)
+        push_field(mut b, "description", t.description)
+        b.push_str(r#","_meta":{"anthropic/maxResultSizeChars":500000}}"#)
+    }
+    b.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move b)
+}

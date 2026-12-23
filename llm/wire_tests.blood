@@ -19,7 +19,7 @@ priv fn check_reply(api: Api, provider: str, events: Vec<str>, mut out: Vec<Delt
     let d = Draft.new(provider)
     for data in events {
         let last = match api {
-            .Anthropic => anthropic_event(mut d, data, mut out)?,
+            .Anthropic | .ClaudeAgent => anthropic_event(mut d, data, mut out)?,
             .Responses => responses_event(mut d, data, mut out)?,
             .Completions => completions_event(mut d, data, mut out)?,
         }

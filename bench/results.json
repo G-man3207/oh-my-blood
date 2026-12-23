@@ -1,0 +1,31 @@
+{
+  "omb": {
+    "idle_cpu_percent": 0.05,
+    "memory_after_mb": 8.77,
+    "memory_mb": 5.91,
+    "paint_ms": 24.27,
+    "program_mb": 6.49,
+    "prompt_ms": 47.46,
+    "request_kb": 9.62,
+    "request_tokens": 2499,
+    "stream_cpu_percent": 6.31,
+    "tool_step_ms": 2.11,
+    "tools": 12,
+    "version": "0.1.0"
+  },
+  "omp": {
+    "idle_cpu_percent": 2.6,
+    "memory_after_mb": 404.05,
+    "memory_mb": 306.73,
+    "paint_ms": 508.31,
+    "program_mb": 388.12,
+    "prompt_ms": 699.84,
+    "request_kb": 45.08,
+    "request_tokens": 11996,
+    "stream_cpu_percent": 37.33,
+    "tool_step_ms": 33.53,
+    "tools": 12,
+    "version": "19.8.11"
+  },
+  "runs": 15
+}

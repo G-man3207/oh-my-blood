@@ -3,6 +3,8 @@ namespace omb.agent
 
 const MAX_RETRIES: u64 = 6
 const MAX_BACKOFF_MS: u64 = 30_000
+/// A provider that wants a longer pause, as when a plan's limit is used up, ends the turn instead.
+const MAX_PAUSE_MS: u64 = 300_000
 
 const COMPACT_PROMPT: str = """
     Context is nearly full, so this conversation will be replaced by your next message. Write what is needed to carry on without it:
@@ -158,7 +160,7 @@ priv fn ask(cfg: TurnConfig, history: Vec<omb.llm.Message>, cancel: std.tasks.Ca
             .Ok(reply) => break move reply
             .Err(e) => {
                 let retry = e.kind is .RateLimit | .Overloaded | .Network | .BadReply
-                if !retry || attempt == MAX_RETRIES || cancel.is_cancelled() { fail move e }
+                if !retry || attempt == MAX_RETRIES || e.retry_after_ms > MAX_PAUSE_MS || cancel.is_cancelled() { fail move e }
                 let wait_ms = if e.retry_after_ms > 0 { e.retry_after_ms } else { std.num.min(1000 << attempt, MAX_BACKOFF_MS) }
                 Link.emit(.Notice("${e.message}. Trying again in ${(wait_ms + 999) / 1000} s."))
                 if cancel.wait_timeout(wait_ms * 1_000_000) { fail cancelled() }

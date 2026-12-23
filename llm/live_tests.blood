@@ -18,7 +18,7 @@ priv layer CannedNet(listener: i32, reply: str, hang_up: bool): std.sys.Net need
 
 /// Runs one request through the real layer against a server on simulated sockets.
 priv fn ask(api: Api, reply: str, hang_up: bool, cancelled: bool) -> Result<str, Error>
-    needs { omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    needs { omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs }
     fails { std.sys.IoError }
 {
     let raw = std.os.into_raw(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?)
@@ -35,7 +35,7 @@ priv fn ask(api: Api, reply: str, hang_up: bool, cancelled: bool) -> Result<str,
     let source = std.tasks.CancelSource.new()
     defer source.close()
     if cancelled { source.cancel() }
-    provide { CannedNet(raw, reply, hang_up), Llm.Live } {
+    provide { CannedNet(raw, reply, hang_up), Llm.Live("/tmp") } {
         match (try Llm.stream(req, sink, source.token())) {
             .Ok(r) => {
                 let seen = ""
@@ -52,7 +52,8 @@ priv fn ask(api: Api, reply: str, hang_up: bool, cancelled: bool) -> Result<str,
 
 priv bundle Offline = {
     std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sim.SimRandom,
-    std.sys.Dns.Memory, http.DnsLookup, std.sys.TlsRoots.Empty, std.tasks.Tasks.Deterministic
+    std.sys.Dns.Memory, http.DnsLookup, std.sys.TlsRoots.Empty, std.tasks.Tasks.Deterministic,
+    std.sys.Process.Test, std.sys.MemFs
 }
 
 priv const OK_HEAD: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"

@@ -5,27 +5,36 @@ A minimal coding agent for the terminal, written in [Blood](https://blood-lang.o
 > [!WARNING]
 > Blood is early pre-alpha. Its TLS and cryptography are unaudited, and `omb` sends your API keys and code over them. `omb` runs the model's commands and edits without asking first, so use it only where you accept that.
 
-## Build
-
-You need Linux x86-64 or arm64, or macOS on Apple Silicon, with Clang 16 or newer and [Blood 0.0.19](https://github.com/anomalyco/blood#get-started).
+## Install
 
 ```sh
-blood pkg fetch
-blood build omb.main -o ./omb
-install -Dm755 omb ~/.local/bin/omb
+curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh
 ```
+
+One 6.5 MB file goes to `~/.local/bin`, after its checksum is verified. Run the same line to update, and delete the file to uninstall. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
+
+## Small and fast
+
+<img src="bench/results.svg" alt="Oh My Blood compared with oh-my-pi: Program size 6.5 MB against 388 MB; Start 47 ms against 0.70 s; Memory 5.9 MB against 307 MB; Processor 6% against 37%; Per tool call 2.1 ms against 34 ms; Instructions 2.5k tokens against 12.0k tokens" width="880">
+
+oh-my-pi does far more than omb, such as language servers, a debugger, memory and voice, and part of the difference is the price of that. What the two share is the work measured here. Its code is about 2.1 million lines, omb's about 7,800, both without tests, dependencies and generated files. omb's libraries come with Blood, and omp's from npm and crates.io.
+
+[`bench/run.py`](bench/run.py) runs both in a real terminal against a fake model server, so no network or model time is included. The numbers above are from Linux on an AMD EPYC 9354P; the raw data is in [`bench/results.json`](bench/results.json).
 
 ## Use
 
 ```sh
 omb login openai-codex   # ChatGPT, in the browser
 omb login xai-oauth      # Grok, in the browser
+omb login claude-agent   # your Claude plan, through your own Claude Code
 omb login anthropic      # an API key; also openai, xai, zai
 omb                      # start in this folder
 omb resume               # go on with this folder's last session
 ```
 
 An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
+
+`claude-agent` needs [Claude Code](https://code.claude.com) installed. omb starts it to reach the model and does the rest itself, with its own tools; your Claude Code settings, hooks and MCP servers are not loaded. You sign in through Claude Code, and omb never sees that login. Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) let you use your plan in Claude Code but restrict what other apps may do with it, and they can change. An API key is the safe choice if that matters to you. While it runs, Claude Code adds about 190 MB of memory to omb's own.
 
 | Key or command | Does |
 |---|---|
@@ -39,6 +48,15 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 | `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
 
 The model can read, write, edit and search files, run commands in the foreground or background, run Python and JavaScript cells that keep their state, drive a headless Chrome from them, search the web and fetch pages, ask you a question, and hand work to subagents.
+
+## Build from source
+
+You need Clang 16 or newer and [Blood 0.0.19](https://github.com/anomalyco/blood#get-started).
+
+```sh
+blood pkg fetch
+blood build omb.main -o ./omb
+```
 
 ## Settings
 

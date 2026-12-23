@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 518" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" role="img" aria-labelledby="t">
+<title id="t">Oh My Blood compared with oh-my-pi: Program size 6.5 MB against 388 MB; Start 47 ms against 0.70 s; Memory 5.9 MB against 307 MB; Processor 6% against 37%; Per tool call 2.1 ms against 34 ms; Instructions 2.5k tokens against 12.0k tokens</title>
+<rect width="880" height="518" rx="12" fill="#0b0b0b"/>
+<path d="M41 28c6 9 10 14 10 20a10 10 0 0 1-20 0c0-6 4-11 10-20z" fill="#ff4258"/>
+<text x="66" y="52" font-size="20" font-weight="700" fill="#f2f2f2">oh my blood</text>
+<rect x="30" y="76" width="10" height="10" rx="2" fill="#ff4258"/><text x="48" y="86" font-size="13" fill="#f2f2f2">omb 0.1.0, in Blood</text>
+<rect x="222" y="76" width="10" height="10" rx="2" fill="#4a4a4a"/><text x="240" y="86" font-size="13" fill="#a2a2a2">oh-my-pi 19.8.11, which it was rewritten from</text>
+<text x="850" y="86" font-size="13" fill="#a2a2a2" text-anchor="end">shorter is better</text>
+<text x="30" y="129" font-size="15" font-weight="600" fill="#f2f2f2">Program size</text>
+<text x="30" y="148" font-size="12" fill="#8a8a8a">one file, installed</text>
+<rect x="270" y="116" width="6.5" height="14" rx="2" fill="#ff4258"/>
+<text x="285.5" y="128" font-size="13" font-weight="600" fill="#f2f2f2">6.5 MB</text>
+<rect x="270" y="136" width="390" height="14" rx="2" fill="#4a4a4a"/>
+<text x="669" y="148" font-size="13" fill="#a2a2a2">388 MB</text>
+<text x="850" y="140" font-size="20" font-weight="700" fill="#ff4258" text-anchor="end">60×</text>
+<text x="30" y="191" font-size="15" font-weight="600" fill="#f2f2f2">Start</text>
+<text x="30" y="210" font-size="12" fill="#8a8a8a">launch to first prompt sent</text>
+<rect x="270" y="178" width="26.4" height="14" rx="2" fill="#ff4258"/>
+<text x="305.4" y="190" font-size="13" font-weight="600" fill="#f2f2f2">47 ms</text>
+<rect x="270" y="198" width="390" height="14" rx="2" fill="#4a4a4a"/>
+<text x="669" y="210" font-size="13" fill="#a2a2a2">0.70 s</text>
+<text x="850" y="202" font-size="20" font-weight="700" fill="#ff4258" text-anchor="end">15×</text>
+<text x="30" y="253" font-size="15" font-weight="600" fill="#f2f2f2">Memory</text>
+<text x="30" y="272" font-size="12" fill="#8a8a8a">open and idle</text>
+<rect x="270" y="240" width="7.5" height="14" rx="2" fill="#ff4258"/>
+<text x="286.5" y="252" font-size="13" font-weight="600" fill="#f2f2f2">5.9 MB</text>
+<rect x="270" y="260" width="390" height="14" rx="2" fill="#4a4a4a"/>
+<text x="669" y="272" font-size="13" fill="#a2a2a2">307 MB</text>
+<text x="850" y="264" font-size="20" font-weight="700" fill="#ff4258" text-anchor="end">52×</text>
+<text x="30" y="315" font-size="15" font-weight="600" fill="#f2f2f2">Processor</text>
+<text x="30" y="334" font-size="12" fill="#8a8a8a">one core, while text streams in</text>
+<rect x="270" y="302" width="65.9" height="14" rx="2" fill="#ff4258"/>
+<text x="344.9" y="314" font-size="13" font-weight="600" fill="#f2f2f2">6%</text>
+<rect x="270" y="322" width="390" height="14" rx="2" fill="#4a4a4a"/>
+<text x="669" y="334" font-size="13" fill="#a2a2a2">37%</text>
+<text x="850" y="326" font-size="20" font-weight="700" fill="#ff4258" text-anchor="end">6×</text>
+<text x="30" y="377" font-size="15" font-weight="600" fill="#f2f2f2">Per tool call</text>
+<text x="30" y="396" font-size="12" fill="#8a8a8a">the harness's own time</text>
+<rect x="270" y="364" width="24.5" height="14" rx="2" fill="#ff4258"/>
+<text x="303.5" y="376" font-size="13" font-weight="600" fill="#f2f2f2">2.1 ms</text>
+<rect x="270" y="384" width="390" height="14" rx="2" fill="#4a4a4a"/>
+<text x="669" y="396" font-size="13" fill="#a2a2a2">34 ms</text>
+<text x="850" y="388" font-size="20" font-weight="700" fill="#ff4258" text-anchor="end">16×</text>
+<text x="30" y="439" font-size="15" font-weight="600" fill="#f2f2f2">Instructions</text>
+<text x="30" y="458" font-size="12" fill="#8a8a8a">sent with every new session</text>
+<rect x="270" y="426" width="81.2" height="14" rx="2" fill="#ff4258"/>
+<text x="360.2" y="438" font-size="13" font-weight="600" fill="#f2f2f2">2.5k tokens</text>
+<rect x="270" y="446" width="390" height="14" rx="2" fill="#4a4a4a"/>
+<text x="669" y="458" font-size="13" fill="#a2a2a2">12.0k tokens</text>
+<text x="850" y="450" font-size="20" font-weight="700" fill="#ff4258" text-anchor="end">5×</text>
+<text x="30" y="502" font-size="11" fill="#8a8a8a">Same machine, same fake model server, empty settings, medians. bench/run.py repeats it.</text>
+</svg>

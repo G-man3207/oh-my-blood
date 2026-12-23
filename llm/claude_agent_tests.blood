@@ -1,0 +1,258 @@
+/// A stand-in for `claude` that speaks its two protocols and never calls a model.
+namespace omb.llm
+
+/// Notes its pid and what it was sent, then does what the last word of the prompt says.
+priv const FAKE_CLAUDE: str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+def note(name, text):
+    with open(os.path.join(here, name), "a") as f: f.write(text + "\n")
+def out(o): print(json.dumps(o), flush=True)
+def ev(**e): out({"type": "stream_event", "event": e})
+note("pids", str(os.getpid()))
+server = json.load(open(sys.argv[sys.argv.index("--mcp-config") + 1]))["mcpServers"]["omb"]
+mcp = subprocess.Popen([server["command"]] + server["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def rpc(id, method, params):
+    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": id, "method": method, "params": params}) + "\n")
+    mcp.stdin.flush()
+    answer = json.loads(mcp.stdout.readline())
+    assert answer["id"] == id
+    return answer["result"]
+rpc(0, "initialize", {"protocolVersion": "2025-11-25"})
+tools = [t["name"] for t in rpc(1, "tools/list", {})["tools"]]
+def start(n): ev(type="message_start", message={"usage": {"input_tokens": n, "cache_read_input_tokens": 5}})
+def stop(why):
+    ev(type="message_delta", delta={"stop_reason": why}, usage={"output_tokens": 7})
+    ev(type="message_stop")
+def text(s, why="end_turn"):
+    start(3)
+    ev(type="content_block_start", index=0, content_block={"type": "text", "text": ""})
+    ev(type="content_block_delta", index=0, delta={"type": "text_delta", "text": s})
+    if why: stop(why)
+for line in sys.stdin:
+    note("sent", line)
+    out({"type": "user", "isReplay": True})
+    words = json.loads(line)["message"]["content"][-1]["text"].split()
+    out({"type": "system", "subtype": "init", "claude_code_version": "2.1.356", "mcp_servers": [{"name": "omb", "status": "connected"}]})
+    if words[-1] == "hang":
+        text("partial", None)
+        time.sleep(60)
+    if words[-1] == "signed-out":
+        out({"type": "assistant", "error": "authentication_failed", "message": {"content": []}})
+        out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": None, "result": "Not logged in · Please run /login"})
+        continue
+    if words[-1] == "limit":
+        out({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": int(time.time()) + 100}})
+        out({"type": "assistant", "error": "rate_limit", "message": {"content": []}})
+        out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "You've hit your limit"})
+        continue
+    if words[-1] == "tools":
+        ids = [words[0] + "_1", words[0] + "_2"]
+        start(9)
+        for i, id in enumerate(ids):
+            ev(type="content_block_start", index=i, content_block={"type": "tool_use", "id": id, "name": "mcp__omb__" + tools[0], "input": {}})
+            ev(type="content_block_delta", index=i, delta={"type": "input_json_delta", "partial_json": json.dumps({"n": i})})
+        stop("tool_use")
+        got = [rpc(i + 2, "tools/call", {"name": tools[0], "arguments": {"n": i}, "_meta": {"claudecode/toolUseId": id}}) for i, id in enumerate(ids)]
+        text(" ".join(g["content"][0]["text"] + (" failed" if g["isError"] else "") for g in got))
+    else:
+        text("you said " + words[-1])
+    out({"type": "result", "subtype": "success", "is_error": False, "result": ""})
+"#
+
+priv fn prompt(text: str) -> Request {
+    let m = test_model("claude-agent", .ClaudeAgent, "haiku", [.Low, .High])
+    let r = next_turn(m, Reply { parts: [], usage: Usage {}, stop: .End })
+    r.messages = [Message { role: .User, parts: [.Text(text.clone())] }]
+    r
+}
+
+/// Adds `reply` and the user's next words to the conversation.
+priv fn go_on(mut r: Request, reply: Reply, parts: Vec<Part>) {
+    r.messages.push(Message { role: .Assistant, parts: reply.parts.clone() })
+    r.messages.push(Message { role: .User, parts: parts.clone() })
+}
+
+priv fn said(r: Reply) -> str { Message { role: .Assistant, parts: r.parts.clone() }.text() }
+
+priv fn install(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let program = std.path.join(dir, "claude")
+    std.sys.Fs.write_atomic(program, FAKE_CLAUDE)?
+    let cmd = std.sys.command("chmod")
+    std.sys.arg(mut cmd, "755")
+    std.sys.arg(mut cmd, program)
+    let _ = std.sys.Process.run(cmd)?
+    program
+}
+
+priv fn send(all: Shared<Mutex<Vec<Claude>>>, dir: str, req: Request) -> Reply
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let deltas: std.sync.Channel<Delta> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move deltas)
+    let sink = deltas.sink()
+    defer std.sync.Sink.release(move sink)
+    let source = std.tasks.CancelSource.new()
+    defer source.close()
+    claude_reply(all, std.path.join(dir, "claude"), dir, req, sink, source.token())?
+}
+
+/// The pids of every `claude` started so far.
+priv fn pids(dir: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    [std.num.parse_u64(l) ?? 0 for l in std.sys.Fs.read_text(std.path.join(dir, "pids"))?.trim().lines()]
+}
+
+priv fn is_running(pid: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
+    // A killed process stays visible until its parent collects it.
+    for _ in 0..100 {
+        let alive = try {
+            std.sys.Process.kill(pid, 0)?
+            true
+        } catch {
+            std.os.Errno { .. } => false
+        }
+        if !alive { return false }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    true
+}
+
+test "a follow-up goes to the same process, and another model gets a new one with the history" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("hello one")
+        let first = send(all, dir, talk)?
+        assert said(first) == "you said one" && first.stop == .End
+        assert first.usage == Usage { input: 3, output: 7, cache_read: 5 }
+        go_on(mut talk, first, [.Text("then two")])
+        let second = send(all, dir, talk)?
+        assert said(second) == "you said two" && pids(dir)?.len() == 1
+        go_on(mut talk, second, [.Text("then three")])
+        talk.model.id = "opus"
+        assert said(send(all, dir, talk)?) == "you said three"
+        let started = pids(dir)?
+        assert started.len() == 2 && !is_running(started[0])
+        let sent = std.sys.Fs.read_text(std.path.join(dir, "sent"))?.trim().lines()
+        let last = sent[sent.len() - 1]
+        assert last.contains("hello one") && last.contains("you said two") && last.contains("</conversation>")
+        assert !sent[2].contains("conversation")
+    }
+}
+
+test "tool calls come back in one reply, and their results go to the calls that asked" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("a tools")
+        let calls = send(all, dir, talk)?
+        assert calls.stop == .ToolUse && calls.parts == [
+            .ToolCall { id: "a_1", name: "bash", args: "{\"n\": 0}" }
+            .ToolCall { id: "a_2", name: "bash", args: "{\"n\": 1}" }
+        ]
+        go_on(mut talk, calls, [
+            .ToolResult { id: "a_1", text: "one", is_error: false }
+            .ToolResult { id: "a_2", text: "two", is_error: true }
+        ])
+        let answer = send(all, dir, talk)?
+        assert said(answer) == "one two failed"
+        go_on(mut talk, answer, [.Text("b tools")])
+        go_on(mut talk, send(all, dir, talk)?, [
+            .ToolResult { id: "b_1", text: "", is_error: false }
+            .ToolResult { id: "b_2", text: "", is_error: false }
+        ])
+        // The stand-in reads what the user typed meanwhile only after its turn, which must not lose it.
+        talk.messages.push(Message { role: .User, parts: [.Text("typed late")] })
+        assert said(send(all, dir, talk)?) == "you said late" && pids(dir)?.len() == 1
+    }
+}
+
+test "subagents run beside the agent that waits for them, and end once it goes on" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let parent = prompt("p tools")
+        parent.tools.push(ToolSpec { name: "task", description: "", schema: "{}" })
+        let calls = send(all, dir, parent)?
+        let names: Vec<str> = ["x", "y"]
+        let answers = std.tasks.par_map(names, { name =>
+            try {
+                let talk = prompt("$name tools")
+                let asked = send(all, dir, talk)?
+                go_on(mut talk, asked, [
+                    .ToolResult { id: "${name}_1", text: "${name}1", is_error: false }
+                    .ToolResult { id: "${name}_2", text: "${name}2", is_error: false }
+                ])
+                said(send(all, dir, talk)?)
+            } catch {
+                Error { message, .. } => message
+            }
+        })
+        assert answers == ["x1 x2", "y1 y2"]
+        go_on(mut parent, calls, [
+            .ToolResult { id: "p_1", text: answers[0].clone(), is_error: false }
+            .ToolResult { id: "p_2", text: answers[1].clone(), is_error: false }
+        ])
+        assert said(send(all, dir, parent)?) == "x1 x2 y1 y2"
+        let started = pids(dir)?
+        assert started.len() == 3 && !is_running(started[1]) && !is_running(started[2])
+    }
+}
+
+test "a cancel ends the reply at once and leaves no process or file" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let program = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let deltas: std.sync.Channel<Delta> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move deltas)
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let result = scope {
+            let task = fork {
+                let sink = deltas.sink()
+                let r = try claude_reply(all, program, dir, prompt("now hang"), sink, source.token())
+                std.sync.Sink.release(move sink)
+                move r
+            }
+            let _ = deltas.recv_timeout(20_000_000_000)
+            source.cancel()
+            std.tasks.Task.join_ok(move task)
+        }
+        assert result is .Err(e) && e.kind == .Cancelled
+        assert !is_running(pids(dir)?[0])
+        assert std.sys.Fs.list(dir)?.len() == 3
+    }
+}
+
+test "what the user has to fix is said plainly" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let missing = try send(all, dir, prompt("hello"))
+        assert missing is .Err(e) && e == Error { kind: .BadRequest, message: CLAUDE_MISSING }
+        let _ = install(dir)?
+        let signed_out = try send(all, dir, prompt("signed-out"))
+        assert signed_out is .Err(e) && e == Error { kind: .Auth, message: "Not logged in · Run `claude auth login`" }
+        let limit = try send(all, dir, prompt("limit"))
+        assert limit is .Err(e) && e.kind == .RateLimit && e.retry_after_ms > 90_000 && e.retry_after_ms <= 100_000
+        assert is_too_old("2.1.99") && is_too_old("1.9.300") && !is_too_old("2.1.248") && !is_too_old("2.2.0")
+    }
+}

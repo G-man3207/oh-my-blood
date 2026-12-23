@@ -1,13 +1,22 @@
-/// The production `Llm`: one HTTPS request per reply, streamed as server-sent events.
+/// The production `Llm`: one HTTPS request per reply, streamed as server-sent events, or the user's
+/// own Claude Code.
 namespace omb.llm
 
 /// Models can think in silence for minutes, so only a long gap counts as a dead connection.
 priv const TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 15_000, headers_ms: 300_000, total_ms: 0, idle_ms: 300_000 }
 
-pub layer Llm.Live: Llm needs {
-    omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots
+/// `temp` is the folder for Claude Code's private files, such as `std.sys.temp_dir()`.
+pub layer Llm.Live(temp: str): Llm needs {
+    omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    std.sys.Process, std.sys.Fs
 } {
+    let claudes: Shared<Mutex<Vec<Claude>>> = new_claudes()
+    defer close_claudes(move claudes)
+
     fn stream(req: Request, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply fails { Error } {
+        if req.model.api is .ClaudeAgent {
+            return provide { std.tasks.Tasks.Deterministic } { claude_reply(claudes, "claude", temp, req, out, cancel)? }
+        }
         let cred = omb.auth.Creds.resolve(req.model.provider)?
         // `http.Tls` and `Tasks` aren't shareable, so a shareable layer has to bring its own.
         provide { std.tasks.Tasks.Deterministic, http.tls.Live } {
@@ -64,7 +73,7 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
         }
         let .Some(ev) = next else { break }
         let last = match req.model.api {
-            .Anthropic => anthropic_event(mut draft, ev.data, mut deltas)?,
+            .Anthropic | .ClaudeAgent => anthropic_event(mut draft, ev.data, mut deltas)?,
             .Responses => responses_event(mut draft, ev.data, mut deltas)?,
             .Completions => completions_event(mut draft, ev.data, mut deltas)?,
         }
@@ -83,7 +92,7 @@ priv fn http_request(req: Request, cred: omb.auth.Cred) -> http.ClientRequest fa
     let m: view Model = req.model
     let base: view str = if m.base_url.ends_with("/") { m.base_url[..m.base_url.len() - 1] } else { m.base_url }
     let (path, body): (str, str) = match m.api {
-        .Anthropic => ("/v1/messages", anthropic_body(req)),
+        .Anthropic | .ClaudeAgent => ("/v1/messages", anthropic_body(req)),
         .Responses => (if m.provider == "openai-codex" { "/codex/responses" } else { "/responses" }, responses_body(req)),
         .Completions => ("/chat/completions", completions_body(req)),
     }

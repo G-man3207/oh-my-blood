@@ -11,8 +11,8 @@ const USAGE: str = """
     omb logout <provider>   forget a login
     omb --version           show the version
 
-    Providers: openai-codex (ChatGPT), xai-oauth (Grok), anthropic, openai, zai,
-    or a custom provider from ~/.omb/settings.json.
+    Providers: openai-codex (ChatGPT), xai-oauth (Grok), claude-agent (your Claude plan, through
+    your own Claude Code), anthropic, openai, zai, or one from ~/.omb/settings.json.
     """
 
 /// How long a command may hold up the conversation before it moves to the background.
@@ -185,7 +185,7 @@ fn run_session(move r: Ready) -> u8
     defer std.sync.Channel.release(move commands)
     let cwd = setup.cwd.clone()
     provide {
-        omb.auth.Creds.Live(std.sys.Env.snapshot()), omb.llm.Llm.Live
+        omb.auth.Creds.Live(std.sys.Env.snapshot()), omb.llm.Llm.Live(std.sys.temp_dir())
         omb.agent.Display.Screen(inbox, wake.waker()), omb.agent.Link.Live(config)
         omb.tools.Jobs.Live(std.sys.temp_dir(), BACKGROUND_AFTER_MS), omb.tools.Web.Live
         omb.agent.Tools.Live(cwd), omb.agent.Tools.WithTask

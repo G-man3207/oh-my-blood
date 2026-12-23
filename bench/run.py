@@ -7,7 +7,7 @@ machine, so the network and the model cost nothing. Linux only. Token counts nee
 import fcntl, json, os, pty, re, select, shutil, signal, statistics, struct, subprocess, sys, tempfile, termios, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-RUNS = 15
+RUNS, WORK_RUNS = 15, 5
 TOOL_CALLS = 100
 STREAM_CHUNKS, STREAM_SECONDS = 1500, 15
 TICK = os.sysconf("SC_CLK_TCK")
@@ -180,26 +180,30 @@ def main():
     rows = {name: {"paint_ms": [], "prompt_ms": [], "memory_mb": [], "idle_cpu_percent": []} for name in agents}
     result = {name: {} for name in agents}
 
-    for name, args in agents.items():
-        a = Agent(*args)
-        a.wait_for_box()
-        a.read(3)
-        count = len(seen)
-        a.ask("bench-tools")
-        if not a.read(120, lambda: len(seen) > count + TOOL_CALLS):
-            sys.exit(f"{name} made only {len(seen) - count - 1} tool calls")
-        times = [t for t, *_ in seen[count:]]
-        result[name]["tool_step_ms"] = statistics.median(b - a for a, b in zip(times, times[1:])) * 1000
-        a.read(3)
-        cpu, mark = a.cpu_s(), len(a.out)
-        begun = time.monotonic()
-        a.ask("bench-stream")
-        if not a.read(STREAM_SECONDS + 30, lambda: b"stream-over" in a.out[mark:]):
-            sys.exit(f"{name} never showed the end of the stream")
-        result[name]["stream_cpu_percent"] = (a.cpu_s() - cpu) / (time.monotonic() - begun) * 100
-        result[name]["memory_after_mb"] = a.memory_mb()
-        a.close()
-        print(f"work {name}", file=sys.stderr)
+    for run in range(WORK_RUNS):
+        for name, args in agents.items():
+            a = Agent(*args)
+            a.wait_for_box()
+            a.read(3)
+            count = len(seen)
+            a.ask("bench-tools")
+            if not a.read(120, lambda: len(seen) > count + TOOL_CALLS):
+                sys.exit(f"{name} made only {len(seen) - count - 1} tool calls")
+            times = [t for t, *_ in seen[count:]]
+            a.read(3)
+            cpu, mark, begun = a.cpu_s(), len(a.out), time.monotonic()
+            a.ask("bench-stream")
+            if not a.read(STREAM_SECONDS + 30, lambda: b"stream-over" in a.out[mark:]):
+                sys.exit(f"{name} never showed the end of the stream")
+            work = {
+                "tool_step_ms": statistics.median(b - a for a, b in zip(times, times[1:])) * 1000,
+                "stream_cpu_percent": (a.cpu_s() - cpu) / (time.monotonic() - begun) * 100,
+                "memory_after_mb": a.memory_mb(),
+            }
+            a.close()
+            for key, value in work.items():
+                rows[name].setdefault(key, []).append(value)
+            print(f"work {run + 1}/{WORK_RUNS} {name}", {k: round(v, 1) for k, v in work.items()}, file=sys.stderr)
 
     for run in range(-2, RUNS):  # The first two warm up caches, and omp unpacks its libraries.
         for name, args in agents.items():
@@ -235,6 +239,8 @@ def main():
         for key, values in rows[name].items():
             result[name][key] = statistics.median(values)
         result[name]["program_mb"] = os.path.getsize(exe) / 1e6
+        version = subprocess.run([exe, "--version"], capture_output=True, text=True, env={"HOME": f"{root}/{name}"}).stdout
+        result[name]["version"] = re.search(r"\d+\.\d+\.\d+", version)[0]
         result[name] = {k: round(v, 2) if isinstance(v, float) else v for k, v in sorted(result[name].items())}
     result["runs"] = RUNS
     print(json.dumps(result, indent=2))

@@ -7,6 +7,8 @@ pub enum Api {
     Anthropic
     Responses
     Completions
+    /// Not a protocol but a program: the user's own Claude Code, which calls the model itself.
+    ClaudeAgent
 }
 
 @derive(Copy, Eq, Ord, Show, std.Json)

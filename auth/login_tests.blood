@@ -54,7 +54,8 @@ priv layer QuietTty: std.sys.Tty {
 test "an API key is saved without being shown, and logout removes it" {
     provide {
         std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, QuietTty, std.sys.Clock.Fixed,
-        std.sys.Random.Fixed, std.sys.Net.Live, std.sys.Poll.Test, http.Client.Stub(.empty())
+        std.sys.Random.Fixed, std.sys.Net.Live, std.sys.Poll.Test, std.sys.Process.Test,
+        http.Client.Stub(.empty())
     } {
         std.sys.Env.Test.set("HOME", "/h")
         std.sys.Fs.make_dir_all("/h")?
@@ -66,4 +67,19 @@ test "an API key is saved without being shown, and logout removes it" {
         assert load_saved("/h/.omb")?.is_empty()
         assert (try logout("openai")).is_err()
     }
+}
+
+/// What `omb login claude-agent` says to a `claude auth status`; empty when all is well.
+priv fn complaint(code: u8, answer: str) -> str {
+    match (try check_claude(std.sys.Output { status: .Code(code), stdout: answer.clone(), stderr: "" })) {
+        .Ok(_) => ""
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "Claude Code counts as signed in only with a plan" {
+    assert complaint(0, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#) == ""
+    assert complaint(1, r#"{"loggedIn":false,"authMethod":"none"}"#).contains("Run `claude auth login`")
+    assert complaint(0, r#"{"loggedIn":true,"authMethod":"api_key"}"#).contains("not with a Claude plan")
+    assert complaint(127, "") == omb.llm.CLAUDE_MISSING
 }

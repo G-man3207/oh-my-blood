@@ -55,6 +55,10 @@ priv fn builtin_models() -> Vec<omb.llm.Model> {
         claude("claude-opus-5-5", "Claude Opus 5.5")
         claude("claude-fable-5-2", "Claude Fable 5.2")
         claude("claude-haiku-5-5", "Claude Haiku 5.5")
+        plan("opus", "Claude Opus (your plan)")
+        plan("sonnet", "Claude Sonnet (your plan)")
+        plan("haiku", "Claude Haiku (your plan)")
+        plan("fable", "Claude Fable (may cost extra)")
         omb.llm.Model {
             provider: "openai-codex"
             id: "gpt-6.3-astra"
@@ -106,6 +110,11 @@ priv fn claude(id: str, name: str) -> omb.llm.Model {
         efforts: [.Low, .Medium, .High, .Xhigh, .Max]
         images: true
     }
+}
+
+/// A Claude Code alias, which always means the newest model of its family.
+priv fn plan(id: str, name: str) -> omb.llm.Model {
+    omb.llm.Model { provider: "claude-agent", api: .ClaudeAgent, base_url: "", ..claude(id, name) }
 }
 
 priv fn glm(id: str, name: str, images: bool) -> omb.llm.Model {
