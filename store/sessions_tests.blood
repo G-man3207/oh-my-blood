@@ -46,6 +46,47 @@ test "a record cut short by a crash is dropped, and the next one still lands" {
     }
 }
 
+priv fn call(id: str) -> omb.llm.Message {
+    omb.llm.Message { role: .Assistant, parts: [.Text("on it"), .ToolCall { id: id.clone(), name: "bash", args: "{}" }] }
+}
+
+priv fn result(id: str, text: str) -> omb.llm.Message {
+    omb.llm.Message { role: .User, parts: [.ToolResult { id: id.clone(), text: text.clone(), is_error: false }] }
+}
+
+priv fn no_result(id: str) -> omb.llm.Message {
+    omb.llm.Message { role: .User, parts: [.ToolResult { id: id.clone(), text: UNFINISHED, is_error: true }] }
+}
+
+/// The conversation a session loads with after `records` were saved to it.
+priv fn reloaded(records: Vec<Record>) -> Vec<omb.llm.Message>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, BadFile } {
+    let s = create_session("/home", "/work")?
+    for r in records { append_record(s.path, r)? }
+    load_session(s.path)?.messages
+}
+
+test "a call that a crash cut off gets a result that says so" {
+    provide { Memory } {
+        assert reloaded([.Message(user("run it")), .Message(call("c1"))])? == [user("run it"), call("c1"), no_result("c1")]
+        // Some servers use their call ids again.
+        let again: Vec<Record> = [.Message(call("c1")), .Message(user("go on")), .Message(call("c1")), .Message(result("c1", "ok"))]
+        assert reloaded(again)? == [call("c1"), no_result("c1"), user("go on"), call("c1"), result("c1", "ok")]
+    }
+}
+
+test "what a second window saved during a call comes after the call's result" {
+    provide { Memory } {
+        let mixed: Vec<Record> = [
+            .Message(call("a")), .Message(user("from b")), .Message(call("b"))
+            .Message(result("a", "1")), .Message(result("b", "2"))
+        ]
+        assert reloaded(mixed)? == [call("a"), result("a", "1"), user("from b"), call("b"), result("b", "2")]
+        // The second window summarized the call away.
+        assert reloaded([.Message(call("a")), .Compaction("so far"), .Message(result("a", "1"))])? == [user("so far")]
+    }
+}
+
 priv fn bad_session_line(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     try { let _ = load_session(path)?; 0 } catch {
         BadFile { line, .. } => line,
