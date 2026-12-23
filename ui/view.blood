@@ -57,19 +57,19 @@ pub fn App.frame(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
 priv const ROW: tui.TextOptions = tui.TextOptions { width: .Fill, height: .Fixed { cells: 1 } }
 
 pub fn App.draw(a: App, mut v: tui.View<Msg>) {
-    let page = v.open_col(tui.Box.fill())
-    let view = v.open_col(tui.Box { width: .Fill, height: tui.Sizing.fixed(a.view_rows.to_u16()), clip: true })
-    if a.entries.is_empty() { a.draw_intro(mut v) } else { a.draw_transcript(mut v) }
-    v.end(move view)
-    if a.airy { blank(mut v) }
-    if a.menu_rows > 0 {
-        a.draw_menu(mut v)
+    v.col(tui.Box.fill()) { mut v =>
+        v.col(tui.Box { width: .Fill, height: tui.Sizing.fixed(a.view_rows.to_u16()), clip: true }) { mut v =>
+            if a.entries.is_empty() { a.draw_intro(mut v) } else { a.draw_transcript(mut v) }
+        }
         if a.airy { blank(mut v) }
+        if a.menu_rows > 0 {
+            a.draw_menu(mut v)
+            if a.airy { blank(mut v) }
+        }
+        a.draw_composer(mut v)
+        if a.airy { blank(mut v) }
+        a.draw_status(mut v)
     }
-    a.draw_composer(mut v)
-    if a.airy { blank(mut v) }
-    a.draw_status(mut v)
-    v.end(move page)
 }
 
 priv fn blank(mut v: tui.View<Msg>) { v.spacer(.Fill, tui.Sizing.fixed(1)) }
@@ -210,10 +210,10 @@ priv fn App.draw_status(a: App, mut v: tui.View<Msg>) {
     }
     v.end_rich(move left)
     if !right.is_empty() {
-        let g = v.open_rich(tui.TextOptions { height: tui.Sizing.fixed(1) })
-        if a.quit_until <= a.now && a.since is .Some(since) { a.draw_drop(mut v, a.now.saturating_sub(since) / MS) }
-        v.span("$right  ", a.ink(.Faint))
-        v.end_rich(move g)
+        v.rich(tui.TextOptions { height: tui.Sizing.fixed(1) }) { mut v =>
+            if a.quit_until <= a.now && a.since is .Some(since) { a.draw_drop(mut v, a.now.saturating_sub(since) / MS) }
+            v.span("$right  ", a.ink(.Faint))
+        }
     }
     v.end(move row)
 }

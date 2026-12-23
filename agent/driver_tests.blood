@@ -12,8 +12,8 @@ layer Script(replies: Vec<str>): omb.llm.Llm, Asked needs { std.tasks.Tasks } {
         let i = Shared.with_mutex(asked, { mut a => { a.push(req.clone()); a.len() - 1 } })
         if i >= replies.len() { fail omb.llm.Error { kind: .Auth, message: "no key" } }
         if replies[i] == "hang" {
-            // Only a stop ends this one.
-            while !cancel.is_cancelled() { std.tasks.sleep(std.time.millis(1)) ?? () }
+            let _ = out.send(.Text("partial reply"))
+            cancel.wait()
             fail omb.llm.Error { kind: .Cancelled, message: "stopped" }
         }
         omb.llm.Reply { parts: [.Text(replies[i].clone())], usage: omb.llm.Usage { input: 5 }, stop: .End }
@@ -79,17 +79,14 @@ fn play(lines: Vec<Command>) -> Vec<Event>
 
 shareable service Watch { fn next() -> Event; }
 
-layer Display.Kept: Display, Watch needs { std.tasks.Tasks } {
-    let events: Shared<Mutex<Vec<Event>>> = Shared.new_mutex<Vec<Event>>([])
-    fn show(move e: Event) { Shared.with_mutex(events, { mut s => s.push(e.clone()) }) }
-    fn next() -> Event {
-        loop {
-            let got: Option<Event> = Shared.with_mutex(events, { mut s => (try s.remove(0)).ok() })
-            if got is .Some(e) { return e.clone() }
-            std.tasks.sleep(std.time.millis(1)) ?? ()
-        }
-    }
+layer Display.Kept: Display, Watch {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded<Event>()
+    defer release_events(move events)
+    fn show(move e: Event) { let _ = events.send(move e) }
+    fn next() -> Event { events.recv() ?? .Failed("Event channel closed.") }
 }
+
+priv fn release_events(move events: std.sync.Channel<Event>) { std.sync.Channel.release(move events) }
 
 fn say(text: str) -> Command { .Prompt(text.clone()) }
 
@@ -263,7 +260,7 @@ test "stopping ends the turn and the session stays usable" {
         scope {
             let agent = fork { drive(commands, setup()) }
             let _ = commands.send(say("first"))
-            while Asked.requests().is_empty() { std.tasks.sleep(std.time.millis(1)) ?? () }
+            while !(Watch.next() is .Delta { .. }) {}
             let _ = commands.send(.Stop)
             while !(Watch.next() is .TurnEnded { .. }) {}
             let _ = commands.send(say("second"))
@@ -323,11 +320,11 @@ test "/new and /loop stop the old session's background jobs without reporting th
     for start in [Command.New, Command.Loop("again")] {
         provide {
             std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess,
-            Script([]), NoTools, omb.tools.Jobs.Live("/", 60_000), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+            Script([]), NoTools, TestWorkspace("/"), omb.tools.Jobs.Live("/", 60_000), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
         } {
             let source = std.tasks.CancelSource.new()
             defer source.close()
-            let started = run_process("1", "bash", r#"{"command":"sleep 60","background":true}"#, "/", source.token())
+            let started = run_process("1", "bash", r#"{"command":"sleep 60","background":true}"#, source.token())
             assert started is .Some(job) && job.text.contains("background as job")
             let _ = play([start.clone()])
             assert omb.tools.Jobs.wait(1, source.token()).text == "No background jobs are running."
@@ -350,6 +347,24 @@ test "an idle agent hears that a background job ended" {
         }
         std.sync.Channel.release(move commands)
         assert Asked.requests() == [[user_text("job 1 ended: ok")]]
+    }
+}
+
+test "a failed agent listing warns without stopping the turn and retries on the next prompt" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        std.sys.Fs.make_dir_all("/home/u/.omb")?
+        std.sys.Fs.write_atomic("/home/u/.omb/agents", "blocked")?
+        let seen = play([say("first")])
+        assert seen[0] is .Notice(text) && text.contains("agent's listing")
+        assert seen[seen.len() - 1] is .TurnEnded { .. }
+        std.sys.Fs.remove("/home/u/.omb/agents")?
+        let _ = play([say("second")])
+        provide { omb.tools.Agents.Live("/home/u", "/w2", 2) } {
+            assert omb.tools.Agents.list().text == "- 1 in /w, last asked: second"
+        }
     }
 }
 

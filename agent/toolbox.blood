@@ -28,9 +28,8 @@ pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.T
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        let cwd = Workspace.cwd()
-        if Workspace.file(name, args, cancel) is .Some(o) { return run_then(id, args, o, cwd, cancel) }
-        if run_process(id, name, args, cwd, cancel) is .Some(o) { return o.clone() }
+        if Workspace.file(name, args, cancel) is .Some(o) { return run_then(id, args, o, cancel) }
+        if run_process(id, name, args, cancel) is .Some(o) { return o.clone() }
         Workspace.web_or_ask(id, name, args, cancel)
     }
 }
@@ -61,23 +60,23 @@ pub layer Workspace.Live(folder: str): Workspace
 priv struct ThenArgs { then: str = "" }
 
 /// Adds the output of the command in `then`, which saves the model a request for every checked edit.
-priv fn run_then(id: str, args: str, changed: omb.tools.Output, cwd: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
-    needs { Link, omb.tools.Jobs, std.tasks.Tasks } {
+priv fn run_then(id: str, args: str, changed: omb.tools.Output, cancel: std.tasks.CancelToken) -> omb.tools.Output
+    needs { Workspace, Link, omb.tools.Jobs, std.tasks.Tasks } {
     let command = ((try std.json.decode<ThenArgs>(args)).ok() ?? ThenArgs {}).then
     if changed.is_error || command.trim().is_empty() { return changed.clone() }
-    let .Some(ran) = run_process(id, "bash", std.json.encode(omb.tools.BashArgs { command: command.clone() }), cwd, cancel) else { return changed.clone() }
+    let .Some(ran) = run_process(id, "bash", std.json.encode(omb.tools.BashArgs { command: command.clone() }), cancel) else { return changed.clone() }
     omb.tools.Output { text: "${changed.text.trim_end()}\n$$ $command\n${ran.text}", is_error: ran.is_error, diff: changed.diff.clone() }
 }
 
 /// Runs a process tool and shows its output as it arrives.
-priv fn run_process(id: str, name: str, args: str, cwd: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output>
-    needs { Link, omb.tools.Jobs, std.tasks.Tasks } {
+priv fn run_process(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output>
+    needs { Workspace, Link, omb.tools.Jobs, std.tasks.Tasks } {
     let lines = std.sync.Channel.new<str>(256)
     defer std.sync.Channel.release(move lines)
     scope {
         let shown = fork { forward_lines(id, lines) }
         let sink = lines.sink()
-        let out = omb.tools.run_process_tool(name, args, cwd, cancel, sink)
+        let out = omb.tools.run_process_tool(name, args, Workspace.cwd(), cancel, sink)
         std.sync.Sink.release(move sink)
         std.sync.Channel.close(lines)
         std.tasks.Task.join_ok(move shown)

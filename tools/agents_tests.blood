@@ -2,12 +2,12 @@ namespace omb.tools
 
 test "agents find each other, and a message arrives once" {
     provide { std.sys.MemFs, Agents.Live("/h", "/w", 1) } {
-        Agents.heard_user("  fix issue 7\nand test it")
+        Agents.heard_user("  fix issue 7\nand test it")?
         provide { Agents.Live("/h", "/w2", 2) } {
             assert Agents.list().text == "- 1 in /w, last asked: fix issue 7"
             // Its user hasn't written yet, so nobody can answer it.
             assert Agents.send(2, "me").is_error
-            Agents.heard_user("tests")
+            Agents.heard_user("tests")?
             assert run_agent_tool("message", r#"{"to":1,"text":"Is the \"test\" machine\nfree?"}"#) == .Some(Output.ok("Sent."))
             assert Agents.send(1, "Hello?").text == "Sent."
         }
@@ -28,7 +28,7 @@ test "a crashed agent is not listed, and its files go" {
         defer std.r#test.TempDir.close_quiet(move t)
         let dir = t.join(".omb/agents")?
         provide { Agents.Live(t.path(), "/w", 1) } {
-            Agents.heard_user("go")
+            Agents.heard_user("go")?
             assert std.sys.Fs.stat(dir)?.mode & 511 == 448
             std.sys.Fs.write_atomic(about_path(dir, 9), r#"{"cwd":"/x","asked":"y"}"#)?
             std.sys.Fs.write_atomic(inbox_path(dir, 9), "")?
@@ -47,12 +47,12 @@ test "a crashed agent is not listed, and its files go" {
 
 test "agents can't keep each other busy without their user" {
     provide { std.sys.MemFs, Agents.Live("/h", "/w", 1) } {
-        Agents.heard_user("go")
+        Agents.heard_user("go")?
         provide { Agents.Live("/h", "/w2", 2) } {
-            Agents.heard_user("go")
+            Agents.heard_user("go")?
             for _ in 0..MAX_SENT { assert !Agents.send(1, "ping").is_error }
             assert Agents.send(1, "ping").is_error
-            Agents.heard_user("go on")
+            Agents.heard_user("go on")?
             assert !Agents.send(1, "ping").is_error
         }
     }

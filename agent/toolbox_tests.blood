@@ -14,14 +14,14 @@ layer Shell: omb.tools.Jobs {
 }
 
 test "a change comes back with its check, and a failed change is not checked" {
-    provide { std.tasks.PoolTasks, Fake([]), Shell } {
+    provide { std.tasks.PoolTasks, Fake([]), Shell, TestWorkspace("/w") } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let changed = omb.tools.Output { text: "[a#1A2B]\n", diff: "+x" }
-        assert run_then("1", r#"{"input":"","then":"make test"}"#, changed, "/w", source.token()) == omb.tools.Output { text: "[a#1A2B]\n$$ make test\nran make test in /w", diff: "+x" }
-        assert run_then("1", r#"{"input":"","then":"false"}"#, changed, "/w", source.token()).is_error
-        assert run_then("1", r#"{"input":"","then":""}"#, changed, "/w", source.token()) == changed && run_then("1", r#"{"path":"a"}"#, changed, "/w", source.token()) == changed
+        assert run_then("1", r#"{"input":"","then":"make test"}"#, changed, source.token()) == omb.tools.Output { text: "[a#1A2B]\n$$ make test\nran make test in /w", diff: "+x" }
+        assert run_then("1", r#"{"input":"","then":"false"}"#, changed, source.token()).is_error
+        assert run_then("1", r#"{"input":"","then":""}"#, changed, source.token()) == changed && run_then("1", r#"{"path":"a"}"#, changed, source.token()) == changed
         let failed = omb.tools.Output.error("no such line")
-        assert run_then("1", r#"{"input":"","then":"make test"}"#, failed, "/w", source.token()) == failed
+        assert run_then("1", r#"{"input":"","then":"make test"}"#, failed, source.token()) == failed
     }
 }

@@ -81,7 +81,7 @@ priv fn make_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if (try std.path.parent(path)).ok() is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
 }
 
-priv fn unified_diff(old: str, new: str, from: str, to: str) -> str {
+priv fn unified_diff(old: [u8], new: [u8], from: str, to: str) -> str {
     std.bytes.Bytes.into_str_lossy(diff.format_unified(old, new, from, to, 3))
 }
 

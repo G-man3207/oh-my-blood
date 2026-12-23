@@ -175,24 +175,18 @@ priv fn diff_size(diff: str) -> (u64, u64) {
 
 /// The argument worth showing next to a tool's name: a path, command or query, else its first text.
 priv fn main_argument(args: str) -> str {
-    let found = try {
+    try {
         let c = std.json.Cursor.new(args)
         for key in ["command", "pattern", "query", "url", "path"] {
             if c.opt_str(key)? is .Some(v) { return one_line(v) }
         }
-        let first = ""
         while c.next_field()? is .Some(field) {
-            if field.value.kind()? is .Str {
-                first = field.value.as_str()?
-                break
-            }
+            if field.value.kind()? is .Str { return one_line(field.value.as_str()?) }
         }
-        first
+        ""
     } catch {
-        // A model can send broken arguments; the tool's own error then says so.
-        std.json.Bad { .. } => ""
+        std.json.Bad { .. } => "(invalid arguments)"
     }
-    one_line(found)
 }
 
 priv fn elapsed(secs: u64) -> str {

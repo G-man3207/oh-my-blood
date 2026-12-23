@@ -18,7 +18,7 @@ priv const MESSAGE_DESCRIPTION: str = """
 
 pub shareable service Agents {
     /// Notes what the user asked. The first time, this also makes the agent known to the others.
-    fn heard_user(text: str);
+    fn heard_user(text: str) fails { std.sys.IoError };
     fn list() -> Output;
     fn send(to: u64, text: str) -> Output;
     /// Messages from other agents since the last call.
@@ -51,21 +51,16 @@ pub layer Agents.Live(home: str, cwd: str, pid: u64): Agents needs { std.sys.Fs 
     let mail: Shared<Mutex<Mail>> = new_mail()
     defer leave(dir, pid, move mail)
 
-    fn heard_user(text: str) {
+    fn heard_user(text: str) fails { std.sys.IoError } {
         mail.with_mutex { mut m =>
             m.sent = 0
-            try {
-                if m.inbox is .None {
-                    let none = std.mem.replace(mut m.inbox, .Some(open_inbox(dir, pid)?))
-                    if move none is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
-                }
-                let line = text.trim().split("\n")[0].trim()
-                let asked = line[..line.floor_char_boundary(std.num.min(line.len(), MAX_ASKED))].clone()
-                std.sys.Fs.write_atomic(about_path(dir, pid), std.json.encode(About { cwd: cwd.clone(), asked }))?
-            } catch {
-                // The agent works without the others knowing it, and the next prompt tries again.
-                std.sys.IoError { .. } => {}
+            if m.inbox is .None {
+                let none = std.mem.replace(mut m.inbox, .Some(open_inbox(dir, pid)?))
+                if move none is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
             }
+            let line = text.trim().split("\n")[0].trim()
+            let asked = line[..line.floor_char_boundary(std.num.min(line.len(), MAX_ASKED))].clone()
+            std.sys.Fs.write_atomic(about_path(dir, pid), std.json.encode(About { cwd: cwd.clone(), asked }))?
         }
     }
     fn list() -> Output { list_agents(dir, pid) }

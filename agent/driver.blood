@@ -88,14 +88,9 @@ pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
     let s = first.clone()
     if !s.session.path.is_empty() { Desk.open(s.session.path) }
     // What arrived during a turn and has to wait for its end.
-    let later: Vec<Command> = []
+    let later = std.VecDeque.new<Command>()
     loop {
-        let next = later.remove(0) catch {
-            NotFound {} => match await_command(commands) {
-                .Some(c) => c.clone()
-                .None => return
-            }
-        }
+        let next = later.pop_front() ?? await_command(commands) ?? return
         match next {
             .Quit => return
             .New => s.start_over()
@@ -107,9 +102,10 @@ pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
             .Loop(text) => {
                 s.start_over()
                 // Queue the next round behind any model changes, but never behind a stop.
-                if s.turn(commands, s.prompt(text), mut later) && later.all({ c => c is .SetModel { .. } }) {
-                    later.push(move next)
-                }
+                if !s.turn(commands, s.prompt(text), mut later) { continue }
+                for i in 0..later.len() {
+                    if !(later.get(i) is .Some(.SetModel { .. })) { break }
+                } else { later.push_back(move next) }
             }
             .Stop | .Answer { .. } | .EndLoop | .TurnDone => {}
         }
@@ -124,9 +120,11 @@ priv fn agent_messages() -> Vec<str> needs { Display, omb.tools.Agents } {
 }
 
 /// Tells the other agents what the user asked this one.
-priv fn note_prompt(c: Command) needs { omb.tools.Agents } {
+priv fn note_prompt(c: Command) needs { omb.tools.Agents, Display } {
     match c {
-        .Prompt(text) | .Loop(text) => omb.tools.Agents.heard_user(text)
+        .Prompt(text) | .Loop(text) => omb.tools.Agents.heard_user(text) catch {
+            std.sys.IoError { kind, .. } => Display.show(.Notice("Can't update this agent's listing: ${kind.message()}"))
+        }
         _ => {}
     }
 }
@@ -214,7 +212,7 @@ priv fn Setup.record_model(s: Setup) needs { Link, std.sys.Fs } fails { std.sys.
 }
 
 /// Runs one turn, plus another for anything typed as it ended. True when it finished by itself.
-priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: omb.llm.Message, mut later: Vec<Command>) -> bool
+priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: omb.llm.Message, mut later: std.VecDeque<Command>) -> bool
     needs {
         omb.llm.Llm, Tools, Link, Desk, Display, omb.tools.Agents, std.tasks.Tasks,
         std.sys.Fs, std.sys.Clock, std.sys.Random
@@ -276,7 +274,7 @@ priv fn turn_task(commands: std.sync.Channel<Command>, session: omb.store.Sessio
 }
 
 /// Handles what the user does while a turn runs, until it ends.
-priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: Vec<Command>)
+priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: std.VecDeque<Command>)
     needs { Desk, Link, Display, omb.tools.Agents, std.sys.Fs } {
     loop {
         let c = commands.recv() catch {
@@ -288,14 +286,14 @@ priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.
         note_prompt(c)
         match c {
             .TurnDone => return
-            .Prompt { .. } if source.is_cancelled() => later.push(c.clone())
+            .Prompt { .. } if source.is_cancelled() => later.push_back(move c)
             .Prompt(text) => Desk.steer(s.prompt(text))
             .Answer { id, text } => Desk.answer(id, text)
             .Stop | .Quit | .New | .Loop { .. } => {
                 source.cancel()
-                later.push(c.clone())
+                later.push_back(move c)
             }
-            .SetModel { .. } | .EndLoop => later.push(c.clone())
+            .SetModel { .. } | .EndLoop => later.push_back(move c)
             .SetContext(limit) => set_context(s.home, limit)
         }
     }

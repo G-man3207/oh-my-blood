@@ -98,6 +98,13 @@ test "scrolling up stops following and End resumes" {
     assert r.t.contains("last")
 }
 
+test "a tool row marks broken arguments without echoing them" {
+    let r = rig(80, 24)
+    r.say(.ToolStarted { id: "1", name: "bash", args: r#"{"command":"partial"# })
+    r.draw()
+    assert r.t.contains("bash  (invalid arguments)") && !r.t.contains("partial")
+}
+
 test "escape sequences in tool output are harmless" {
     let r = rig(80, 24)
     r.say(.ToolStarted { id: "1", name: "bash", args: r#"{"command":"cat \u001b[2Jx"}"# })

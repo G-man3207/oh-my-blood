@@ -57,7 +57,7 @@ priv fn Flow.close_item(mut w: Flow, mut d: Doc) {
         d.put(lead, Ink { hue: .Faint })
         d.end_row()
     }
-    let _ = try w.pads.pop()
+    let _ = w.pads.try_pop()
 }
 
 priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, move flow: Flow, f: Format) {
@@ -66,7 +66,7 @@ priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, move f
     for event in batch.events {
         match event {
             .Quote { count } => { for _ in 0..count { w.pads.push(2) } }
-            .EndQuote { count } => { for _ in 0..count { let _ = try w.pads.pop() } }
+            .EndQuote { count } => w.pads.truncate(w.pads.len().saturating_sub(count))
             .Item { kind, position, task } => {
                 if position is .First { fit } {
                     w.gap = w.gap && w.lead is .None
@@ -93,7 +93,7 @@ priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, move f
             .EndList { count, .. } => {
                 for _ in 0..count {
                     w.close_item(mut d)
-                    let _ = try w.loose.pop()
+                    let _ = w.loose.try_pop()
                 }
                 w.gap = w.loose.is_empty() || w.loose[w.loose.len() - 1]
             }
@@ -114,7 +114,7 @@ priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, move f
             }
             .Code { info, text } => {
                 let (lead, rest) = w.open(mut d)
-                push_code(mut d, utf8(info.slice(batch.text)), utf8(text.slice(batch.text)), "$lead  ", "$rest  ", f)
+                push_code(mut d, info.slice(batch.text), text.slice(batch.text), "$lead  ", "$rest  ", f)
             }
             .Raw { text } => {
                 let (lead, rest) = w.open(mut d)
@@ -198,12 +198,12 @@ priv fn code_ink(tone: syntax.Tone) -> Ink {
     }
 }
 
-priv fn push_code(mut d: Doc, info: str, text: str, lead: str, rest: str, f: Format) {
-    let words = info.trim().split(" ")
+priv fn push_code(mut d: Doc, info: [u8], text: [u8], lead: str, rest: str, f: Format) {
+    let words = utf8(info).trim().split(" ")
     let lexer = syntax.start(if words.is_empty() { "" } else { words[0] })
     let spans: Vec<syntax.Span> = []
     let first = true
-    for row in text.lines() {
+    for row in utf8(text).lines() {
         syntax.lex_line(mut lexer, row, mut spans)
         let line = Doc {}
         for s in spans { line.put(row[s.start..s.end], code_ink(s.tone)) }
