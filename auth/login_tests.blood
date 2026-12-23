@@ -44,6 +44,27 @@ test "a pasted redirect URL needs the right state, a bare code does not" {
     assert code_of(.Some(read_pasted("abc-123\n", "s"))) == "abc-123"
 }
 
+test "a pasted redirect waits for a complete line and discards a wrong state" {
+    provide { std.sys.Stdio.Capture, std.sys.Poll.Test } {
+        let stdin = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut stdin)?
+        std.sys.Poll.register(mut stdin, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        let typed = std.bytes.Bytes.new()
+        for (part, want) in [
+            ("http://localhost/?code=secret&state=wrong\n", "none"),
+            ("http://localhost/?code=a%2F", "none"),
+            ("b&state=right\r\n", "a/b"),
+        ] {
+            std.sys.Stdio.Capture.feed_text(part)
+            std.sys.test_poll_ready(mut stdin, 0, std.sys.ReadySet.of(.Readable))?
+            assert code_of(read_typed(mut stdin, mut typed, "right")) == want
+        }
+        let warning = std.sys.Stdio.Capture.stderr_text()?
+        assert warning.contains("isn't from this sign-in") && !warning.contains("secret")
+        assert typed.is_empty()
+    }
+}
+
 /// A terminal whose raw mode does nothing.
 priv layer QuietTty: std.sys.Tty {
     fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
@@ -51,12 +72,141 @@ priv layer QuietTty: std.sys.Tty {
     fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
 }
 
+priv bundle Login = {
+    std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, QuietTty, std.sys.Process.Test,
+    std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sim.SimRandom
+}
+
+/// Send the browser's redirect over simulated sockets using the state from the printed URL.
+priv layer Browser(reply: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Net } {
+    fn eprintln(s: str) {
+        std.sys.Stdio.eprintln(s)
+        let state = std.url.query_param(s, "state") ?? return
+        let redirect = std.url.parse(std.url.query_param(s, "redirect_uri") ?? return) ?? return
+        let port = redirect.port ?? return
+        let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) ?? return
+        let request = "GET ${redirect.path}?state=$state&$reply HTTP/1.1\r\nHost: ${redirect.host}:$port\r\nConnection: close\r\n\r\n"
+        let sent = try std.sys.Net.send(client, request)
+        std.sys.Net.close_quiet(move client)
+        assert sent.is_ok()
+    }
+    ..
+}
+
+test "OAuth login exchanges the browser code with its verifier and saves the tokens" {
+    provide { Login, http.Client.Stub(.empty()), Browser("code=secret%2Bcode") } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h")?
+        http.ClientStubCtrl.on_post("/oauth2/token", 200,
+            r#"{"access_token":"secret-access","refresh_token":"secret-refresh","expires_in":90}"#)
+        login("xai-oauth")?
+        assert http.ClientStubCtrl.request_count() == 1
+        let req = http.ClientStubCtrl.requests()[0]
+        let .Text(sent) = req.body else { fail std.NotFound {} }
+        assert req.url == "https://auth.x.ai/oauth2/token"
+        assert std.url.query_param(sent, "grant_type")? == "authorization_code"
+        assert std.url.query_param(sent, "code")? == "secret+code"
+        let verifier = std.url.query_param(sent, "code_verifier")?
+        let shown = std.sys.Stdio.Capture.stderr_text()?
+        assert std.url.query_param(sent, "redirect_uri")? == std.url.query_param(shown, "redirect_uri")?
+        assert std.url.query_param(shown, "code_challenge_method")? == "S256"
+        assert std.url.query_param(shown, "code_challenge")? == pkce_challenge(verifier)
+        assert !shown.contains(verifier) && !shown.contains("secret")
+        let saved = load_saved("/h/.omb")?
+        let .Some(.SignIn { access, refresh, expires_ms, .. }) = saved.get_view("xai-oauth") else { fail std.NotFound {} }
+        assert access == "secret-access" && refresh == "secret-refresh" && expires_ms == now_ms() + 90_000
+    }
+}
+
+test "a refused OAuth login neither exchanges a code nor saves a login" {
+    provide { Login, http.Client.Stub(.empty()), Browser("error=access_denied&error_description=secret") } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let .Err(e) = try login("xai-oauth") else { fail std.NotFound {} }
+        assert e.kind is .Auth && e.message.contains("refused") && !e.message.contains("secret")
+        assert http.ClientStubCtrl.request_count() == 0 && !std.sys.Fs.exists("/h/.omb/auth.json")?
+    }
+}
+
+test "OAuth login gives the browser five minutes to answer" {
+    provide { Login, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let start = std.sys.Clock.now()
+        let .Err(e) = try login("openai-codex") else { fail std.NotFound {} }
+        assert e.kind is .Auth && e.message.contains("timed out")
+        let elapsed = std.sys.Clock.now() - start
+        assert elapsed >= 300_000_000_000 && elapsed < 301_000_000_000
+        assert http.ClientStubCtrl.request_count() == 0 && !std.sys.Fs.exists("/h/.omb/auth.json")?
+    }
+}
+
+test "the token endpoint distinguishes refusals, server errors and malformed replies without showing tokens" {
+    let .Some(app) = oauth_app("openai-codex") else { fail std.NotFound {} }
+    let cases: Vec<(u16, omb.llm.ErrorKind)> = [
+        (400, .Auth), (401, .Auth), (403, .Auth), (503, .Network), (200, .BadReply)
+    ]
+    for (status, want) in cases {
+        provide { http.Client.Stub(.empty()) } {
+            let body = if status == 200 { "secret-not-json" } else { r#"{"error":"invalid_grant","error_description":"secret-response"}"# }
+            http.ClientStubCtrl.on_post("/oauth/token", status, body)
+            let .Err(e) = try ask_for_tokens("openai-codex", app, [("code", "secret-code")]) else { fail std.NotFound {} }
+            assert e.kind == want && !e.message.contains("secret")
+            if status != 200 { assert e.message.contains("HTTP $status") }
+        }
+    }
+}
+
+test "a first sign-in needs both tokens and Codex needs a ChatGPT account" {
+    provide { std.sys.Clock.Fixed } {
+        for (body, want) in [
+            (r#"{"access_token":"secret-access"}"#, omb.llm.ErrorKind.BadReply),
+            (r#"{"refresh_token":"secret-refresh"}"#, omb.llm.ErrorKind.BadReply),
+            (r#"{"access_token":"secret-access","refresh_token":"secret-refresh"}"#, omb.llm.ErrorKind.Auth),
+        ] {
+            let reply = std.json.Value.parse(body)?
+            let .Err(e) = try read_tokens("openai-codex", reply, "", "") else { fail std.NotFound {} }
+            assert e.kind == want && !e.message.contains("secret")
+        }
+    }
+}
+
+test "Codex takes the account from the access token, then the ID token, then the saved login" {
+    provide { std.sys.Clock.Fixed } {
+        for (token, id, want) in [
+            (chatgpt_token("first"), chatgpt_token("second"), "first"),
+            ("opaque", chatgpt_token("second"), "second"),
+            ("opaque", "", "saved"),
+        ] {
+            let reply = std.json.Value.parse("""
+                {"access_token":"$token","id_token":"$id","refresh_token":"next"}
+                """)?
+            let entry = read_tokens("openai-codex", reply, "old", "saved")?
+            let .SignIn { account_id, refresh, expires_ms, .. } = entry else { fail std.NotFound {} }
+            assert account_id == want && refresh == "next" && expires_ms == HOUR_MS
+        }
+    }
+}
+
+test "a refresh keeps the previous refresh token and caps the lifetime at one year" {
+    provide { std.sys.Clock.Fixed } {
+        let reply = std.json.Value.parse(r#"{"access_token":"new","expires_in":18446744073709551615}"#)?
+        let entry = read_tokens("xai-oauth", reply, "keep", "")?
+        let .SignIn { access, refresh, expires_ms, .. } = entry else { fail std.NotFound {} }
+        assert access == "new" && refresh == "keep" && expires_ms == 31_536_000_000
+    }
+}
+
+test "an empty API key is refused" {
+    provide { std.sys.Stdio.Capture, QuietTty } {
+        for line in ["\r", "   \r"] {
+            std.sys.Stdio.Capture.feed_text(line)
+            let .Err(e) = try ask_for_key("openai") else { fail std.NotFound {} }
+            assert e.kind is .Auth && e.message.contains("No API key")
+        }
+    }
+}
+
 test "an API key is saved without being shown, and logout removes it" {
-    provide {
-        std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, QuietTty, std.sys.Clock.Fixed,
-        std.sys.Random.Fixed, std.sys.Net.Live, std.sys.Poll.Test, std.sys.Process.Test,
-        http.Client.Stub(.empty())
-    } {
+    provide { Login, http.Client.Stub(.empty()) } {
         std.sys.Env.Test.set("HOME", "/h")
         std.sys.Fs.make_dir_all("/h")?
         std.sys.Stdio.Capture.feed_text(" sk-secret \r")
@@ -70,11 +220,7 @@ test "an API key is saved without being shown, and logout removes it" {
 }
 
 test "login rejects a typo without prompting and accepts a custom provider" {
-    provide {
-        std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, QuietTty, std.sys.Clock.Fixed,
-        std.sys.Random.Fixed, std.sys.Net.Live, std.sys.Poll.Test, std.sys.Process.Test,
-        http.Client.Stub(.empty())
-    } {
+    provide { Login, http.Client.Stub(.empty()) } {
         std.sys.Env.Test.set("HOME", "/h")
         std.sys.Fs.make_dir_all("/h/.omb")?
         let provider = "local\u{1b}]0;title\u{7}"
@@ -91,6 +237,23 @@ test "login rejects a typo without prompting and accepts a custom provider" {
         assert load_saved("/h/.omb")?.get_view(provider) is .Some(.ApiKey("test-key"))
         logout(provider)?
         assert std.sys.Stdio.Capture.stderr_text()? == "API key for local: \nSaved the login for local.\nRemoved the login for local.\n"
+    }
+}
+
+priv layer SignedInClaude: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if !cmd.args.any({ arg => arg.ends_with("claude auth status") }) { fail std.sys.io(.Invalid, cmd.program) }
+        std.sys.Output { status: .Code(0), stdout: r#"{"authMethod":"claude.ai"}"#, stderr: "" }
+    }
+    ..
+}
+
+test "claude-agent uses Claude Code's sign-in without saving a credential" {
+    provide { Login, http.Client.Stub(.empty()), SignedInClaude } {
+        std.sys.Env.Test.set("HOME", "/h")
+        login("claude-agent")?
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Claude Code is signed in")
+        assert !std.sys.Fs.exists("/h/.omb/auth.json")?
     }
 }
 

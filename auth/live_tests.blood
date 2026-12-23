@@ -2,9 +2,11 @@ namespace omb.auth
 
 const HOUR_MS: i64 = 3_600_000
 
-/// An unsigned token whose claims name the account `acct-9`.
-priv fn chatgpt_token() -> str {
-    let claims = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-9"}}"#
+/// An unsigned token naming a ChatGPT account.
+priv fn chatgpt_token(account: str) -> str {
+    let claims = """
+        {"https://api.openai.com/auth":{"chatgpt_account_id":${std.json.encode(account)}}}
+        """
     "h.${std.enc.base64_str(claims, .UrlNoPad)}.s"
 }
 
@@ -22,7 +24,7 @@ test "agents asking at once refresh an expired sign-in once and save the new tok
             let dir = state_dir(.Some(home.clone()))?
             save_one(dir, "openai", .ApiKey("untouched"))?
             save_one(dir, "openai-codex", old_sign_in(now_ms()))?
-            let access = chatgpt_token()
+            let access = chatgpt_token("acct-9")
             http.ClientStubCtrl.on_post("/oauth/token", 200,
                 "{\"access_token\":\"$access\",\"refresh_token\":\"new-refresh\",\"expires_in\":864000}")
             provide { Creds.Live(env_of(home)?) } {
