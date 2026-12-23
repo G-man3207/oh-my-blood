@@ -27,14 +27,25 @@ const FADE: u64 = 160 * MS
 const WHEEL_ROWS: i64 = 3
 const MENU_ROWS: u64 = 8
 
-const COMMANDS: [(str, str); 6] = [
+const COMMANDS: [(str, str); 7] = [
     ("model", "choose a model and effort"),
     ("context", "summarize at a token count or percent (300k, 75%)"),
     ("new", "start a new session"),
     ("loop", "repeat a prompt; /loop again ends it"),
     ("login", "sign in to a provider"),
+    ("help", "show keyboard shortcuts"),
     ("quit", "leave"),
 ]
+
+priv const KEY_HELP: str = """
+    Enter sends. Shift-Enter or Alt-Enter adds a new line.
+    Up/Down browses prompt history or moves in a menu.
+    / lists commands. Tab completes one. Enter runs it.
+    PgUp/PgDn scroll. End follows new output again.
+    Ctrl-O expands or collapses tool output and thinking.
+    Esc closes the menu or stops the turn.
+    Ctrl-C clears the input. Press twice to quit.
+    """
 
 /// One falling and landing drop: glyph, plain glyph, milliseconds and strength.
 const DROP: [(str, str, u64, u8); 7] = [
@@ -511,6 +522,8 @@ priv fn App.submit(mut a: App) {
         a.notice("Loop disabled. This round is the last.")
     } else if text == "/login" {
         a.notice("Run `omb login` in a shell, then come back.")
+    } else if text == "/help" {
+        a.notice(KEY_HELP)
     } else if text == "/quit" {
         a.leave()
     } else {

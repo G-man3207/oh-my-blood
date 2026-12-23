@@ -19,7 +19,7 @@ pub struct Skill {
 
 @derive(Eq, Show)
 pub struct SlashCommand {
-    /// The file's name, or `plugin:file` when another plugin already has that one.
+    /// The file's name, or `plugin:file` when that name is taken.
     pub name: str
     pub description: str
     pub body: str
@@ -64,7 +64,7 @@ pub fn load_context(home: str, cwd: str) -> Context needs { std.sys.Fs } fails {
             let stem = file.strip_suffix(".md") catch { NotFound {} => continue }
             if read_context(commands, file)? is .Some(f) {
                 let doc = Doc.parse(f.text)
-                let taken = stem == "context" || out.commands.any({ c => c.name == stem })
+                let taken = stem == "context" || stem == "help" || out.commands.any({ c => c.name == stem })
                 out.commands.push(SlashCommand { name: if taken { "$name:$stem" } else { stem }, description: doc.field("description"), body: doc.body.clone() })
             }
         }
