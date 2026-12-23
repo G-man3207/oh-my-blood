@@ -66,6 +66,7 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 | `/context reset` | Restores the default of 80% |
 | `/new` | Starts a new session |
 | `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
+| `/loop` in a loop | Ends the loop once the current round is done |
 
 The model can read, write, edit and search files, run commands in the foreground or background, run Python and JavaScript cells that keep their state, drive a headless Chrome from them, search the web and fetch pages, ask you a question, hand work to subagents, and message your other omb agents.
 

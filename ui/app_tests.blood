@@ -186,6 +186,34 @@ test "slash commands reach the agent" {
     assert r.sent() == [omb.agent.Command.Prompt { text: "/tmp/x is missing", images: [] }]
 }
 
+test "/loop in a loop ends it after the round, and only while it runs" {
+    let r = rig(60, 24)
+    for ended_by in ["/loop", "failure", "model"] {
+        r.write("/loop fix it")
+        r.key(terminal.KEY_ENTER, 0)
+        r.say(.TurnStarted)
+        assert r.sent() == [omb.agent.Command.Loop { text: "fix it" }]
+        if ended_by == "/loop" {
+            r.write("/loop")
+            r.key(terminal.KEY_ENTER, 0)
+            assert r.sent() == [omb.agent.Command.EndLoop] && r.a.busy()
+            assert r.t.contains("Loop disabled. This round is the last.")
+        } else if ended_by == "failure" {
+            r.say(.Failed("no key"))
+        } else {
+            r.write("/model")
+            r.key(terminal.KEY_ENTER, 0)
+            r.key(terminal.KEY_ENTER, 0)
+            assert r.sent().len() == 1
+        }
+        r.write("/loop")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.sent().is_empty() && r.a.composer.input.text() == "/loop "
+        r.key('c', terminal.MOD_CTRL)
+        r.wait(1500)
+    }
+}
+
 test "a question takes a number or free text and gives the draft back" {
     let r = rig(60, 24)
     r.say(.TurnStarted)

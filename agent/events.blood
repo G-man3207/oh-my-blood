@@ -32,6 +32,8 @@ pub enum Command {
     New
     /// Repeats `text` after every finished turn, each in a fresh session, until stopped.
     Loop { text: str }
+    /// Lets the loop's current round finish and starts no other.
+    EndLoop
     Quit
     /// The agent's note to itself that a turn's task has ended; the UI never sends it.
     TurnDone

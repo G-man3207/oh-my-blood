@@ -110,7 +110,7 @@ pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
                     if !s.turn(commands, s.prompt(text, []), mut later) || !later.is_empty() { break }
                 }
             }
-            .Stop | .Answer { .. } | .TurnDone => {}
+            .Stop | .Answer { .. } | .EndLoop | .TurnDone => {}
         }
     }
 }
@@ -298,7 +298,8 @@ priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSour
                 source.cancel()
                 later.push(c.clone())
             }
-            .SetModel { .. } => later.push(c.clone())
+            // Anything in `later` ends a loop after this round.
+            .SetModel { .. } | .EndLoop => later.push(c.clone())
             .SetContext(limit) => set_context(home, limit)
         }
     }

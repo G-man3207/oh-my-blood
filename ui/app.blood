@@ -33,7 +33,7 @@ const COMMANDS: [(str, str); 6] = [
     ("model", "choose a model and effort"),
     ("context", "summarize at a token count or percent (300k, 75%)"),
     ("new", "start a new session"),
-    ("loop", "repeat a prompt until you stop it"),
+    ("loop", "repeat a prompt; /loop again ends it"),
     ("login", "sign in to a provider"),
     ("quit", "leave"),
 ]
@@ -225,6 +225,7 @@ pub fn App.on_msg(mut a: App, msg: Msg) {
         }
         .Failed { message } => {
             a.end_turn()
+            a.looping = false
             a.push(Entry { kind: .Failure, src: clean(message), at: a.now })
         }
     }
@@ -466,6 +467,8 @@ priv fn App.pick(mut a: App, what: Picking) {
 priv fn App.set_model(mut a: App, at: u64, effort: omb.llm.Effort) {
     let m = a.start.models[at].clone()
     a.out.push(.SetModel { provider: m.provider, id: m.id, effort })
+    // The agent ends a loop to switch models.
+    a.looping = false
     a.pick(.Nothing)
 }
 
@@ -485,7 +488,7 @@ priv fn App.submit(mut a: App) {
         a.composer.set("")
         return a.answer(text)
     }
-    if text == "/loop" {
+    if text == "/loop" && !a.looping {
         a.composer.set("/loop ")
         return a.refresh()
     }
@@ -503,6 +506,10 @@ priv fn App.submit(mut a: App) {
         a.start.used = 0
         a.looping = false
         a.out.push(.New)
+    } else if text == "/loop" {
+        a.looping = false
+        a.out.push(.EndLoop)
+        a.notice("Loop disabled. This round is the last.")
     } else if text == "/login" {
         a.notice("Run `omb login` in a shell, then come back.")
     } else if text == "/quit" {

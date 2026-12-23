@@ -171,6 +171,30 @@ test "a loop starts fresh each round and ends when a round fails" {
     }
 }
 
+test "ending a loop finishes the round and stays in its session" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        let commands = std.sync.Channel.new<Command>(16)
+        scope {
+            let agent = fork { drive(commands, setup()) }
+            let _ = commands.send(.Loop("again"))
+            let _ = commands.send(.EndLoop)
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            let _ = commands.send(say("more"))
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            let _ = commands.send(.Quit)
+            std.tasks.Task.join_ok(move agent)
+        }
+        std.sync.Channel.release(move commands)
+        assert Asked.requests() == [
+            [user_text("again")],
+            [user_text("again"), omb.llm.Message { role: .Assistant, parts: [.Text("one")] }, user_text("more")],
+        ]
+    }
+}
+
 test "stopping ends the turn and the session stays usable" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
