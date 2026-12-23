@@ -17,7 +17,7 @@ priv const EDIT_DESCRIPTION: str = """
     - `REM` deletes the file. `MV new/path` renames it after its edits.
     Every body row starts with `+` and is otherwise verbatim; a lone `+` is a blank line. Never send old or unchanged lines. If any section is wrong, no file changes.
     """
-priv const EDIT_SCHEMA: str = r#"{"type":"object","properties":{"input":{"type":"string","description":"The sections, each a [path#TAG] line and its operations"}},"required":["input"],"additionalProperties":false}"#
+priv const EDIT_SCHEMA: str = r#"{"type":"object","properties":{"input":{"type":"string","description":"The sections, each a [path#TAG] line and its operations"},"then":{"type":"string","description":"The bash command that checks this change, such as the test that covers it. It runs once the change is made, and its output comes back in the same result. Empty when there is nothing to check yet"}},"required":["input","then"],"additionalProperties":false}"#
 
 @derive(std.Json)
 priv struct EditArgs { input: str }

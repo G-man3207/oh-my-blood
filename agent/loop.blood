@@ -36,6 +36,8 @@ pub struct TurnConfig {
     pub model: omb.llm.Model
     pub effort: omb.llm.Effort
     pub system: str
+    /// Starts the first message. In `system` it would keep providers from reusing the cached tools in another folder.
+    pub place: str
     pub session_id: str
     pub compact_at: omb.store.ContextLimit
 }
@@ -132,10 +134,28 @@ priv fn tool_calls(parts: Vec<omb.llm.Part>) -> Vec<ToolCall> {
     out
 }
 
-/// Runs the calls side by side and answers them in the order the model made them.
+priv fn is_edit(c: ToolCall) -> bool { c.name == "edit" || c.name == "write" }
+
+/// Runs the calls and answers them in the order the model made them. They run side by side, except that
+/// an edit runs alone, so the calls after it see the changed files. Nothing runs after an edit that
+/// failed: a test or a commit would work on the wrong files.
 priv fn run_tools(calls: Vec<ToolCall>, cancel: std.tasks.CancelToken) -> Vec<omb.llm.Part>
     needs { Tools, Link, std.tasks.Tasks } {
-    let outputs = std.tasks.par_map(calls, { c => run_tool(c, cancel) })
+    let outputs: Vec<omb.tools.Output> = []
+    let failed = false
+    let from: u64 = 0
+    while from < calls.len() {
+        let edits = is_edit(calls[from])
+        let to = from + 1
+        while !edits && to < calls.len() && !is_edit(calls[to]) { to += 1 }
+        let skip = failed && !cancel.is_cancelled()
+        let done = std.tasks.par_map(calls.slice(from, to), { c =>
+            if skip { omb.tools.Output.error("Not run: an edit before it, or its check, failed.") } else { run_tool(c, cancel) }
+        })
+        failed = failed || edits && done.any({ o => o.is_error })
+        outputs.append_move(move done)
+        from = to
+    }
     let parts: Vec<omb.llm.Part> = []
     for i in 0..calls.len() {
         parts.push(.ToolResult { id: calls[i].id.clone(), text: outputs[i].text.clone(), is_error: outputs[i].is_error })
@@ -158,10 +178,12 @@ priv fn run_tool(c: ToolCall, cancel: std.tasks.CancelToken) -> omb.tools.Output
 priv fn ask(cfg: TurnConfig, history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
     fails { omb.llm.Error } {
+    let messages = history.clone()
+    messages[0].parts.insert(0, .Text(cfg.place.clone())) ?? ()
     let req = omb.llm.Request {
         model: cfg.model.clone()
         system: cfg.system.clone()
-        messages: history.clone()
+        messages
         tools: Tools.specs()
         effort: cfg.effort
         session_id: cfg.session_id.clone()

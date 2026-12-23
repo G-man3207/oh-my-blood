@@ -2,7 +2,7 @@
 namespace omb.tools
 
 priv const WRITE_DESCRIPTION: str = "Creates a file, or replaces all of it, making missing parent folders. Returns the `[path#TAG]` that `edit` needs. Change part of an existing file with `edit` instead."
-priv const WRITE_SCHEMA: str = r#"{"type":"object","properties":{"path":{"type":"string","description":"Relative to the working directory, or absolute"},"content":{"type":"string","description":"The whole text of the file"}},"required":["path","content"],"additionalProperties":false}"#
+priv const WRITE_SCHEMA: str = r#"{"type":"object","properties":{"path":{"type":"string","description":"Relative to the working directory, or absolute"},"content":{"type":"string","description":"The whole text of the file"},"then":{"type":"string","description":"The bash command that checks this change, such as the test that covers it. It runs once the change is made, and its output comes back in the same result. Empty when there is nothing to check yet"}},"required":["path","content","then"],"additionalProperties":false}"#
 
 @derive(std.Json)
 priv struct WriteArgs { path: str, content: str }

@@ -29,6 +29,6 @@ test "a subagent starts fresh, reports back and stays out of the session" {
 }
 
 test "nearer instruction files come last and plugin text is included" {
-    let p = system_prompt(PromptInput { cwd: "/w", os: "linux", files: [("/AGENTS.md", "far"), ("/w/AGENTS.md", "near")], skills: [], plugins: ["be lazy"] })
+    let p = system_prompt(PromptInput { files: [("/AGENTS.md", "far"), ("/w/AGENTS.md", "near")], skills: [], plugins: ["be lazy"] })
     assert p.find("far")? < p.find("near")? && p.contains("be lazy")
 }

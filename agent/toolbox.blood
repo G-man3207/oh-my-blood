@@ -25,7 +25,7 @@ pub layer Tools.Live(cwd: str): Tools
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if Shared.with_mutex(snaps, { mut s => omb.tools.run_file_tool(name, args, cwd, mut s) }) is .Some(o) { return o.clone() }
+        if Shared.with_mutex(snaps, { mut s => omb.tools.run_file_tool(name, args, cwd, mut s) }) is .Some(o) { return run_then(id, args, o, cwd, cancel) }
         if run_process(id, name, args, cwd, cancel) is .Some(o) { return o.clone() }
         if omb.tools.run_web_tool(name, args, cancel) is .Some(o) { return o.clone() }
         if name != "ask" { return omb.tools.Output.error("There is no tool called $name.") }
@@ -37,6 +37,19 @@ pub layer Tools.Live(cwd: str): Tools
             .None => omb.tools.Output.error("The user stopped the turn without answering.")
         }
     }
+}
+
+/// What `edit` and `write` take besides the change itself.
+@derive(std.Json)
+priv struct ThenArgs { then: str = "" }
+
+/// Adds the output of the command in `then`, which saves the model a request for every checked edit.
+priv fn run_then(id: str, args: str, changed: omb.tools.Output, cwd: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
+    needs { Link, omb.tools.Jobs, std.tasks.Tasks } {
+    let command = ((try std.json.decode<ThenArgs>(args)).ok() ?? ThenArgs {}).then
+    if changed.is_error || command.trim().is_empty() { return changed.clone() }
+    let .Some(ran) = run_process(id, "bash", std.json.encode(omb.tools.BashArgs { command: command.clone() }), cwd, cancel) else { return changed.clone() }
+    omb.tools.Output { text: "${changed.text.trim_end()}\n$$ $command\n${ran.text}", is_error: ran.is_error, diff: changed.diff.clone() }
 }
 
 /// Runs a process tool and shows its output as it arrives.

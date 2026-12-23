@@ -6,7 +6,7 @@ service Asked { fn requests() -> Vec<Vec<omb.llm.Message>>; }
 layer Script(replies: Vec<str>): omb.llm.Llm, Asked needs { std.tasks.Tasks } {
     let asked: Shared<Mutex<Vec<Vec<omb.llm.Message>>>> = Shared.new_mutex<Vec<Vec<omb.llm.Message>>>([])
     fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
-        let i = Shared.with_mutex(asked, { mut a => { a.push(req.messages.clone()); a.len() - 1 } })
+        let i = Shared.with_mutex(asked, { mut a => { a.push(after_place(req)); a.len() - 1 } })
         if i >= replies.len() { fail omb.llm.Error { kind: .Auth, message: "no key" } }
         if replies[i] == "hang" {
             // Only a stop ends this one.

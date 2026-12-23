@@ -15,6 +15,8 @@ service Probe {
     fn requests() -> Vec<Vec<omb.llm.Message>>;
     fn recorded() -> u64;
     fn events() -> Vec<Event>;
+    /// Names of the tools in the order they finished.
+    fn finished() -> Vec<str>;
 }
 
 /// A model that follows a script, and tools that echo their name. The tool `stop` cancels the turn.
@@ -23,9 +25,10 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
     let asked: std.sync.Shared<std.sync.Mutex<Vec<Vec<omb.llm.Message>>>> = std.sync.Shared.new_mutex<Vec<Vec<omb.llm.Message>>>([])
     let saved: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     let seen: std.sync.Shared<std.sync.Mutex<Vec<Event>>> = std.sync.Shared.new_mutex<Vec<Event>>([])
+    let ran: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
 
     fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
-        std.sync.Shared.with_mutex(asked, { mut a => a.push(req.messages.clone()) })
+        std.sync.Shared.with_mutex(asked, { mut a => a.push(after_place(req)) })
         let i = std.sync.Shared.with_mutex(at, { mut n => { n += 1; n - 1 } })
         match script[i] {
             .Say(text) => {
@@ -44,7 +47,10 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
         if name == "stop" { cancel.cancel() }
-        omb.tools.Output.ok("ran $name")
+        // Slow enough for a call that wrongly ran beside it to finish first.
+        if name == "write" { let _ = cancel.wait_timeout(50_000_000) }
+        std.sync.Shared.with_mutex(ran, { mut r => r.push(name.clone()) })
+        if name == "edit" { omb.tools.Output.error("no such line") } else { omb.tools.Output.ok("ran $name") }
     }
 
     fn emit(move e: Event) { std.sync.Shared.with_mutex(seen, { mut s => s.push(e.clone()) }) }
@@ -56,6 +62,15 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
     fn requests() -> Vec<Vec<omb.llm.Message>> { std.sync.Shared.with_mutex(asked, { a => a.clone() }) }
     fn recorded() -> u64 { std.sync.Shared.with_mutex(saved, { n => n }) }
     fn events() -> Vec<Event> { std.sync.Shared.with_mutex(seen, { s => s.clone() }) }
+    fn finished() -> Vec<str> { std.sync.Shared.with_mutex(ran, { r => r.clone() }) }
+}
+
+/// The conversation in a request, without the place that has to open it.
+fn after_place(req: omb.llm.Request) -> Vec<omb.llm.Message> {
+    let messages = req.messages.clone()
+    let place = messages[0].parts.remove(0) ?? omb.llm.Part.Text("")
+    assert place == .Text("In /w. ")
+    messages
 }
 
 fn calls_of(names: Vec<str>) -> Vec<omb.llm.Part> {
@@ -69,6 +84,7 @@ fn test_config() -> TurnConfig {
         model: omb.llm.Model { provider: "p", id: "m", name: "M", api: .Anthropic, base_url: "", context_window: 1000, max_tokens: 100 }
         effort: .Off
         system: ""
+        place: "In /w. "
         session_id: "s"
         compact_at: .Percent(80)
     }
@@ -107,6 +123,18 @@ test "tool results go back to the model in the order it called them" {
         assert history.len() == 4 && history[3].text() == "done"
         assert Probe.recorded() == 3
         assert Probe.events().contains(.Delta(.Text("done")))
+    }
+}
+
+test "calls after an edit wait for it, and are skipped when it fails" {
+    provide { std.tasks.PoolTasks, Fake([.Call(["a", "write", "b"]), .Call(["edit", "c"]), .Say("done")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move source)
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
+        assert Probe.finished() == ["a", "write", "b", "edit"]
+        assert results(history[4]) == ["id-edit: no such line", "id-c: Not run: an edit before it, or its check, failed."]
     }
 }
 

@@ -99,6 +99,7 @@ priv fn Entry.tool_row(mut e: Entry, f: Format) {
         result.put("+$added", Ink { hue: .Added })
         result.put(" ", Ink { hue: .Faint })
         result.put("-$removed", Ink { hue: .Removed })
+        if e.failed { result.put(" check failed", Ink { hue: .Red }) }
     } else {
         result.put(e.short_result(), Ink { hue: if e.failed { .Red } else { .Faint } })
     }
