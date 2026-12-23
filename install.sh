@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs or updates omb: curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh
+# Installs or updates omb. See the README for how to verify this script before running it.
 # OMB_INSTALL_DIR chooses the folder (default ~/.local/bin), OMB_VERSION a release such as v0.1.0.
 set -eu
 
@@ -29,7 +29,7 @@ main() {
 
   archive="omb-$build.tar.gz"
   for file in "$archive" SHA256SUMS; do
-    curl -fsSL --proto '=https' "$from/$file" -o "$tmp/$file" || die "can't download $from/$file"
+    curl -qfsSL --proto '=https' --proto-redir '=https' "$from/$file" -o "$tmp/$file" || die "can't download $from/$file"
   done
   cd "$tmp"
   grep " $archive\$" SHA256SUMS > sum || die "$archive isn't listed in SHA256SUMS"

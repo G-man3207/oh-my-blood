@@ -10,7 +10,8 @@ fn stage(dir: str, version: str) -> Stage needs { std.sys.Fs, std.sys.Process } 
     std.sys.Fs.make_dir_all(tags)?
     std.sys.Fs.make_dir_all(bin)?
     std.sys.write_text(std.path.join(tags, "v$version"), "")?
-    std.sys.write_text(std.path.join(dir, "install.sh"), r#"printf new > "$OMB_INSTALL_DIR/omb""#)?
+    let installer = r#"printf new > "$OMB_INSTALL_DIR/omb""#
+    std.sys.write_text(std.path.join(dir, "install.sh"), installer)?
     let omb = std.path.join(bin, "omb")
     std.sys.write_text(omb, "old")?
     let runnable = std.sys.command("chmod")
@@ -19,7 +20,12 @@ fn stage(dir: str, version: str) -> Stage needs { std.sys.Fs, std.sys.Process } 
     let _ = std.sys.Process.run(runnable)?
     Stage {
         home: dir.clone()
-        from: Source { latest: "file://$tags/v$version", installer: "file://$dir/install.sh" }
+        from: Source {
+            latest: "file://$tags/v$version"
+            installer: "file://$dir/install.sh"
+            sha256: std.enc.hex_32(std.crypto.sha256(installer))
+            protocol: "file"
+        }
         omb
     }
 }
@@ -42,7 +48,8 @@ test "a new version is announced, or installed, once a day" {
         assert told == .Some("omb 99.0.0 is available. Run `omb update` to install it.")
         assert std.sys.Fs.read_text(s.omb)? == "old"
         // Later the same day nothing is asked again, so the server may be gone.
-        let gone = Source { latest: "file:///nowhere/v100.0.0", installer: "file:///nowhere" }
+        let gone = s.from.clone()
+        gone.latest = "file:///nowhere/v100.0.0"
         assert update_in_background(gone, s.home, s.omb, true, over.token())? == told
         assert std.sys.Fs.read_text(s.omb)? == "old"
 
@@ -73,6 +80,57 @@ test "omb update installs next to the program itself, and leaves a source folder
         std.sys.Fs.remove(source)?
         assert update(s.from, s.home, s.omb)? == "Updated omb from $VERSION to 99.0.0."
         assert std.sys.Fs.read_text(s.omb)? == "new"
+    }
+}
+
+test "the install instructions and the updater pin the same installer" {
+    provide { std.sys.Host } {
+        let source = official()
+        let readme = std.sys.Fs.read_text("README.md")?
+        assert readme.contains(source.installer) && readme.contains(source.sha256)
+        assert source.sha256 == std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("install.sh")?))
+    }
+}
+
+test "manual and automatic updates leave omb alone if the installer changed" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = stage(t.path(), "99.0.0")?
+        std.sys.write_text(t.join("install.sh")?, r#"printf changed > "$OMB_INSTALL_DIR/omb""#)?
+        let refused = try { update(s.from, s.home, s.omb)? } catch {
+            Refused { message } => message.clone()
+            _ => ?
+        }
+        assert refused.contains("installer checksum") && std.sys.Fs.read_text(s.omb)? == "old"
+
+        std.sys.Fs.remove(latest_file(s.home)?)?
+        let over = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move over)
+        let news = update_in_background(s.from, s.home, s.omb, true, over.token())?
+        assert news == .Some("omb 99.0.0 is available, but it couldn't install itself. Run `omb update` to see why.")
+        assert std.sys.Fs.read_text(s.omb)? == "old"
+    }
+}
+
+test "the updater refuses an HTTP redirect even if curl wrote a valid installer" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = stage(t.path(), "99.0.0")?
+        // Simulate a redirect after writing the local fixture, without contacting a server.
+        let redirect = r#"curl() {
+  command curl "$@" || return 1
+  case " $* " in
+    *' --proto-redir =https '*) echo 'HTTP redirect refused' >&2; return 1 ;;
+  esac
+}
+"#
+        let cmd = s.from.install(s.omb)
+        cmd.args[1] = "$redirect${cmd.args[1]}"
+        let out = std.sys.Process.run_status(cmd)?
+        assert out.status != .Code(0) && out.stderr.contains("HTTP redirect refused")
+        assert std.sys.Fs.read_text(s.omb)? == "old"
     }
 }
 
