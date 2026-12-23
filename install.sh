@@ -17,6 +17,11 @@ main() {
   from="$releases/latest/download"
   [ -z "${OMB_VERSION:-}" ] || from="$releases/download/$OMB_VERSION"
   dir="${OMB_INSTALL_DIR:-$HOME/.local/bin}"
+  # Resolve the destination before changing to the temporary folder.
+  case "$dir" in
+    /*) ;;
+    *) dir="$PWD/${dir#./}" ;;
+  esac
   tmp="$(mktemp -d)"
   # Its own name, because two omb windows may update at the same time.
   new="$dir/.omb.new.$$"
