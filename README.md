@@ -8,22 +8,12 @@ A minimal coding agent for the terminal, written in [Blood](https://blood-lang.o
 ## Install
 
 ```sh
-(
-  set -e
-  installer=$(mktemp)
-  trap 'rm -f "$installer"' EXIT
-  url=https://raw.githubusercontent.com/G-man3207/oh-my-blood/256a0cceb740584a593115db130985a3d9a849ad/install.sh
-  sha=bd6b094baf0a8289d276c4e105ca50552f73086434ddb2a664afc1d0b407f98f
-  curl -qfsSL --proto '=https' --proto-redir '=https' "$url" -o "$installer"
-  if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$installer"); else sum=$(shasum -a 256 < "$installer"); fi
-  [ "${sum%% *}" = "$sha" ] || { echo 'Installer checksum mismatch' >&2; exit 1; }
-  sh "$installer"
-)
+curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh
 ```
 
-This command, `omb update` and automatic updates download the installer from a fixed commit over HTTPS and check its SHA-256 before running it. The installer checks the newest release against its published checksum, then puts one 6.6 MB file in `~/.local/bin`. Delete it to uninstall. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
+One 6.6 MB file goes to `~/.local/bin`, after its checksum is verified. `omb update` installs the newest version, and deleting the file uninstalls it. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
 
-To install elsewhere, replace `sh "$installer"` with `OMB_INSTALL_DIR=./tools sh "$installer"` to install `./tools/omb` relative to your current folder.
+To install elsewhere, set `OMB_INSTALL_DIR` on `sh`. For example, replace `| sh` above with `| OMB_INSTALL_DIR=./tools sh` to install `./tools/omb` relative to your current folder.
 
 ## Small and fast
 
@@ -145,6 +135,8 @@ For Grok, set `model` to `xai/grok-4.7` for an API key or `xai-oauth/grok-4.7` f
 omb checks the last usage the provider reported before sending the next prompt or tool results. The limit triggers a summary, not a hard cap. If the conversation no longer fits, for example after switching to a smaller model, omb summarizes it in pieces. If the provider refuses a request for its size, omb summarizes and tries once more.
 
 `update` is what to do about new versions: `Notify` tells you, `Auto` installs them in the background for the next start, and `Off` never looks. omb asks GitHub at most once a day.
+
+`omb update` and automatic updates check the installer before running it. To do the same on a first install, download `install.sh` from the URL in [update.blood](update.blood) and compare its SHA-256 with the one listed there before running it.
 
 `api` is `Completions`, `Responses` or `Anthropic`. The key for `my-server` is `MY_SERVER_API_KEY`, or `omb login my-server`.
 

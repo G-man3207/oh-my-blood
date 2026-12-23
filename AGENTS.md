@@ -8,7 +8,7 @@ A minimal terminal coding agent written in [Blood](https://github.com/anomalyco/
 - `blood check && blood lint && blood build omb.main -o ./omb`: once, before you call work done.
 - `python3 bench/run.py ./omb "$(which omp)" > bench/results.json && python3 bench/chart.py < bench/results.json > bench/results.svg`: refreshes the README's numbers.
 - `bench/tasks.py`: has both agents do real work with a real model and counts tokens. It costs a few dollars, so ask first.
-- To release, set the version in `package.blood` and `main.blood`, then push a `v` tag. GitHub builds, tests and publishes it, and every installed omb finds it within a day. Keep `install.sh` on `main` working for older versions. To change the installer used by new versions, pin its full commit ID and SHA-256 in `update.blood` and the README after committing it. Keep that commit in the history of `main`.
+- To release, set the version in `package.blood` and `main.blood`, then push a `v` tag. GitHub builds, tests and publishes it, and every installed omb finds it within a day. Keep `install.sh` on `main` working for first installs and older versions. To change the installer used for updates, pin its full commit ID and SHA-256 in `update.blood` after committing it. Keep that commit in the history of `main`.
 - `blood guide list`, `blood show SYM`, `blood map --sig 'http.*'`: look up the language and packages instead of guessing.
 
 The compiler version is pinned in `package.blood`. Blood has no backward compatibility yet: change the pin on purpose, then run `blood pkg update`.
@@ -31,6 +31,7 @@ Minimal is the point. Leave out MCP, language servers, debuggers, memory, voice,
 
 ## Rules
 
+- Never change the install command in `README.md` or on ohmyblood.com. The site displays and copies the README's `curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh` line. Keep it one line that anyone can copy and paste.
 - Anything outside the program goes through a service in `needs`, so tests can replace it. Tests never touch the network or the real home folder.
 - Use Blood's packages before writing your own: `http`, `tui`, `md`, `syntax`, `fuzzy`, `regex`.
 - Never log, print or store an API key or token outside `~/.omb/auth.json`, which is readable only by its owner.

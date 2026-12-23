@@ -83,11 +83,16 @@ test "omb update installs next to the program itself, and leaves a source folder
     }
 }
 
-test "the install instructions and the updater pin the same installer" {
+test "the README and website share the original one-line install command" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        assert readme.contains("## Install\n\n```sh\ncurl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.sh | sh\n```")
+    }
+}
+
+test "the updater pins the checksum of install.sh" {
     provide { std.sys.Host } {
         let source = official()
-        let readme = std.sys.Fs.read_text("README.md")?
-        assert readme.contains(source.installer) && readme.contains(source.sha256)
         assert source.sha256 == std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("install.sh")?))
     }
 }

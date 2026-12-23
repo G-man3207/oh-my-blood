@@ -98,8 +98,8 @@ h1 svg {
 }
 
 .command code {
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
+	overflow-x: auto;
+	white-space: nowrap;
 }
 
 code,
