@@ -50,6 +50,8 @@ omb                      # start in this folder
 omb resume               # go on with this folder's last session
 ```
 
+`omb resume` keeps the session's model and effort. If that model is no longer available, omb tells you and uses the model and effort from your settings.
+
 An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 
 `claude-agent` needs [Claude Code](https://code.claude.com) installed. omb starts it to reach the model and does the rest itself, with its own tools; your Claude Code settings, hooks and MCP servers are not loaded. You sign in through Claude Code, and omb never sees that login. Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) let you use your plan in Claude Code but restrict what other apps may do with it, and they can change. An API key is the safe choice if that matters to you. While it runs, Claude Code adds about 190 MB of memory to omb's own.
