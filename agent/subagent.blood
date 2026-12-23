@@ -47,7 +47,7 @@ priv layer Link.Quiet(call_id: str): Link needs { Link, omb.tools.Jobs } {
     fn emit(move e: Event) {
         match e {
             .ToolStarted { name, args, .. } => Link.emit(.ToolProgress { id: call_id.clone(), text: "$name $args\n" })
-            .Notice(text) => Link.emit(.ToolProgress { id: call_id.clone(), text: "$text\n" })
+            .Notice(text) | .Retrying(text) => Link.emit(.ToolProgress { id: call_id.clone(), text: "$text\n" })
             _ => {}
         }
     }

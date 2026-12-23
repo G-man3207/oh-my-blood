@@ -6,6 +6,8 @@ namespace omb.agent
 pub enum Event {
     TurnStarted
     Delta { delta: omb.llm.Delta }
+    /// The next attempt starts a fresh reply in the same turn.
+    Retrying { text: str }
     ToolStarted { id: str, name: str, args: str }
     /// Output of a tool that is still running.
     ToolProgress { id: str, text: str }

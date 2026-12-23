@@ -71,6 +71,8 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 | `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
 | `/loop` in a loop | Ends the loop once the current round is done |
 
+If the connection drops mid-reply, omb shows the new answer below the retry notice. Only the completed reply is saved.
+
 You can send a prompt right after Esc or `/new`. It runs as soon as the old turn stops, in the same session after Esc or a fresh one after `/new`.
 
 `/new` and the start of each `/loop` round stop the previous session's background jobs. Their results won't start a turn in the new session.
