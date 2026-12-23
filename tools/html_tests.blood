@@ -88,6 +88,8 @@ test "text in scripts, styles, navigation and hidden parts never shows" {
         "<script>X</script>", "<SCRIPT type=module>'</p>X'</Script >", "<style>X</style>", "<script>X", "<nav><ul><li>X</ul></nav>",
         "<noscript><p>X</p></noscript>", "<template><p>X</p></template>", "<svg><path/><text>X</text></svg>", "<!-- <p>X</p> -->",
         "<div role=navigation>X</div>", "<div aria-hidden='true'><div>X</div>X</div>", "<p style='color:red; DISPLAY : none'>X</p>",
+        "<div role='Navigation'>X</div>", "<img aria-hidden=TRUE alt='X'>",
+        "<p style='display:\tnone'>X</p>", "<div style='Visibility\r\n:\u{c}HiDdEn'>X</div>",
         "<span hidden><span>X</span>X</span>", "<textarea>X</textarea>", "<p title='>'><img alt='' src='X'></p>",
     ]
     for h in hidden {
@@ -95,6 +97,7 @@ test "text in scripts, styles, navigation and hidden parts never shows" {
     }
     assert markdown("<p>a</p><nav>X</nav><p>b</p>") == "a\n\nb"
     assert markdown("<p hidden>X<div>b</div>") == "b"
+    assert markdown("<p aria-hidden='False' role=main style='display:\tblock; visibility:\nvisible'>shown</p>") == "shown"
 }
 
 test "raw text ends only at a complete tag name" {

@@ -307,10 +307,10 @@ priv fn set_attribute(mut tag: HtmlTag, name: str, move value: str) {
         "alt" => { tag.alt = decode_entities(value) }
         "start" => { tag.start = value }
         "hidden" => { tag.hidden = true }
-        "aria-hidden" => if value == "true" { tag.hidden = true }
-        "role" => if value == "navigation" { tag.hidden = true }
+        "aria-hidden" => if std.text.eq_ignore_ascii_case(value, "true") { tag.hidden = true }
+        "role" => if std.text.eq_ignore_ascii_case(value, "navigation") { tag.hidden = true }
         "style" => {
-            let css = std.text.ascii_lower_str(value).replace(" ", "")
+            let css = std.text.ascii_lower_str(std.text.join(value.split_whitespace(), ""))
             if css.contains("display:none") || css.contains("visibility:hidden") { tag.hidden = true }
         }
         _ => {}
