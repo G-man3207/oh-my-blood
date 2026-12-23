@@ -61,7 +61,7 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 | Esc | Stops the turn |
 | Ctrl-O | Expands or collapses tool output and thinking |
 | Ctrl-C twice, `/quit` | Quits |
-| `/model` | Chooses the model and effort |
+| `/model` | Chooses the model and effort. In a loop, the change takes effect next round |
 | `/context` | Shows usage and when omb will summarize the conversation |
 | `/context 300k`, `/context 400000`, `/context 75%` | Sets one limit for all models and providers |
 | `/context reset` | Restores the default of 80% |

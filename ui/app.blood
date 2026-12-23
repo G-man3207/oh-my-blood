@@ -467,8 +467,6 @@ priv fn App.pick(mut a: App, what: Picking) {
 priv fn App.set_model(mut a: App, at: u64, effort: omb.llm.Effort) {
     let m = a.start.models[at].clone()
     a.out.push(.SetModel { provider: m.provider, id: m.id, effort })
-    // The agent ends a loop to switch models.
-    a.looping = false
     a.pick(.Nothing)
 }
 

@@ -1,12 +1,15 @@
 namespace omb.agent
 
-service Asked { fn requests() -> Vec<Vec<omb.llm.Message>>; }
+service Asked {
+    fn requests() -> Vec<Vec<omb.llm.Message>>;
+    fn providers() -> Vec<str>;
+}
 
 /// A model that answers "one", "two" and so on, then refuses the key.
 layer Script(replies: Vec<str>): omb.llm.Llm, Asked needs { std.tasks.Tasks } {
-    let asked: Shared<Mutex<Vec<Vec<omb.llm.Message>>>> = Shared.new_mutex<Vec<Vec<omb.llm.Message>>>([])
+    let asked: Shared<Mutex<Vec<omb.llm.Request>>> = Shared.new_mutex<Vec<omb.llm.Request>>([])
     fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
-        let i = Shared.with_mutex(asked, { mut a => { a.push(after_place(req)); a.len() - 1 } })
+        let i = Shared.with_mutex(asked, { mut a => { a.push(req.clone()); a.len() - 1 } })
         if i >= replies.len() { fail omb.llm.Error { kind: .Auth, message: "no key" } }
         if replies[i] == "hang" {
             // Only a stop ends this one.
@@ -15,7 +18,8 @@ layer Script(replies: Vec<str>): omb.llm.Llm, Asked needs { std.tasks.Tasks } {
         }
         omb.llm.Reply { parts: [.Text(replies[i].clone())], usage: omb.llm.Usage { input: 5 }, stop: .End }
     }
-    fn requests() -> Vec<Vec<omb.llm.Message>> { Shared.with_mutex(asked, { a => a.clone() }) }
+    fn requests() -> Vec<Vec<omb.llm.Message>> { Shared.with_mutex(asked, { a => [after_place(r) for r in a] }) }
+    fn providers() -> Vec<str> { Shared.with_mutex(asked, { a => [r.model.provider.clone() for r in a] }) }
 }
 
 layer NoTools: Tools {
@@ -202,22 +206,24 @@ test "a failed turn keeps the prompt and lets the user go on" {
     }
 }
 
-test "a loop starts fresh each round and ends when a round fails" {
+test "a loop starts fresh each round, switches models and ends when a round fails" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
         Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let commands = std.sync.Channel.new<Command>(16)
+        // Queue the switch before the first turn can send TurnDone.
+        let _ = commands.send(.Loop("again"))
+        let _ = commands.send(.SetModel { provider: "other", id: "m", effort: .Off })
         scope {
             let agent = fork { drive(commands, setup()) }
-            let _ = commands.send(.Loop("again"))
             while !(Watch.next() is .Failed { .. }) {}
             let _ = commands.send(.Quit)
             std.tasks.Task.join_ok(move agent)
         }
         std.sync.Channel.release(move commands)
         let asked = Asked.requests()
-        assert asked.len() == 3
+        assert Asked.providers() == ["p", "other", "other"]
         for a in asked { assert a == [user_text("again")] }
     }
 }
@@ -228,17 +234,19 @@ test "ending a loop finishes the round and stays in its session" {
         Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let commands = std.sync.Channel.new<Command>(16)
+        let _ = commands.send(.Loop("again"))
+        let _ = commands.send(.SetModel { provider: "other", id: "m", effort: .Off })
+        let _ = commands.send(.EndLoop)
         scope {
             let agent = fork { drive(commands, setup()) }
-            let _ = commands.send(.Loop("again"))
-            let _ = commands.send(.EndLoop)
-            while !(Watch.next() is .TurnEnded { .. }) {}
+            while !(Watch.next() is .ModelChanged { .. }) {}
             let _ = commands.send(say("more"))
             while !(Watch.next() is .TurnEnded { .. }) {}
             let _ = commands.send(.Quit)
             std.tasks.Task.join_ok(move agent)
         }
         std.sync.Channel.release(move commands)
+        assert Asked.providers() == ["p", "other"]
         assert Asked.requests() == [
             [user_text("again")],
             [user_text("again"), omb.llm.Message { role: .Assistant, parts: [.Text("one")] }, user_text("more")],

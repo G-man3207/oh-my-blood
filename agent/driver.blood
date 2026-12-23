@@ -105,9 +105,10 @@ pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
                 let _ = s.turn(commands, s.prompt(text, images), mut later)
             }
             .Loop(text) => {
-                loop {
-                    s.start_over()
-                    if !s.turn(commands, s.prompt(text, []), mut later) || !later.is_empty() { break }
+                s.start_over()
+                // Queue the next round behind any model changes, but never behind a stop.
+                if s.turn(commands, s.prompt(text, []), mut later) && later.all({ c => c is .SetModel { .. } }) {
+                    later.push(move next)
                 }
             }
             .Stop | .Answer { .. } | .EndLoop | .TurnDone => {}
@@ -185,9 +186,10 @@ priv fn Setup.set_model(mut s: Setup, provider: str, id: str, effort: omb.llm.Ef
         omb.store.save_setting(s.home, "model", "$provider/$id")?
         omb.store.save_setting(s.home, "effort", effort)?
     } catch {
-        omb.store.NoMatch { .. } => Display.show(.Failed("There is no model called $provider/$id."))
-        omb.store.BadFile { path, line, reason } => Display.show(.Failed("The model is set for this session only. $path:$line: $reason"))
-        std.sys.IoError { path, kind } => Display.show(.Failed("The model is set for this session only. Can't write $path: $kind"))
+        // A settings error isn't a failed turn, which would tell the UI the loop ended.
+        omb.store.NoMatch { .. } => Display.show(.Notice("There is no model called $provider/$id."))
+        omb.store.BadFile { path, line, reason } => Display.show(.Notice("The model is set for this session only. $path:$line: $reason"))
+        std.sys.IoError { path, kind } => Display.show(.Notice("The model is set for this session only. Can't write $path: $kind"))
     }
 }
 
@@ -288,7 +290,6 @@ priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSour
         note_prompt(c)
         match c {
             .TurnDone => return
-            .Stop => source.cancel()
             .Prompt { .. } if source.is_cancelled() => later.push(c.clone())
             .Prompt { text, images } => {
                 let m = user_text(text)
@@ -296,11 +297,10 @@ priv fn listen(commands: std.sync.Channel<Command>, source: std.tasks.CancelSour
                 Desk.steer(m)
             }
             .Answer { id, text } => Desk.answer(id, text)
-            .Quit | .New | .Loop { .. } => {
+            .Stop | .Quit | .New | .Loop { .. } => {
                 source.cancel()
                 later.push(c.clone())
             }
-            // Anything in `later` ends a loop after this round.
             .SetModel { .. } | .EndLoop => later.push(c.clone())
             .SetContext(limit) => set_context(home, limit)
         }
