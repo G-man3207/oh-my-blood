@@ -12,8 +12,8 @@ const USAGE: str = """
     omb update              install the newest version
     omb --version           show the version
 
-    Providers: openai-codex (ChatGPT), xai-oauth (Grok), claude-agent (your Claude plan, through
-    your own Claude Code), anthropic, openai, zai, or one from ~/.omb/settings.json.
+    Plans: openai-codex (ChatGPT), xai-oauth (Grok), claude-agent (through your own Claude Code).
+    API keys: anthropic, openai, xai, zai, or a provider from ~/.omb/settings.json.
     """
 
 /// How long a command may hold up the conversation before it moves to the background.
