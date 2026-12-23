@@ -77,13 +77,17 @@ fn play(lines: Vec<Command>) -> Vec<Event>
     seen
 }
 
-shareable service Watch { fn next() -> Event; }
+shareable service Watch {
+    fn next() -> Event;
+    fn next_within(ns: u64) -> Option<Event>;
+}
 
 layer Display.Kept: Display, Watch {
     let events: std.sync.Channel<Event> = std.sync.Channel.unbounded<Event>()
     defer release_events(move events)
     fn show(move e: Event) { let _ = events.send(move e) }
     fn next() -> Event { events.recv() ?? .Failed("Event channel closed.") }
+    fn next_within(ns: u64) -> Option<Event> { events.recv_timeout(ns).ok() }
 }
 
 priv fn release_events(move events: std.sync.Channel<Event>) { std.sync.Channel.release(move events) }
@@ -189,6 +193,64 @@ test "a new session starts empty and in its own file" {
         let _ = play([say("first"), .New, say("second")])
         assert Asked.requests()[1] == [user_text("second")]
         assert session_count()? == 2
+    }
+}
+
+test "a live ask returns the selected answer to the model or stops on Esc" {
+    let call = omb.llm.Part.ToolCall { id: "q", name: "ask", args: r#"{"question":"Which?","options":["red","blue"]}"# }
+    let keys: Vec<u32> = ['2', terminal.KEY_ESCAPE]
+    for key in keys {
+        let stopped = key == terminal.KEY_ESCAPE
+        provide {
+            std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, Fake([.Raw(call.clone()), .Say("done")])
+            Shell, omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, NoWeb, omb.auth.Creds.Fixed("")
+        } {
+            let app = omb.ui.App.new(omb.ui.Start {
+                folder: "/w", branch: "", model: test_config().model, effort: .Off, models: [], commands: []
+                motion: false, compact_at: .Percent(80)
+            }, [])
+            let commands = std.sync.Channel.unbounded<Command>()
+            defer commands.release()
+            let seen: Vec<Event> = []
+            provide { Link.Live(test_config()), Workspace.Live("/w"), Tools.Live } {
+                scope {
+                    let agent = fork { drive(commands, setup()) }
+                    let _ = commands.send(say("go"))
+                    // A lost answer must fail the test, not strand the driver in Desk.ask.
+                    while Watch.next_within(5_000_000_000) is .Some(e) {
+                        seen.push(e.clone())
+                        app.on_msg(.Agent(e.clone()))
+                        if e is .Ask { id, question, options } {
+                            assert question == "Which?" && options == ["red", "blue"]
+                            app.on_event(.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }, b"")
+                            let expected = if stopped { Command.Stop } else { Command.Answer { id: id.clone(), text: "blue" } }
+                            assert app.out == [expected]
+                            for c in std.mem.take(mut app.out) { let _ = commands.send(c.clone()) }
+                        }
+                        if e is .TurnEnded { .. } | .Failed { .. } { break }
+                    }
+                    let _ = commands.send(.Quit)
+                    std.tasks.Task.join_ok(move agent)
+                }
+            }
+            assert seen.any({ e => e is .Ask { .. } })
+            assert seen.any({ e => e is .TurnEnded { .. } })
+            let text = if stopped { "The user stopped the turn without answering." } else { "blue" }
+            assert seen.contains(.ToolFinished { id: "q", text: text.clone(), is_error: stopped, diff: "" })
+            let exchange: Vec<omb.llm.Message> = [
+                user_text("go")
+                omb.llm.Message { role: .Assistant, parts: [call.clone()] }
+                omb.llm.Message { role: .User, parts: [.ToolResult { id: "q", text, is_error: stopped }] }
+            ]
+            if stopped {
+                assert seen.contains(.Notice("Stopped."))
+                assert Probe.requests() == [[user_text("go")]]
+                let session = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
+                assert session.messages == exchange
+            } else {
+                assert Probe.requests() == [[user_text("go")], exchange]
+            }
+        }
     }
 }
 
