@@ -124,7 +124,7 @@ priv fn effort_for(m: Model, want: Effort) -> Option<Effort> {
 }
 
 /// OpenAI's names, which Anthropic shares for the levels it has.
-priv fn effort_name(e: Effort) -> str {
+pub fn effort_name(e: Effort) -> str {
     match e {
         .Off => "none",
         .Minimal => "minimal",

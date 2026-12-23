@@ -56,6 +56,9 @@ test "Responses: a turn decodes in order and goes back unchanged" {
     assert body_field(codex, "instructions")? == r#""Be brief.""#
     assert body_field(codex, "input")?.starts_with(r#"[{"type":"message","role":"user""#)
     assert !codex.contains("max_output_tokens") && !codex.contains("gAAA")
+
+    req.effort = .Off
+    assert body_field(responses_body(req), "reasoning")? == r#"{"effort":"none","summary":"auto"}"#
 }
 
 test "Responses: arguments that arrive whole are kept" {
