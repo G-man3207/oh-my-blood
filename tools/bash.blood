@@ -5,7 +5,7 @@ const DEFAULT_BASH_TIMEOUT_S: u64 = 300
 const CHUNKS_PER_PUMP: u64 = 16
 const MAX_SAVED_BYTES: u64 = 268_435_456
 
-const BASH_DESCRIPTION: str = "Run a bash command. Each call starts a new shell in the session's folder with no stdin, so variables and `cd` don't carry over. Returns stdout and stderr together. Long output is cut in the middle, and the whole of it is saved to a file named in the result.\n\nA command still running after 60 seconds becomes a background job, and its result is reported to you when it ends. Use `background: true` for servers and watchers instead of `&`: whatever a command leaves running is killed when it ends. Use the read, search and edit tools for files rather than cat, grep and sed."
+const BASH_DESCRIPTION: str = "Run a bash command. Each call starts a new shell in the session's folder with no stdin, so variables and `cd` don't carry over. Returns stdout and stderr together. Long output is cut in the middle. The result says where to find the full output or how much could be saved.\n\nA command still running after 60 seconds becomes a background job, and its result is reported to you when it ends. Use `background: true` for servers and watchers instead of `&`: whatever a command leaves running is killed when it ends. Use the read, search and edit tools for files rather than cat, grep and sed."
 
 @derive(std.Json)
 pub struct BashArgs {
@@ -29,7 +29,7 @@ priv linear struct Job {
     timeout_s: u64
 }
 
-/// The file that holds a job's whole output.
+/// The file that holds as much of a job's output as we could save.
 priv linear struct Log {
     path: str
     file: Option<std.os.Fd>
@@ -90,15 +90,11 @@ priv fn push_log(mut log: Log, bytes: [u8]) needs { std.sys.Fs } {
         log.partial = true
         return
     }
-    if log.file is .Some(fd) {
-        log.partial = try {
-            std.sys.Fs.write_all(fd, bytes)?
-            false
-        } catch {
-            std.sys.IoError { .. } => true
-        }
+    if log.file is .Some(fd) && (try std.sys.Fs.write_all(fd, bytes)).is_ok() {
+        log.bytes += bytes.len()
+    } else {
+        log.partial = true
     }
-    log.bytes += bytes.len()
 }
 
 priv fn close_log(move log: Log) needs { std.sys.Fs } {
@@ -118,7 +114,7 @@ priv fn job_text(mut job: Job) -> str {
     } else {
         "; full output in ${job.log.path}"
     }
-    if cut { job.log.mentioned = true }
+    if cut && job.log.bytes > 0 { job.log.mentioned = true }
     take_text(mut job.out, saved)
 }
 

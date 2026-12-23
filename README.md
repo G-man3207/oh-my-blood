@@ -141,6 +141,8 @@ If you stop a turn or start a new session, omb discards pending answers. A later
 
 The model can read, write, edit and search files, run commands in the foreground or background, run Python and JavaScript cells that keep their state, search the web and fetch pages, ask you a question, hand work to subagents, and message your other omb agents.
 
+For long `bash` output, omb shows the start and end and saves up to 256 MiB in a temporary log. If a write fails, the result reports only the bytes omb knows it saved. If the first write fails, the result doesn't list a log file.
+
 `web_search` uses built-in models, not the model selected for the conversation. It tries the providers you're signed in to in this order: ChatGPT, OpenAI, xAI with an API key, Grok with browser sign-in, then Anthropic. `fetch` needs no login.
 
 Tool rows and subagent progress show the tool name and a short preview of its main argument, such as the path for a write. The tool still receives the full arguments.
