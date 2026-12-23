@@ -20,7 +20,7 @@ pub struct Ink {
     pub attrs: u16 = 0
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Format {
     pub width: u64
     pub method: ui.tokens.WidthMethod = .Unicode

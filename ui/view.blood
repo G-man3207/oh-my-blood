@@ -13,25 +13,15 @@ pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
     a.fades = a.start.motion && rt.caps.color is .Truecolor
     // A terminal with 16 colours is most likely the Linux console, whose font has no Braille.
     a.ascii = rt.caps.glyphs is .Ascii || rt.caps.color is .C16
-    let f = Format { width: std.num.clamp(cols.saturating_sub(4), 1, MEASURE), method: rt.caps.width_method }
-    if f.width != a.format.width || f.method != a.format.method {
-        a.format = f
-        for e in mut a.entries { e.reset() }
-    }
+    a.format = Format { width: std.num.clamp(cols.saturating_sub(4), 1, MEASURE), method: rt.caps.width_method }
 
-    a.box = a.composer.wrapped(cols.saturating_sub(3), f.method)
+    a.box = a.composer.wrapped(cols.saturating_sub(3), a.format.method)
     a.box_rows = std.num.clamp(a.box.rows, 1, std.num.max(rows / 3, 1))
     a.airy = rows >= 10
     a.menu_rows = std.num.min(a.choices.len(), std.num.clamp(rows / 3, 1, MENU_ROWS))
     let gaps: u64 = if !a.airy { 0 } else if a.menu_rows > 0 { 3 } else { 2 }
     a.view_rows = rows.saturating_sub(1 + a.box_rows + a.menu_rows + gaps)
-
-    for i in 0..a.entries.len() {
-        if a.entries[i].stale {
-            a.entries[i].lay_out(a.expanded, f)
-            let _ = a.list.set_height(i, (a.entries[i].rows() + a.gap_before(i)).to_i64())
-        }
-    }
+    a.fit_transcript(0)
 
     let state = if a.asking() { "omb · question" } else if a.since is .Some(_) { "omb · working" } else { "omb" }
     let title = "$state · ${a.start.folder}"
@@ -39,6 +29,38 @@ pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
         rt.set_title(title)
         a.title = title
     }
+}
+
+/// Measure from the pinned edge. Before scrolling, include the rows about to come into view.
+pub fn App.fit_transcript(mut a: App, by: i64) {
+    let rows = a.view_rows.to_i64()
+    if rows == 0 { return }
+    let first = a.entries.len()
+    let above = rows
+    if !a.list.is_following_tail() {
+        let anchor = a.list.seek(a.list.offset())
+        first = anchor.row
+        let y = anchor.top
+        for i in first..a.entries.len() {
+            if y >= a.list.offset() + rows + std.num.max(by, 0) { break }
+            y += a.measure(i)
+        }
+        // A taller window or shorter entries can pull earlier rows into view.
+        above = anchor.top - std.num.min(a.list.offset(), a.list.total_rows() - rows)
+    }
+    above -= std.num.min(by, 0)
+    while first > 0 && above > 0 {
+        first -= 1
+        above -= a.measure(first)
+    }
+}
+
+priv fn App.measure(mut a: App, i: u64) -> i64 {
+    if a.entries[i].needs_layout(a.expanded, a.format) {
+        a.entries[i].lay_out(a.expanded, a.format)
+        let _ = a.list.set_height(i, (a.entries[i].rows() + a.gap_before(i)).to_i64())
+    }
+    a.list.height(i)
 }
 
 /// A blank row between entries, except inside a run of tool calls.

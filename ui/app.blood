@@ -160,7 +160,8 @@ pub fn App.busy(a: App) -> bool { a.since is .Some(_) && !a.asking() }
 priv fn App.push(mut a: App, move e: Entry) {
     if e.at > 0 { a.fade_until = a.now + FADE }
     a.entries.push(move e)
-    let _ = a.list.push(0)
+    // Keep unmeasured entries reachable when scrolling.
+    let _ = a.list.push(1)
     a.dirty = true
 }
 
@@ -345,6 +346,7 @@ pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8]) {
 
 priv fn App.scroll(mut a: App, by: i64) {
     let rows = a.view_rows.to_i64()
+    a.fit_transcript(by)
     if a.list.total_rows() <= rows { return }
     a.list.scroll_by(by, rows)
     a.dirty = true
@@ -360,9 +362,6 @@ priv fn App.on_key(mut a: App, ev: terminal.Event, key: tui.KeyEvent) {
     }
     if tui.matches_chord(tui.chord('o', terminal.MOD_CTRL), ev) {
         a.expanded = !a.expanded
-        for e in mut a.entries {
-            if e.kind is .Tool | .Thinking { e.stale = true }
-        }
         return
     }
     let page = std.num.max(a.view_rows, 2).to_i64() - 1
