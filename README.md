@@ -97,7 +97,7 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 | `/context 300k`, `/context 400000`, `/context 75%` | Sets one limit for all models and providers |
 | `/context reset` | Restores the default of 80% |
 | `/new` | Starts a new session |
-| `/loop <text>` | Repeats a prompt, each time in a new session, until you stop it |
+| `/loop <text>` | Repeats a prompt in fresh sessions until you stop it. If a plugin provides `loop.md`, sends its prompt once instead |
 | `/loop` in a loop | Ends the loop once the current round is done |
 
 <details>
@@ -233,7 +233,11 @@ omb only loads regular files up to 64 KiB each. It skips symbolic links, includi
 
 - `AGENTS.md`, or else `CLAUDE.md`, from the working folder up to the repository root, and `~/.omb/AGENTS.md`.
 - Skills are folders with a `SKILL.md`, in `.omb/skills`, `~/.omb/skills` or `~/.agents/skills`.
-- A plugin is a folder in `~/.omb/plugins/` with any of `PROMPT.md`, `skills/` and `commands/*.md`. It is text only: no plugin code runs. `commands/fix.md` becomes `/fix`, and `$ARGUMENTS` in it stands for what you type after that. You can use `/fix` to start a turn or steer one. If two plugins have a `fix`, the second is `/plugin:fix`. Use `/plugin:help` for a plugin's `help.md`, since `/help` shows keyboard shortcuts. A skill with `disable-model-invocation: true` is never offered to the model.
+- A plugin is a folder in `~/.omb/plugins/` with any of `PROMPT.md`, `skills/` and `commands/*.md`. It is text only: no plugin code runs. `commands/fix.md` becomes `/fix`, and `$ARGUMENTS` in it stands for what you type after that. You can use `/fix` to start a turn or steer one. A skill with `disable-model-invocation: true` is never offered to the model.
+
+When a built-in or another plugin already uses a name, prefix the command with the plugin folder's name. For example, `kit/commands/model.md` becomes `/kit:model`, while `/model` still opens the model picker.
+
+If `kit` provides `commands/loop.md`, `/loop foo` runs `/kit:loop foo` once instead of starting a loop. If several plugins provide it, `/loop foo` uses the first one in folder name order. Use `/kit:loop` to run the plugin without arguments.
 
 ## Origin
 

@@ -78,9 +78,19 @@ test "a plugin adds commands and a prompt" {
         assert c.commands[0].expand(r"the $ARGUMENTS bug") == r"Fix the $ARGUMENTS bug now"
         assert c.commands[2].name == "other:go"
         assert c.commands[1].expand("fast") == "Go\n\nfast" && c.commands[1].expand("") == "Go"
-        put("/home/.omb/plugins/kit/commands/context.md", "Show files")?
-        put("/home/.omb/plugins/kit/commands/help.md", "Help with kit")?
-        let names = [cmd.name.clone() for cmd in load_context("/home", "/repo")?.commands]
-        assert names == ["kit:context", "fix", "go", "kit:help", "other:go"]
+    }
+}
+
+test "a plugin command that shares a built-in name gets the plugin prefix" {
+    provide { std.sys.MemFs } {
+        let builtins = [c.0.clone() for c in BUILTINS]
+        builtins.sort()
+        for name in builtins { put("/home/.omb/plugins/kit/commands/$name.md", "From kit")? }
+        put("/home/.omb/plugins/other/commands/loop.md", "From other")?
+        let context = load_context("/home", "/repo")?
+        let names = ["kit:$name" for name in builtins]
+        names.push("other:loop")
+        assert [c.name.clone() for c in context.commands] == names
+        assert context.loop_command == .Some("kit:loop")
     }
 }

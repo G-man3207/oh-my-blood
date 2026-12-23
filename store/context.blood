@@ -17,6 +17,20 @@ pub struct Skill {
     pub path: str
 }
 
+@derive(Copy)
+pub enum Builtin { Model, Context, New, Loop, Login, Help, Quit }
+
+/// Reserved slash names, in menu order.
+pub const BUILTINS: [(str, Builtin); 7] = [
+    ("model", .Model), ("context", .Context), ("new", .New), ("loop", .Loop),
+    ("login", .Login), ("help", .Help), ("quit", .Quit),
+]
+
+pub fn builtin(name: str) -> Option<Builtin> {
+    for c in BUILTINS { if c.0 == name { return .Some(c.1) } }
+    .None
+}
+
 @derive(Eq, Show)
 pub struct SlashCommand {
     /// The file's name, or `plugin:file` when that name is taken.
@@ -31,6 +45,8 @@ pub struct Context {
     pub files: Vec<ContextFile> = []
     pub skills: Vec<Skill> = []
     pub commands: Vec<SlashCommand> = []
+    /// The first plugin's `loop.md` also handles `/loop` with arguments.
+    pub loop_command: Option<str> = .None
     /// Each plugin's `PROMPT.md`.
     pub prompts: Vec<ContextFile> = []
 }
@@ -64,8 +80,11 @@ pub fn load_context(home: str, cwd: str) -> Context needs { std.sys.Fs } fails {
             let stem = file.strip_suffix(".md") catch { NotFound {} => continue }
             if read_context(commands, file)? is .Some(f) {
                 let doc = Doc.parse(f.text)
-                let taken = stem == "context" || stem == "help" || out.commands.any({ c => c.name == stem })
-                out.commands.push(SlashCommand { name: if taken { "$name:$stem" } else { stem }, description: doc.field("description"), body: doc.body.clone() })
+                let reserved = builtin(stem)
+                let taken = reserved.is_some() || out.commands.any({ c => c.name == stem })
+                let label = if taken { "$name:$stem" } else { stem }
+                if reserved is .Some(.Loop) && out.loop_command.is_none() { out.loop_command = .Some(label.clone()) }
+                out.commands.push(SlashCommand { name: label, description: doc.field("description"), body: doc.body.clone() })
             }
         }
     }

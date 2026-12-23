@@ -151,6 +151,7 @@ fn prepare(resume: Option<str>) -> Ready
                 effort
                 models: models.clone()
                 commands: [c.name.clone() for c in context.commands]
+                loop_command: context.loop_command
                 motion: settings.motion
                 compact_at: settings.context_limit()
                 used: omb.agent.context_used(session.usage)

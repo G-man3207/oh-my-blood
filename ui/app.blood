@@ -15,6 +15,7 @@ pub struct Start {
     pub models: Vec<omb.llm.Model>
     /// Slash commands besides the built-in ones, without the slash. They are sent as prompts.
     pub commands: Vec<str>
+    pub loop_command: Option<str> = .None
     pub motion: bool
     pub compact_at: omb.store.ContextLimit
     pub used: u64 = 0
@@ -27,15 +28,19 @@ const FADE: u64 = 160 * MS
 const WHEEL_ROWS: i64 = 3
 const MENU_ROWS: u64 = 8
 
-const COMMANDS: [(str, str); 7] = [
-    ("model", "choose a model and effort"),
-    ("context", "summarize at a token count or percent (300k, 75%)"),
-    ("new", "start a new session"),
-    ("loop", "repeat a prompt; /loop again ends it"),
-    ("login", "sign in to a provider"),
-    ("help", "show keyboard shortcuts"),
-    ("quit", "leave"),
-]
+priv fn Start.command_note(s: Start, command: omb.store.Builtin) -> str {
+    match command {
+        .Model => "choose a model and effort"
+        .Context => "summarize at a token count or percent (300k, 75%)"
+        .New => "start a new session"
+        .Loop => if s.loop_command is .Some(name) {
+            "send arguments to /${one_line(name)}"
+        } else { "repeat a prompt; /loop again ends it" }
+        .Login => "sign in to a provider"
+        .Help => "show keyboard shortcuts"
+        .Quit => "leave"
+    }
+}
 
 priv const KEY_HELP: str = """
     Enter sends. Shift-Enter or Alt-Enter adds a new line.
@@ -491,6 +496,15 @@ priv fn App.answer(mut a: App, text: str) {
     if a.asking() { a.composer.set(""); a.refresh() } else { a.unstash() }
 }
 
+priv fn builtin_command(text: str) -> (Option<omb.store.Builtin>, str) {
+    if !text.starts_with("/") { return (.None, "") }
+    let space = text.find(" ") ?? text.len()
+    let command = omb.store.builtin(text[1..space])
+    if space == text.len() { return (command, "") }
+    if command is .Some(.Context) | .Some(.Loop) { return (command, text[space..].trim()) }
+    (.None, "")
+}
+
 priv fn App.submit(mut a: App) {
     let shown = a.composer.input.text()
     if shown.trim().is_empty() || !(a.picking is .Nothing) { return }
@@ -500,41 +514,45 @@ priv fn App.submit(mut a: App) {
         a.composer.set("")
         return a.answer(text)
     }
-    if text == "/loop" && !a.looping {
-        a.composer.set("/loop ")
+    let (command, args) = builtin_command(text)
+    if command is .Some(.Loop) && args.is_empty() && !a.looping {
+        a.composer.set("$text ")
         return a.refresh()
     }
     let _ = a.composer.take()
     a.refresh()
-    if text == "/model" {
-        if a.start.models.is_empty() { a.notice("No models yet. Run `omb login` in a shell first.") } else { a.pick(.Model) }
-    } else if text == "/context" || text.starts_with("/context ") {
-        a.context(text[8..].trim())
-    } else if text == "/new" {
-        a.entries.clear()
-        a.list.clear()
-        a.list.set_follow_tail(true, 0)
-        a.open = .None
-        a.start.used = 0
-        a.looping = false
-        a.out.push(.New)
-    } else if text == "/loop" {
-        a.looping = false
-        a.out.push(.EndLoop)
-        a.notice("Loop disabled. This round is the last.")
-    } else if text == "/login" {
-        a.notice("Run `omb login` in a shell, then come back.")
-    } else if text == "/help" {
-        a.notice(KEY_HELP)
-    } else if text == "/quit" {
-        a.leave()
-    } else {
-        a.push(Entry { kind: .User, src: shown.trim(), at: a.now })
-        if text.starts_with("/loop ") {
-            a.looping = true
-            a.out.push(.Loop { text: text[6..].trim() })
-        } else {
-            a.out.push(.Prompt(move text))
+    match command {
+        .Some(.Model) => if a.start.models.is_empty() {
+            a.notice("No models yet. Run `omb login` in a shell first.")
+        } else { a.pick(.Model) }
+        .Some(.Context) => a.context(args)
+        .Some(.New) => {
+            a.entries.clear()
+            a.list.clear()
+            a.list.set_follow_tail(true, 0)
+            a.open = .None
+            a.start.used = 0
+            a.looping = false
+            a.out.push(.New)
+        }
+        .Some(.Loop) if args.is_empty() => {
+            a.looping = false
+            a.out.push(.EndLoop)
+            a.notice("Loop disabled. This round is the last.")
+        }
+        .Some(.Login) => a.notice("Run `omb login` in a shell, then come back.")
+        .Some(.Help) => a.notice(KEY_HELP)
+        .Some(.Quit) => a.leave()
+        .Some(.Loop) | .None => {
+            a.push(Entry { kind: .User, src: shown.trim(), at: a.now })
+            if command.is_none() {
+                a.out.push(.Prompt(move text))
+            } else if a.start.loop_command is .Some(name) {
+                a.out.push(.Prompt("/$name $args"))
+            } else {
+                a.looping = true
+                a.out.push(.Loop(move args))
+            }
         }
     }
 }
@@ -590,7 +608,7 @@ priv fn App.refresh(mut a: App) {
         .Nothing => {
             if !text.starts_with("/") || text.contains(" ") || text.contains("\n") { a.choices = []; return }
             query = text[1..].clone()
-            for c in COMMANDS { all.push(Choice { label: c.0.clone(), note: c.1.clone(), at: all.len() }) }
+            for c in omb.store.BUILTINS { all.push(Choice { label: c.0.clone(), note: a.start.command_note(c.1), at: all.len() }) }
             for name in a.start.commands { all.push(Choice { label: one_line(name), at: all.len() }) }
         }
         .Model => {
