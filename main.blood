@@ -104,9 +104,10 @@ fn prepare(resume: Option<str>) -> Ready
             .None => omb.agent.empty_session(cwd)
             .Some(id) => {
                 let path = if id.is_empty() {
-                    let past = omb.store.list_sessions(home, cwd)?
-                    if past.is_empty() { fail Refused { message: "There is no session to resume in $cwd." } }
-                    past[0].path.clone()
+                    omb.store.latest_session(home, cwd) catch {
+                        NotFound {} => fail Refused { message: "There is no session to resume in $cwd." }
+                        _ => ?
+                    }
                 } else {
                     omb.store.find_session(home, id)?
                 }

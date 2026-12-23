@@ -105,23 +105,38 @@ test "a bad line in the middle is reported by number" {
     }
 }
 
-test "sessions are listed per folder, newest first, by their first prompt" {
+test "the newest session belongs to this folder even when two folders share a slug" {
     provide { Memory } {
-        let first = create_session("/home", "/work/a-b")?
-        append_record(first.path, .Message(user("\nfix the bug\nin main")))?
+        let _ = create_session("/home", "/work/a-b")?
         std.sys.Clock.sleep(std.time.millis(5))
-        let second = create_session("/home", "/work/a-b")?
-        // Longer than one read.
-        append_record(second.path, .Message(user("x".repeat(9000))))?
-        let _ = create_session("/home", "/work/a/b")?
-        let found = list_sessions("/home", "/work/a-b")?
-        assert found.len() == 2
-        assert found[0].id == second.id && found[0].title.len() == 9000
-        assert found[1].id == first.id && found[1].title == "fix the bug"
-        assert list_sessions("/home", "/elsewhere")?.is_empty()
+        let latest = create_session("/home", "/work/a-b")?
+        std.sys.Clock.sleep(std.time.millis(5))
+        let other = create_session("/home", "/work/a/b")?
+        let dir = session_dir("/home", "/work/a-b")
+        std.sys.write_text("$dir/notes.txt", "not a session")?
+        // Opening an older entry would fail.
+        std.sys.Fs.make_dir_all("$dir/.old.jsonl")?
+        assert latest_session("/home", "/work/a-b")? == latest.path
+        assert latest_session("/home", "/work/a/b")? == other.path
+        let missing = try { let _ = latest_session("/home", "/elsewhere")?; false } catch { NotFound {} => true, _ => ? }
+        assert missing
+    }
+}
 
-        std.sys.write_text(first.path, "oops\n")?
-        assert list_sessions("/home", "/work/a-b")?[1].title == "(unreadable)"
+test "finding the newest session reads only the header and reports a broken one" {
+    provide { Memory } {
+        let cwd = "/${"a".repeat(9000)}"
+        let s = create_session("/home", cwd)?
+        let header = std.sys.Fs.read_text(s.path)?
+        std.sys.write_text(s.path, "${header}oops\n")?
+        assert latest_session("/home", cwd)? == s.path
+        assert bad_session_line(s.path)? == 2
+        std.sys.write_text(s.path, "oops\n")?
+        let broken = try { let _ = latest_session("/home", cwd)?; false } catch {
+            BadFile { path, line, .. } => path == s.path && line == 1
+            _ => ?
+        }
+        assert broken
     }
 }
 

@@ -93,15 +93,18 @@ layer Display.Kept: Display, Watch needs { std.tasks.Tasks } {
 
 fn say(text: str) -> Command { .Prompt { text: text.clone(), images: [] } }
 
+priv fn session_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list("/home/u/.omb/sessions/-w")?.len()
+}
+
 test "a session is saved as it goes and loads back the same" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
         Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let _ = play([say("first"), say("/p:fix the bug")])
-        let saved = omb.store.list_sessions("/home/u", "/w")?
-        assert saved.len() == 1 && saved[0].title == "first"
-        let s = omb.store.load_session(saved[0].path)?
+        assert session_count()? == 1
+        let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
         assert [m.text() for m in s.messages] == ["first", "one", "Fix the bug now", "two"]
         assert s.usage.input == 5
     }
@@ -147,8 +150,7 @@ test "switching to a smaller window summarizes the whole conversation before the
         assert asked.len() == 4 && asked[1][0].text().contains("start")
         assert asked[2][0].text().contains("first part") && asked[2][1].text().contains("end")
         assert asked[3] == [summary_message("both parts"), user_text("second")]
-        let saved = omb.store.list_sessions("/home/u", "/w")?
-        let s = omb.store.load_session(saved[0].path)?
+        let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
         assert [m.text() for m in s.messages] == [summary_message("both parts").text(), "second", "two"]
     }
 }
@@ -165,8 +167,7 @@ test "a refused request keeps the fresh prompt out of the summary and saves it o
         let asked = Asked.requests()
         assert asked.len() == 4 && !asked[2][1].text().contains("next")
         assert asked[3] == [summary_message("both parts"), user_text(fresh)]
-        let saved = omb.store.list_sessions("/home/u", "/w")?
-        let s = omb.store.load_session(saved[0].path)?
+        let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
         assert [m.text() for m in s.messages] == [summary_message("both parts").text(), fresh, "done"]
     }
 }
@@ -178,8 +179,7 @@ test "a failed context summary leaves the old conversation and new prompt on dis
     } {
         let seen = play([.SetContext(.Tokens(5)), say("first"), say("second")])
         assert seen.contains(.Failed("no key"))
-        let saved = omb.store.list_sessions("/home/u", "/w")?
-        let s = omb.store.load_session(saved[0].path)?
+        let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
         assert [m.text() for m in s.messages] == ["first", "one", "second"]
     }
 }
@@ -191,7 +191,7 @@ test "a new session starts empty and in its own file" {
     } {
         let _ = play([say("first"), .New, say("second")])
         assert Asked.requests()[1] == [user_text("second")]
-        assert omb.store.list_sessions("/home/u", "/w")?.len() == 2
+        assert session_count()? == 2
     }
 }
 
@@ -290,13 +290,12 @@ test "a prompt sent while Esc or /new stops a turn runs once in the right sessio
             let _ = commands.send(.Quit)
             drive(commands, setup())
             std.sync.Channel.release(move commands)
-            let saved = omb.store.list_sessions("/home/u", "/w")?
             if stop is .New {
                 assert Asked.requests() == [[user_text("first")], [user_text("second")]]
-                assert saved.len() == 2
+                assert session_count()? == 2
             } else {
                 assert Asked.requests() == [[user_text("first")], [user_text("first"), user_text("second")]]
-                assert saved.len() == 1
+                assert session_count()? == 1
             }
         }
     }

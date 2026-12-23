@@ -34,15 +34,6 @@ pub struct Session {
     pub usage: omb.llm.Usage = omb.llm.Usage {}
 }
 
-@derive(Eq, Show)
-pub struct SessionInfo {
-    pub path: str
-    pub id: str
-    pub created_ms: i64
-    /// The first line of the first prompt.
-    pub title: str
-}
-
 pub fn create_session(home: str, cwd: str) -> Session needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let dir = session_dir(home, cwd)
     std.sys.Fs.make_dir_all(dir)?
@@ -157,58 +148,31 @@ priv fn no_results(m: omb.llm.Message) -> omb.llm.Message {
     omb.llm.Message { role: .User, parts }
 }
 
-/// The sessions of the folder `cwd`, newest first.
-pub fn list_sessions(home: str, cwd: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// The file of the newest session in `cwd`, or `NotFound` if there is none.
+pub fn latest_session(home: str, cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, BadFile, NotFound } {
     let dir = session_dir(home, cwd)
     let names = list_names(dir)?
     // Ids start with their creation time, so names sort by age.
-    names.reverse()
-    let out: Vec<SessionInfo> = []
-    for name in names {
-        let id = name.strip_suffix(".jsonl") catch { NotFound {} => continue }
+    loop {
+        let name = names.pop()?
+        if !name.ends_with(".jsonl") { continue }
         let path = std.path.join(dir, name)
-        let info = try { session_info(path, cwd)? } catch {
-            // Listed anyway, so that opening it says what is wrong.
-            BadFile { .. } => .Some(SessionInfo { path, id, created_ms: 0, title: "(unreadable)" }),
-            e => fail e,
-        }
-        if info is .Some(i) { out.push(i.clone()) }
+        // Two folders can share a slug.
+        if session_cwd(path)? == cwd { return path }
     }
-    out
 }
 
-/// Reads only as far as the first prompt; `.None` when the session belongs to another folder.
-priv fn session_info(path: str, cwd: str) -> Option<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+priv fn session_cwd(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.new()
-    let info: Option<SessionInfo> = .None
-    let line: u64 = 1
-    let start: u64 = 0
-    let seen: u64 = 0
-    while std.sys.Fs.read_some(fd, mut buf)? > 0 {
-        while next_line(buf.view_of(), std.num.max(start, seen)) is .Some(end) {
-            match decode_record(path, line, buf.view_range(start, end))? {
-                .Header { id, cwd: of, created_ms } => {
-                    // Two folders can share a slug.
-                    if of != cwd { return .None }
-                    info = .Some(SessionInfo { path: path.clone(), id: id.clone(), created_ms, title: "" })
-                }
-                .Message(m) if m.role is .User => {
-                    let .Some(i) = info else { fail no_header(path) }
-                    let text = m.text()
-                    i.title = text.trim().split("\n")[0].trim()
-                    return .Some(i)
-                }
-                _ => {}
-            }
-            line += 1
-            start = end + 1
-        }
-        seen = buf.len()
+    loop {
+        let start = buf.len()
+        if std.sys.Fs.read_some(fd, mut buf)? == 0 { fail no_header(path) }
+        let .Some(end) = next_line(buf.view_of(), start) else { continue }
+        let .Header { cwd, .. } = decode_record(path, 1, buf.view_range(0, end))? else { fail no_header(path) }
+        return cwd
     }
-    if info.is_none() { fail no_header(path) }
-    info
 }
 
 /// The file of the one session, of any folder, whose id starts with `prefix`.
