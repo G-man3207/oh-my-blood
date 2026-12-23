@@ -23,13 +23,13 @@ test "saving keeps the mode and the link, and leaves no temp file" {
         std.sys.Fs.symlink("run.sh", dir.join("link")?)?
         let snaps = Snapshots.new()
         let args = r#"{"path":"link","content":"echo hi\n"}"#
-        assert run_file_tool("write", args, dir.path(), mut snaps) is .Some(out) && !out.is_error
+        assert file_tool("write", args, dir.path(), mut snaps) is .Some(out) && !out.is_error
         assert std.sys.Fs.read_text(path)? == "echo hi\n"
         assert (std.sys.Fs.stat(path)?.mode & 0o777) == 0o755
         assert std.sys.Fs.stat(dir.join("link")?)?.kind is .Symlink
         // A new file is as readable as one the shell makes.
         let fresh = r#"{"path":"new.txt","content":"x"}"#
-        assert run_file_tool("write", fresh, dir.path(), mut snaps) is .Some(made) && !made.is_error
+        assert file_tool("write", fresh, dir.path(), mut snaps) is .Some(made) && !made.is_error
         assert (std.sys.Fs.stat(dir.join("new.txt")?)?.mode & 0o600) == 0o600
         assert std.sys.Fs.list(dir.path())?.len() == 3
     }
