@@ -87,6 +87,7 @@ struct Ready {
     config: omb.agent.TurnConfig
     start: omb.ui.Start
     update: omb.store.Update
+    notice: Option<str>
 }
 
 /// Reads everything a session needs. `resume` is a session id, or empty for this folder's last one.
@@ -112,13 +113,18 @@ fn prepare(resume: Option<str>) -> Ready
                 omb.store.load_session(path)?
             }
         }
-        let wanted = settings.model.clone()
+        let saved: Option<omb.llm.Model> = .None
+        let missing: Option<str> = .None
         let effort = settings.effort
         if session.model is .Some(m) {
-            wanted = "${m.provider}/${m.id}"
-            effort = m.effort
+            saved = models.find({ model => model.provider == m.provider && model.id == m.id })
+            if saved.is_some() {
+                effort = m.effort
+            } else {
+                missing = .Some("${m.provider}/${m.id}")
+            }
         }
-        let model = omb.store.find_model(models, wanted)?
+        let model = saved ?? omb.store.find_model(models, settings.model)?
         let context = omb.store.load_context(home, session.cwd)?
         let system = omb.agent.system_prompt(omb.agent.PromptInput {
             files: [(f.path.clone(), f.text.clone()) for f in context.files]
@@ -127,6 +133,7 @@ fn prepare(resume: Option<str>) -> Ready
         })
         Ready {
             update: settings.update
+            notice: missing.map({ move name => "$name is no longer available. Using ${model.provider}/${model.id} from settings." })
             config: omb.agent.TurnConfig {
                 model: model.clone()
                 effort
@@ -192,7 +199,7 @@ fn run_session(move r: Ready) -> u8
         std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, http.HostLookup, http.Client
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
     } {
-    let Ready { setup, config, start, update } = move r
+    let Ready { setup, config, start, update, notice } = move r
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let inbox = std.sync.Channel.unbounded<omb.ui.Msg>()
@@ -209,6 +216,7 @@ fn run_session(move r: Ready) -> u8
         omb.tools.Agents.Live(home, cwd, std.sys.Process.pid().to_u64())
         omb.agent.Workspace.Live(cwd), omb.agent.Tools.Live, omb.agent.Tools.WithTask(std.sys.temp_dir(), BACKGROUND_AFTER_MS)
     } {
+        if notice is .Some(text) { omb.agent.Display.show(.Notice(text.clone())) }
         let over = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move over)
         scope {
