@@ -13,6 +13,8 @@ curl -fsSL https://raw.githubusercontent.com/G-man3207/oh-my-blood/main/install.
 
 One 6.6 MB file goes to `~/.local/bin`, after its checksum is verified. `omb update` installs the newest version, and deleting the file uninstalls it. There are builds for Linux on x86-64 and arm64 (glibc 2.34 or newer) and macOS on Apple Silicon.
 
+To install elsewhere, set `OMB_INSTALL_DIR` on `sh`. For example, replace `| sh` above with `| OMB_INSTALL_DIR=./tools sh` to install `./tools/omb` relative to your current folder.
+
 ## Small and fast
 
 <img src="bench/results.svg" alt="Oh My Blood compared with oh-my-pi: Program size 6.6 MB against 388 MB; Start 52 ms against 0.75 s; Memory 5.8 MB against 306 MB; Processor 7% against 45%; Per tool call 2.9 ms against 36 ms; Instructions 2.9k tokens against 12.0k tokens" width="880">

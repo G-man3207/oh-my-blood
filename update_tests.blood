@@ -75,3 +75,30 @@ test "omb update installs next to the program itself, and leaves a source folder
         assert std.sys.Fs.read_text(s.omb)? == "new"
     }
 }
+
+test "install.sh resolves a relative OMB_INSTALL_DIR from the caller's folder" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-install")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let installer = std.sys.Fs.resolve("install.sh")?
+        let check = r#"set -eu
+cd "$0"
+printf '%s\n' '#!/bin/sh' 'echo Linux x86_64' > ./uname
+printf '%s\n' '#!/bin/sh' 'echo omb 9.9.9' > ./omb
+cat > ./curl <<'EOF'
+#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do shift; done
+cp "${2##*/}" "$2"
+EOF
+chmod +x uname omb curl
+tar czf omb-linux-x86_64.tar.gz omb
+if command -v sha256sum > /dev/null; then sha256sum omb-*.tar.gz; else shasum -a 256 omb-*.tar.gz; fi > SHA256SUMS
+
+PATH="$PWD:$PATH" HOME="$PWD" OMB_INSTALL_DIR=./tools sh "$1" > /dev/null
+./tools/omb --version"#
+        let out = std.sys.Process.run_status(script(check, t.path(), installer))?
+        std.r#test.assert_msg(out.status == .Code(0), out.stderr)
+        assert out.stdout.trim() == "omb 9.9.9"
+    }
+}
