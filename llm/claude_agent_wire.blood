@@ -5,7 +5,7 @@ namespace omb.llm
 priv const TOOL_PREFIX: str = "mcp__omb__"
 
 priv const HISTORY_INTRO: str = """
-    This conversation began in another process and is quoted here so that you can carry on with it. The tool calls in it are over; call tools the normal way, not by writing tags. Whatever follows </conversation> is new.
+    This conversation began in another process and is quoted here so that you can carry on with it. The tool calls in it are over; call tools the normal way, not by writing tags. Only what follows the closing conversation tag is new.
 
     <conversation>
 
@@ -41,22 +41,32 @@ priv fn has_result(m: Message) -> bool {
     false
 }
 
+/// Keep quoted text from closing a history tag without changing other markup such as </outside_content>.
+priv fn quoted(text: str) -> str {
+    let out = text.clone()
+    if !out.contains("</") { return out }
+    for tag in ["conversation", "user", "assistant", "tool_call", "tool_result"] {
+        out = out.replace("</$tag", "<\\/$tag")
+    }
+    out
+}
+
 /// Quotes one message. Images can't be quoted, so they move to `images` and leave a number behind.
 pub fn push_past(mut text: str, mut images: Vec<Part>, m: Message) {
     let tag = if m.role is .User { "user" } else { "assistant" }
     text.push("<$tag>\n")
     for p in m.parts {
         match p {
-            .Text(t) => text.push("$t\n")
+            .Text(t) => text.push("${quoted(t)}\n")
             .Thinking { .. } => {}
             .Image { .. } => {
                 images.push(p.clone())
                 text.push("[image ${images.len()}, attached below]\n")
             }
-            .ToolCall { id, name, args } => text.push("<tool_call id=\"$id\" name=\"$name\">$args</tool_call>\n")
+            .ToolCall { id, name, args } => text.push("<tool_call id=\"${quoted(id)}\" name=\"${quoted(name)}\">${quoted(args)}</tool_call>\n")
             .ToolResult { id, text: result, is_error } => {
                 let failed = if is_error { " failed=\"true\"" } else { "" }
-                text.push("<tool_result id=\"$id\"$failed>\n$result\n</tool_result>\n")
+                text.push("<tool_result id=\"${quoted(id)}\"$failed>\n${quoted(result)}\n</tool_result>\n")
             }
         }
     }
