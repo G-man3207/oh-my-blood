@@ -59,17 +59,27 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, can
     Link.emit(.TurnStarted)
     loop {
         let cfg = Link.config()
-        {
+        let prior = {
             // Save fresh prompts after the summary, even when summarizing fails.
             defer add_steering(mut history)?
-            let at = cfg.compact_at.threshold(cfg.model.context_window)
-            if at > 0 && context_used(usage) >= at {
-                compact(cfg, mut history, cancel)?
-                usage = omb.llm.Usage {}
-                Link.emit(.ContextUsed(0))
+            let window = cfg.model.context_window
+            let at = cfg.compact_at.threshold(window)
+            let count = history.len()
+            if count > 0 && at > 0 && context_used(usage) >= at {
+                let full = window > 0 && context_used(usage) >= window
+                compact(cfg, mut history, mut usage, count, full, cancel)?
             }
+            history.len()
         }
-        let reply = ask(cfg, history, cancel)?
+        let reply = ask(cfg, history.clone(), Tools.specs(), cancel) catch {
+            omb.llm.Error { kind: .ContextOverflow, .. } => {
+                // The last usage didn't include the tool results or new prompts. Retry just once.
+                let count = if prior == 0 { history.len() } else { prior }
+                compact(cfg, mut history, mut usage, count, true, cancel)?
+                ask(cfg, history.clone(), Tools.specs(), cancel)?
+            }
+            e => fail e
+        }
         usage = reply.usage
         let calls = tool_calls(reply.parts)
         add(mut history, omb.llm.Message { role: .Assistant, parts: reply.parts.clone() })?
@@ -88,20 +98,73 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, can
     }
 }
 
-/// Replaces `history` with the model's own summary of it.
-pub fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken)
+/// Only replace the old messages once the entire summary is ready.
+priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage,
+                count: u64, full: bool, cancel: std.tasks.CancelToken)
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
     fails { omb.llm.Error, std.sys.IoError } {
     Link.emit(.Notice("Context limit reached. Summarizing the conversation."))
-    let asking = history.clone()
+    let summary = if full {
+        summarize_in_parts(cfg, history.view_of()[..count], cancel)?
+    } else {
+        summarize(cfg, history.slice(0, count), Tools.specs(), cancel) catch {
+            omb.llm.Error { kind: .ContextOverflow, .. } => summarize_in_parts(cfg, history.view_of()[..count], cancel)?
+            e => fail e
+        }
+    }
+    if cancel.is_cancelled() { fail cancelled() }
+    Link.compacted(summary)?
+    // On a refused request the fresh prompts were already recorded before the compaction.
+    let fresh = history.slice(count, history.len())
+    history = [summary_message(summary)]
+    usage = omb.llm.Usage {}
+    Link.emit(.ContextUsed(0))
+    for m in move fresh { add(mut history, move m)? }
+}
+
+priv fn summarize(cfg: TurnConfig, move asking: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> str
+    needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
     asking.push(user_text(COMPACT_PROMPT))
-    let reply = ask(cfg, asking, cancel)?
-    let summary = omb.llm.Message { role: .Assistant, parts: reply.parts.clone() }.text()
+    let reply = ask(cfg, move asking, move tools, cancel)?
+    let summary = omb.llm.Message { role: .Assistant, parts: move reply.parts }.text()
     if summary.trim().is_empty() {
         fail omb.llm.Error { kind: .BadReply, message: "the model returned an empty summary; nothing was removed" }
     }
-    Link.compacted(summary)?
-    history = [summary_message(summary)]
+    summary
+}
+
+/// Quote tool calls and results so even a single long result can be split without orphaning a call.
+priv fn summarize_in_parts(cfg: TurnConfig, history: [omb.llm.Message], cancel: std.tasks.CancelToken) -> str
+    needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
+    let text = ""
+    let images: Vec<omb.llm.Part> = []
+    for m in history { omb.llm.push_past(mut text, mut images, m) }
+    summarize_piece(cfg, text, images, "", cancel)?
+}
+
+priv fn summarize_piece(cfg: TurnConfig, text: str, images: [omb.llm.Part], summary: str, cancel: std.tasks.CancelToken) -> str
+    needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
+    if cancel.is_cancelled() { fail cancelled() }
+    let middle = text.floor_char_boundary(text.len() / 2)
+    let split = images.len() / 2
+    // Don't pay for a summary every few characters if even the instructions barely fit.
+    let can_split = middle >= 128 || split > 0
+    // Start with about two bytes per token. Only the provider knows what actually fits.
+    if !can_split || cfg.model.context_window == 0 || text.len() / 2 <= cfg.model.context_window {
+        let asking: Vec<omb.llm.Message> = []
+        if !summary.is_empty() { asking.push(user_text("Summary so far. Update it with the next excerpt.\n\n$summary")) }
+        let excerpt = user_text("Conversation excerpt:\n$text")
+        excerpt.parts.append_move(images.to_vec())
+        asking.push(move excerpt)
+        let result = try summarize(cfg, move asking, [], cancel)
+        match move result {
+            .Ok(s) => return move s
+            .Err(e) => if !can_split || !(e.kind is .ContextOverflow) { fail move e }
+        }
+    }
+    let first = summarize_piece(cfg, text[..middle], images[..split], summary, cancel)?
+    Link.emit(.Delta(.Text("\n\n")))
+    summarize_piece(cfg, text[middle..], images[split..], first, cancel)?
 }
 
 /// How a compacted conversation starts, live and when a session is loaded again.
@@ -175,16 +238,15 @@ priv fn run_tool(c: ToolCall, cancel: std.tasks.CancelToken) -> omb.tools.Output
 }
 
 /// One reply, retrying what is likely to pass on its own.
-priv fn ask(cfg: TurnConfig, history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
-    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
+priv fn ask(cfg: TurnConfig, move messages: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
+    needs { omb.llm.Llm, Link, std.tasks.Tasks }
     fails { omb.llm.Error } {
-    let messages = history.clone()
     messages[0].parts.insert(0, .Text(cfg.place.clone())) ?? ()
     let req = omb.llm.Request {
         model: cfg.model.clone()
         system: cfg.system.clone()
         messages
-        tools: Tools.specs()
+        tools
         effort: cfg.effort
         session_id: cfg.session_id.clone()
     }
