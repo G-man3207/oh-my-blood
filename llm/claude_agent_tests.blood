@@ -116,6 +116,37 @@ priv fn is_running(pid: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
     true
 }
 
+test "Claude resumes the newline search after each chunk of a large event" {
+    let lines = Lines {}
+    let chunk = "x".repeat(4096)
+    for _ in 0..256 {
+        lines.bytes.push_str(chunk)
+        assert take_line(mut lines) is .None
+        assert lines.scan == lines.bytes.len()
+    }
+    lines.bytes.push_byte('\n')
+    assert take_line(mut lines) is .Some(line) && line == chunk.repeat(256)
+    assert take_line(mut lines) is .None && lines.bytes.is_empty()
+}
+
+test "Claude drains a burst before moving the unfinished line" {
+    let lines = Lines {}
+    lines.bytes.push_str("one\n \r\ntwo\n".repeat(4096))
+    lines.bytes.push_str("caf")
+    lines.bytes.push_byte(0xc3)
+    let size = lines.bytes.len()
+    for _ in 0..4096 {
+        assert take_line(mut lines) == .Some("one")
+        assert take_line(mut lines) == .Some("two")
+        assert lines.bytes.len() == size
+    }
+    assert take_line(mut lines) is .None
+    assert lines.bytes.len() == 4 && lines.scan == 4
+    lines.bytes.push_byte(0xa9)
+    lines.bytes.push_byte('\n')
+    assert take_line(mut lines) == .Some("café")
+}
+
 test "a follow-up goes to the same process, and another model gets a new one with the history" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-claude")?

@@ -31,9 +31,8 @@ priv const RELAY: str = r#"while read -r name; do cat "$0/$name"; rm "$0/$name";
 priv linear struct Claude {
     io: std.sys.IoChild
     dir: str
-    /// Output that hasn't been handled yet, up to the start of a line that is still arriving.
-    events: std.bytes.Bytes
-    calls: std.bytes.Bytes
+    events: Lines
+    calls: Lines
     /// The last request, with its reply added to the messages.
     last: Request
     /// The tool calls of that reply; empty when the turn was over.
@@ -195,8 +194,8 @@ priv fn start_claude(program: str, temp: str, req: Request) -> Claude
     Claude {
         io: move io
         dir
-        events: std.bytes.Bytes.new()
-        calls: std.bytes.Bytes.new()
+        events: Lines {}
+        calls: Lines {}
         last: req.clone()
         waiting: []
         asked: []
@@ -248,9 +247,9 @@ priv fn Claude.follow(mut c: Claude, req: Request, out: std.sync.Sink<Delta>, ca
 
 /// Moves what has arrived into the buffers, waiting a moment when nothing has.
 priv fn Claude.read(mut c: Claude) fails { Error } {
-    let _ = c.io.read_stderr_within(mut c.calls, 0) ?? 0
+    let _ = c.io.read_stderr_within(mut c.calls.bytes, 0) ?? 0
     let is_open: bool = try {
-        c.io.read_stdout_within(mut c.events, 5_000_000)? > 0
+        c.io.read_stdout_within(mut c.events.bytes, 5_000_000)? > 0
     } catch {
         std.sys.IoError { kind: .TimedOut, .. } => true
         std.sys.IoError { kind, .. } => fail Error { kind: .Network, message: "Can't read from Claude Code: $kind" }
@@ -258,11 +257,26 @@ priv fn Claude.read(mut c: Claude) fails { Error } {
     if !is_open { fail Error { kind: .Network, message: "Claude Code stopped" } }
 }
 
-priv fn take_line(mut from: std.bytes.Bytes) -> Option<str> {
+/// One pipe's output. The bytes from `start` to `scan` belong to an unfinished line.
+priv struct Lines {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    start: u64 = 0
+    scan: u64 = 0
+}
+
+priv fn take_line(mut lines: Lines) -> Option<str> {
     loop {
-        let end = std.bytes.find_byte_opt(from, '\n')?
-        let line = std.text.from_utf8_lossy(from.view_range(0, end))
-        from.consume(end + 1)
+        let end = std.bytes.find_byte(lines.bytes, lines.scan, lines.bytes.len(), '\n')
+        if end == lines.bytes.len() {
+            // Move the unfinished line only once, when we need another read.
+            lines.bytes.consume(lines.start)
+            lines.start = 0
+            lines.scan = lines.bytes.len()
+            return .None
+        }
+        let line = std.text.from_utf8_lossy(lines.bytes.view_range(lines.start, end))
+        lines.start = end + 1
+        lines.scan = lines.start
         if !line.trim().is_empty() { return .Some(line) }
     }
 }
