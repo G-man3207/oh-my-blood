@@ -217,6 +217,32 @@ test "stopping ends the turn and the session stays usable" {
     }
 }
 
+test "a prompt sent while Esc or /new stops a turn runs once in the right session" {
+    for stop in [Command.Stop, Command.New] {
+        provide {
+            std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+            Script(["hang", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+        } {
+            // Queue the prompt before the first turn can send TurnDone.
+            let commands = std.sync.Channel.new<Command>(16)
+            let _ = commands.send(say("first"))
+            let _ = commands.send(stop.clone())
+            let _ = commands.send(say("second"))
+            let _ = commands.send(.Quit)
+            drive(commands, setup())
+            std.sync.Channel.release(move commands)
+            let saved = omb.store.list_sessions("/home/u", "/w")?
+            if stop is .New {
+                assert Asked.requests() == [[user_text("first")], [user_text("second")]]
+                assert saved.len() == 2
+            } else {
+                assert Asked.requests() == [[user_text("first")], [user_text("first"), user_text("second")]]
+                assert saved.len() == 1
+            }
+        }
+    }
+}
+
 test "an idle agent hears that a background job ended" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
