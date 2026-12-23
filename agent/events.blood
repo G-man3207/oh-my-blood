@@ -8,10 +8,10 @@ pub enum Event {
     Delta { delta: omb.llm.Delta }
     /// The next attempt starts a fresh reply in the same turn.
     Retrying { text: str }
-    ToolStarted { id: str, name: str, args: str }
+    ToolStarted { id: str, name: str, arg: str }
     /// Output of a tool that is still running.
     ToolProgress { id: str, text: str }
-    ToolFinished { id: str, output: omb.tools.Output }
+    ToolFinished { id: str, text: str, diff: str, is_error: bool }
     /// The agent waits for `Command.Answer` with this id.
     Ask { id: str, question: str, options: Vec<str> }
     /// Usage between requests in the same turn; zero just after a summary.
@@ -20,6 +20,29 @@ pub enum Event {
     ModelChanged { model: omb.llm.Model, effort: omb.llm.Effort }
     Notice { text: str }
     Failed { message: str }
+}
+
+/// The argument worth showing next to a tool's name, both live and on resume.
+pub fn main_argument(args: str) -> str {
+    try {
+        let c = std.json.Cursor.new(args)
+        for key in ["command", "pattern", "query", "url", "path"] {
+            if c.opt_field(key)? is .Some(v) { return preview(v)? }
+        }
+        while c.next_field()? is .Some(field) {
+            if field.value.kind()? is .Str { return preview(field.value)? }
+        }
+        ""
+    } catch {
+        std.json.Bad { .. } => "(invalid arguments)"
+    }
+}
+
+/// An edit or a shell script can itself be the first string.
+priv fn preview(value: std.json.Cursor) -> str fails { std.json.Bad } {
+    let text = value.as_str()?
+    if text.len() <= 512 { return text }
+    "${text[..text.floor_char_boundary(256)]}…${text[text.floor_char_boundary(text.len() - 256)..]}"
 }
 
 /// UI to agent.

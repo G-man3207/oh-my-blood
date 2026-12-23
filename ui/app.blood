@@ -18,8 +18,6 @@ pub struct Start {
     pub motion: bool
     pub compact_at: omb.store.ContextLimit
     pub used: u64 = 0
-    /// The conversation so far, when a session is resumed.
-    pub messages: Vec<omb.llm.Message>
 }
 
 const MS: u64 = 1_000_000
@@ -118,8 +116,8 @@ pub struct App {
     pub news: str = ""
 }
 
-pub fn App.new(move start: Start) -> App {
-    let messages = std.mem.take(mut start.messages)
+/// Borrow the history on resume: the UI never needs a copy of the images or tool arguments.
+pub fn App.new(move start: Start, messages: Vec<omb.llm.Message>) -> App {
     start.folder = one_line(start.folder)
     start.branch = one_line(start.branch)
     let a = App { start: move start, list: tui.VList.new(64) }
@@ -140,7 +138,7 @@ priv fn App.resume(mut a: App, m: omb.llm.Message) {
             }
             .Thinking { text, .. } => if !text.trim().is_empty() { a.push(Entry { kind: .Thinking, src: clean(text) }) }
             .Image { .. } => {}
-            .ToolCall { id, name, args } => a.push(Entry { kind: .Tool, id: id.clone(), name: one_line(name), arg: main_argument(args) })
+            .ToolCall { id, name, args } => a.push(Entry { kind: .Tool, id: id.clone(), name: one_line(name), arg: one_line(omb.agent.main_argument(args)) })
             .ToolResult { id, text, is_error } => if a.tool(id) is .Some(i) {
                 a.entries[i].src = clean(text)
                 a.entries[i].failed = is_error
@@ -176,27 +174,27 @@ priv fn App.tool(a: App, id: str) -> Option<u64> {
 
 // ── events ──────────────────────────────────────────────────────────────────────────────────
 
-pub fn App.on_msg(mut a: App, msg: Msg) {
+pub fn App.on_msg(mut a: App, move msg: Msg) {
     a.dirty = true
-    let event = match msg { .Agent { event } => event }
-    match event {
+    let event = match move msg { .Agent { event } => move event }
+    match move event {
         .TurnStarted => if a.since is .None { a.since = .Some(a.now) }
         .Delta { delta } => a.on_delta(delta)
         .Retrying { text } => {
             a.close()
             a.notice(text)
         }
-        .ToolStarted { id, name, args } => {
+        .ToolStarted { id, name, arg } => {
             a.close()
             let i = a.tool_entry(id, name)
-            a.entries[i].arg = main_argument(args)
+            a.entries[i].arg = one_line(arg)
             a.entries[i].stale = true
         }
         .ToolProgress { id, text } => if a.tool(id) is .Some(i) { a.entries[i].add_progress(text) }
-        .ToolFinished { id, output } => if a.tool(id) is .Some(i) {
-            a.entries[i].src = clean(output.text)
-            a.entries[i].diff = clean(output.diff)
-            a.entries[i].failed = output.is_error
+        .ToolFinished { id, text, diff, is_error } => if a.tool(id) is .Some(i) {
+            a.entries[i].src = clean_owned(move text)
+            a.entries[i].diff = clean_owned(move diff)
+            a.entries[i].failed = is_error
             a.settle(i)
         }
         .Ask { id, question, options } => {

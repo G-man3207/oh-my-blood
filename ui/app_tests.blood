@@ -19,9 +19,8 @@ priv fn rig(cols: u16, rows: u16) -> Rig {
         commands: ["review"]
         motion: true
         compact_at: .Percent(80)
-        messages: []
     }
-    let r = Rig { a: App.new(move start), t: tui.TestApp.new<Msg>(cols, rows) }
+    let r = Rig { a: App.new(move start, []), t: tui.TestApp.new<Msg>(cols, rows) }
     r.t.rt.set_ground_follow(true)
     r.wait(1000)
     r
@@ -100,17 +99,17 @@ test "scrolling up stops following and End resumes" {
 
 test "a tool row marks broken arguments without echoing them" {
     let r = rig(80, 24)
-    r.say(.ToolStarted { id: "1", name: "bash", args: r#"{"command":"partial"# })
+    r.say(.ToolStarted { id: "1", name: "bash", arg: omb.agent.main_argument(r#"{"command":"partial"#) })
     r.draw()
     assert r.t.contains("bash  (invalid arguments)") && !r.t.contains("partial")
 }
 
 test "escape sequences in tool output are harmless" {
     let r = rig(80, 24)
-    r.say(.ToolStarted { id: "1", name: "bash", args: r#"{"command":"cat \u001b[2Jx"}"# })
+    r.say(.ToolStarted { id: "1", name: "bash", arg: "cat \u{1b}[2Jx" })
     r.say(.ToolProgress { id: "1", text: "\u{1b}]0;owned\u{7}half \u{1b}[" })
     r.draw()
-    r.say(.ToolFinished { id: "1", output: omb.tools.Output.ok("\u{1b}[2J\u{1b}[31mred\u{1b}[0m \u{202e}txt") })
+    r.say(.ToolFinished { id: "1", text: "\u{1b}[2J\u{1b}[31mred\u{1b}[0m \u{202e}txt", diff: "", is_error: false })
     r.key('o', terminal.MOD_CTRL)
     r.wait(500)
     assert r.t.contains("bash  cat x") && r.t.contains("red txt")
@@ -288,8 +287,8 @@ test "tiny terminals and odd sizes do not trap" {
         let r = rig(80, 24)
         r.say(.TurnStarted)
         r.text("# Title\n\nA **long** paragraph of 漢字 words.\n\n| a | b |\n|--|--|\n| one two three | four |\n\n- - - deep\n")
-        r.say(.ToolStarted { id: "1", name: "edit", args: r#"{"path":"src/a/very/long/path.blood"}"# })
-        r.say(.ToolFinished { id: "1", output: omb.tools.Output { text: "ok", diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n" } })
+        r.say(.ToolStarted { id: "1", name: "edit", arg: "src/a/very/long/path.blood" })
+        r.say(.ToolFinished { id: "1", text: "ok", diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n", is_error: false })
         r.t.resize(size.0, size.1)
         r.draw()
         r.write("/")
@@ -308,12 +307,11 @@ test "a resumed session shows its tool calls with their results" {
     let start = std.mem.replace(mut r.a, App.new(Start {
         folder: "x", branch: "", model: model("alpha", []), effort: .Off, models: [], commands: [], motion: false
         compact_at: .Percent(80)
-        messages: [
-            omb.llm.Message { role: .User, parts: [.Text("hi there")] },
-            omb.llm.Message { role: .Assistant, parts: [.Thinking { text: "hmm", signature: "" }, .Text("ok"), .ToolCall { id: "7", name: "read", args: r#"{"path":"a.txt"}"# }] },
-            omb.llm.Message { role: .User, parts: [.ToolResult { id: "7", text: "no such file", is_error: true }] },
-        ]
-    }))
+    }, [
+        omb.llm.Message { role: .User, parts: [.Text("hi there")] },
+        omb.llm.Message { role: .Assistant, parts: [.Thinking { text: "hmm", signature: "" }, .Text("ok"), .ToolCall { id: "7", name: "read", args: r#"{"path":"a.txt"}"# }] },
+        omb.llm.Message { role: .User, parts: [.ToolResult { id: "7", text: "no such file", is_error: true }] },
+    ]))
     assert start.entries.is_empty()
     r.draw()
     assert r.t.contains("› hi there\n\n  thought\n\n  ok\n\n  read  a.txt  no such file")

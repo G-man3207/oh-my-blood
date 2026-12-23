@@ -95,6 +95,8 @@ If you stop a turn or start a new session, omb discards pending answers. A later
 
 The model can read, write, edit and search files, run commands in the foreground or background, run Python and JavaScript cells that keep their state, search the web and fetch pages, ask you a question, hand work to subagents, and message your other omb agents.
 
+Tool rows and subagent progress show the tool name and a short preview of its main argument, such as the path for a write. The tool still receives the full arguments.
+
 JavaScript cells can also drive headless Chrome or Chromium. Run `omb` as a non-root user, even in a container. As root, `browser.open()` refuses to start Chrome rather than disable its sandbox.
 
 Each subagent gets its own background jobs. If a command takes more than 60 seconds, omb moves it to the background and sends the result to that subagent before it finishes. Servers and watchers started with `background: true` stop when the subagent finishes.

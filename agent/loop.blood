@@ -42,12 +42,6 @@ pub struct TurnConfig {
     pub compact_at: omb.store.ContextLimit
 }
 
-priv struct ToolCall {
-    id: str
-    name: str
-    args: str
-}
-
 /// Everything the model had in view for a request, including what the cache served.
 pub fn context_used(u: omb.llm.Usage) -> u64 { u.input + u.cache_read + u.cache_write + u.output }
 
@@ -81,8 +75,10 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, can
             e => fail e
         }
         usage = reply.usage
-        let calls = tool_calls(reply.parts)
-        add(mut history, omb.llm.Message { role: .Assistant, parts: reply.parts.clone() })?
+        add(mut history, omb.llm.Message { role: .Assistant, parts: move reply.parts })?
+        // Index the saved calls instead of copying their arguments into the work queue.
+        let reply_parts = history[history.len() - 1].parts
+        let calls = [i for i in 0..reply_parts.len() if reply_parts[i] is .ToolCall { .. }]
         if calls.is_empty() {
             match reply.stop {
                 .MaxTokens => Link.emit(.Notice("The reply hit the model's length limit."))
@@ -94,7 +90,8 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, can
         }
         Link.emit(.ContextUsed(context_used(usage)))
         // The calls are already in history, so keep their results even if the save fails.
-        history.push(omb.llm.Message { role: .User, parts: run_tools(calls, cancel) })
+        let parts = run_tools(reply_parts, calls, cancel)
+        history.push(omb.llm.Message { role: .User, parts })
         Link.record(history[history.len() - 1])?
         if cancel.is_cancelled() { fail cancelled() }
     }
@@ -189,33 +186,25 @@ priv fn add(mut history: Vec<omb.llm.Message>, move m: omb.llm.Message) needs { 
 
 priv fn cancelled() -> omb.llm.Error { omb.llm.Error { kind: .Cancelled, message: "stopped" } }
 
-priv fn tool_calls(parts: Vec<omb.llm.Part>) -> Vec<ToolCall> {
-    let out: Vec<ToolCall> = []
-    for p in parts {
-        if p is .ToolCall { id, name, args } {
-            out.push(ToolCall { id: id.clone(), name: name.clone(), args: args.clone() })
-        }
-    }
-    out
+priv fn is_edit(p: omb.llm.Part) -> bool {
+    p is .ToolCall { name, .. } && (name == "edit" || name == "write")
 }
-
-priv fn is_edit(c: ToolCall) -> bool { c.name == "edit" || c.name == "write" }
 
 /// Runs the calls and answers them in the order the model made them. They run side by side, except that
 /// an edit runs alone, so the calls after it see the changed files. Nothing runs after an edit that
 /// failed: a test or a commit would work on the wrong files.
-priv fn run_tools(calls: Vec<ToolCall>, cancel: std.tasks.CancelToken) -> Vec<omb.llm.Part>
+priv fn run_tools(reply: Vec<omb.llm.Part>, calls: Vec<u64>, cancel: std.tasks.CancelToken) -> Vec<omb.llm.Part>
     needs { Tools, Link, std.tasks.Tasks } {
     let outputs: Vec<omb.tools.Output> = []
     let failed = false
     let from: u64 = 0
     while from < calls.len() {
-        let edits = is_edit(calls[from])
+        let edits = is_edit(reply[calls[from]])
         let to = from + 1
-        while !edits && to < calls.len() && !is_edit(calls[to]) { to += 1 }
+        while !edits && to < calls.len() && !is_edit(reply[calls[to]]) { to += 1 }
         let skip = failed && !cancel.is_cancelled()
-        let done = std.tasks.par_map(calls.slice(from, to), { c =>
-            if skip { omb.tools.Output.error("Not run: an edit before it, or its check, failed.") } else { run_tool(c, cancel) }
+        let done = std.tasks.par_map(calls.view_of()[from..to], { i =>
+            if skip { omb.tools.Output.error("Not run: an edit before it, or its check, failed.") } else { run_tool(reply[i], cancel) }
         })
         failed = failed || edits && done.any({ o => o.is_error })
         outputs.append_move(move done)
@@ -223,19 +212,23 @@ priv fn run_tools(calls: Vec<ToolCall>, cancel: std.tasks.CancelToken) -> Vec<om
     }
     let parts: Vec<omb.llm.Part> = []
     for i in 0..calls.len() {
-        parts.push(.ToolResult { id: calls[i].id.clone(), text: outputs[i].text.clone(), is_error: outputs[i].is_error })
+        if reply[calls[i]] is .ToolCall { id, .. } {
+            parts.push(.ToolResult { id: id.clone(), text: std.mem.take(mut outputs[i].text), is_error: outputs[i].is_error })
+        }
     }
-    for o in outputs {
-        for img in o.images { parts.push(.Image { mime: img.mime.clone(), data: img.data.clone() }) }
+    for o in move outputs {
+        for img in move o.images { parts.push(.Image { mime: img.mime, data: img.data }) }
     }
     parts
 }
 
-priv fn run_tool(c: ToolCall, cancel: std.tasks.CancelToken) -> omb.tools.Output needs { Tools, Link, std.tasks.Tasks } {
+priv fn run_tool(p: omb.llm.Part, cancel: std.tasks.CancelToken) -> omb.tools.Output needs { Tools, Link, std.tasks.Tasks } {
+    let .ToolCall { id, name, args } = p else { return omb.tools.Output.error("Not a tool call.") }
     if cancel.is_cancelled() { return omb.tools.Output.error("Not run: the user stopped the turn.") }
-    Link.emit(.ToolStarted { id: c.id.clone(), name: c.name.clone(), args: c.args.clone() })
-    let out = Tools.run(c.id, c.name, c.args, cancel)
-    Link.emit(.ToolFinished { id: c.id.clone(), output: out.clone() })
+    Link.emit(.ToolStarted { id: id.clone(), name: name.clone(), arg: main_argument(args) })
+    let out = Tools.run(id, name, args, cancel)
+    // Only the text needs two owners: the UI takes the diff and the model gets the images.
+    Link.emit(.ToolFinished { id: id.clone(), text: out.text.clone(), diff: std.mem.take(mut out.diff), is_error: out.is_error })
     out
 }
 
@@ -289,5 +282,7 @@ priv fn stream_once(req: omb.llm.Request, cancel: std.tasks.CancelToken) -> omb.
 }
 
 priv fn forward_deltas(deltas: std.sync.Channel<omb.llm.Delta>) needs { Link } {
-    while (try deltas.recv()).ok() is .Some(d) { Link.emit(.Delta(d.clone())) }
+    while (try deltas.recv()).ok() is .Some(d) {
+        if !(d is .ToolArgs { .. }) { Link.emit(.Delta(move d)) }
+    }
 }

@@ -250,7 +250,7 @@ priv fn App.status_parts(a: App) -> Vec<(str, Hue)> {
 
 /// Runs the interface until the user quits (0) or the terminal is lost (1). The caller keeps every
 /// handle, and calls `wake` after each message it puts in `inbox`.
-pub fn run(inbox: std.sync.Channel<Msg>, commands: std.sync.Sink<omb.agent.Command>, wake: terminal.WakeChannel, move start: Start) -> u8
+pub fn run(inbox: std.sync.Channel<Msg>, commands: std.sync.Sink<omb.agent.Command>, wake: terminal.WakeChannel, move a: App) -> u8
     needs { std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
     let config = tui.RunConfig {}
     let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
@@ -262,7 +262,6 @@ pub fn run(inbox: std.sync.Channel<Msg>, commands: std.sync.Sink<omb.agent.Comma
         rt.resize(size.ws_col, size.ws_row)
         rt.note_host_size(size)
     }
-    let a = App.new(move start)
     let scratch: [u8; 4096] = [0; 4096]
     let events: Vec<terminal.Event> = []
     while host.is_tty() && !a.quit {
@@ -299,7 +298,7 @@ pub fn run(inbox: std.sync.Channel<Msg>, commands: std.sync.Sink<omb.agent.Comma
 priv fn App.receive(mut a: App, inbox: std.sync.Channel<Msg>) -> bool {
     for _ in 0..1024 {
         match move inbox.try_recv() {
-            .Ok(msg) => a.on_msg(msg)
+            .Ok(msg) => a.on_msg(move msg)
             .Err(_) => return false
         }
     }

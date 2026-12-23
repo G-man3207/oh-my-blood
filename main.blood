@@ -153,7 +153,6 @@ fn prepare(resume: Option<str>) -> Ready
                 motion: settings.motion
                 compact_at: settings.context_limit()
                 used: omb.agent.context_used(session.usage)
-                messages: session.messages.clone()
             }
             setup: omb.agent.Setup { home, cwd: session.cwd.clone(), models, commands: context.commands.clone(), session }
         }
@@ -220,12 +219,13 @@ fn run_session(move r: Ready) -> u8
         if notice is .Some(text) { omb.agent.Display.show(.Notice(text.clone())) }
         let over = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move over)
+        let app = omb.ui.App.new(move start, setup.session.messages)
         scope {
             let agent = fork { omb.agent.drive(commands, setup) }
             let jobs = fork { omb.tools.Jobs.tend(over.token()) }
             let updates = fork { tell_about_updates(update, home, program, over.token()) }
             let sink = commands.sink()
-            let status = omb.ui.run(inbox, sink, wake, move start)
+            let status = omb.ui.run(inbox, sink, wake, move app)
             std.sync.Sink.release(move sink)
             std.sync.Channel.close(commands)
             std.sync.Channel.close(inbox)

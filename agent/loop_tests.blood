@@ -36,7 +36,10 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
                 omb.llm.Reply { parts: [.Text(text.clone())], usage: omb.llm.Usage { input: 10 }, stop: .End }
             }
             .Call(names) => omb.llm.Reply { parts: calls_of(names), usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
-            .Raw(part) => omb.llm.Reply { parts: [part.clone()], usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
+            .Raw(part) => {
+                if part is .ToolCall { id, args, .. } { let _ = out.send(.ToolArgs { id: id.clone(), json: args.clone() }) }
+                omb.llm.Reply { parts: [part.clone()], usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
+            }
             .CallWhenFull(name) => omb.llm.Reply { parts: calls_of([name.clone()]), usage: omb.llm.Usage { input: 10, cache_read: 890 }, stop: .ToolUse }
             .Fail(kind) => fail omb.llm.Error { kind, message: "scripted", retry_after_ms: 1 }
             .UsedUp => fail omb.llm.Error { kind: .RateLimit, message: "used up", retry_after_ms: 3_600_000 }
@@ -50,8 +53,9 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
         // Slow enough for a call that wrongly ran beside it to finish first.
         if name == "write" { let _ = cancel.wait_timeout(50_000_000) }
         std.sync.Shared.with_mutex(ran, { mut r => r.push(name.clone()) })
-        if name == "image" {
-            return omb.tools.Output { text: "ran image", images: [omb.tools.Image { mime: "image/png", data: "aW1n" }] }
+        if name == "image" || name == "large_image" {
+            let data = if name == "image" { "aW1n" } else { "aW1n".repeat(1_000_000) }
+            return omb.tools.Output { text: "ran image", images: [omb.tools.Image { mime: "image/png", data }] }
         }
         if name == "edit" { omb.tools.Output.error("no such line") } else { omb.tools.Output.ok("ran $name") }
     }
@@ -130,8 +134,46 @@ test "the model gets tool results in call order followed by their images" {
         ]
         assert history.len() == 4 && history[3].text() == "done"
         assert Probe.recorded() == 3
-        assert Probe.events().contains(.Delta(.Text("done")))
+        let events = Probe.events()
+        assert events.contains(.ToolFinished { id: "id-image", text: "ran image", diff: "", is_error: false })
+        assert events.contains(.Delta(.Text("done")))
     }
+}
+
+test "the three MB image's base64 buffer is allocated only once" {
+    provide { std.tasks.PoolTasks, Fake([]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let reply = calls_of(["large_image"])
+        // A single call runs on this thread, so the counter includes the tool and both events.
+        let before = std.perf.heap_bytes()
+        let parts = run_tools(reply, [0], source.token())
+        let allocated = std.perf.heap_bytes() - before
+        assert parts[1] is .Image { data, .. } && data.len() == 4_000_000
+        assert allocated < 8_000_000
+    }
+}
+
+test "the display gets no argument deltas or write contents" {
+    let args = "{\"content\":\"${"x".repeat(1_000_000)}\",\"path\":\"a.txt\",\"then\":\"\"}"
+    let call = omb.llm.Part.ToolCall { id: "1", name: "write", args }
+    provide { std.tasks.PoolTasks, Fake([.Raw(call.clone()), .Say("done")]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
+        assert history[1].parts == [call]
+        let events = Probe.events()
+        assert !events.any({ e => e is .Delta(.ToolArgs { .. }) })
+        assert events.contains(.ToolStarted { id: "1", name: "write", arg: "a.txt" })
+    }
+}
+
+test "the preview of a long edit keeps both ends and whole characters" {
+    let arg = main_argument("{\"input\":\"start${"€".repeat(500)}end\"}")
+    assert arg.starts_with("start") && arg.contains("…") && arg.ends_with("end")
+    assert arg.len() < 520 && std.bytes.is_valid_utf8(arg)
 }
 
 test "calls after an edit wait for it, and are skipped when it fails" {
