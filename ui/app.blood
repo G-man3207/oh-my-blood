@@ -201,6 +201,7 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
         .Ask { id, question, options } => {
             a.close()
             a.push(Entry { kind: .Reply, src: clean(question), at: a.now })
+            a.list.set_follow_tail(true, a.view_rows.to_i64())
             if !a.asking() {
                 a.stash = if a.picking is .Nothing { a.composer.input.text() } else { "" }
                 a.picking = .Nothing
@@ -230,6 +231,7 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
             a.end_turn()
             a.looping = false
             a.push(Entry { kind: .Failure, src: clean(message), at: a.now })
+            a.list.set_follow_tail(true, a.view_rows.to_i64())
         }
     }
 }

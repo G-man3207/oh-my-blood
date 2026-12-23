@@ -111,6 +111,33 @@ test "scrolling up stops following and End resumes" {
     assert r.t.contains("last")
 }
 
+priv fn scrolled_up() -> Rig {
+    let r = rig(40, 12)
+    r.say(.TurnStarted)
+    r.text("earlier output\n\n".repeat(20))
+    r.draw()
+    r.key(terminal.KEY_PAGE_UP, 0)
+    assert !r.a.list.is_following_tail()
+    r
+}
+
+test "questions come into view after scrolling up" {
+    let cases: Vec<Vec<str>> = [["yes", "no"], []]
+    for options in move cases {
+        let r = scrolled_up()
+        r.say(.Ask { id: "q", question: "Continue?", options })
+        r.draw()
+        assert r.t.contains("Continue?") && r.a.list.is_following_tail()
+    }
+}
+
+test "failures come into view after scrolling up" {
+    let r = scrolled_up()
+    r.say(.Failed("Connection lost"))
+    r.draw()
+    assert r.t.contains("Connection lost") && r.a.list.is_following_tail()
+}
+
 test "resume, resize and Ctrl-O lay out only the visible end of a long session" {
     let history: Vec<omb.llm.Message> = []
     for i in 0..500 {
