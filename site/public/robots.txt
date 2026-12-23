@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://ohmyblood.com/sitemap.xml
+Sitemap: https://www.ohmyblood.com/sitemap.xml

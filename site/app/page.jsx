@@ -22,7 +22,7 @@ const about = {
 	alternateName: "omb",
 	applicationCategory: "DeveloperApplication",
 	operatingSystem: "Linux, macOS",
-	url: "https://ohmyblood.com",
+	url: "https://www.ohmyblood.com",
 	sameAs: REPO,
 	license: `${REPO}/blob/main/LICENSE`,
 	offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },

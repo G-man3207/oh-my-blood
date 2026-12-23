@@ -9,7 +9,7 @@ const description =
 	"omb is a small, fast coding agent for the terminal, written in Blood. One file, a quick start and little memory. Use your ChatGPT, Grok or Claude plan, or an API key.";
 
 export const metadata = {
-	metadataBase: new URL("https://ohmyblood.com"),
+	metadataBase: new URL("https://www.ohmyblood.com"),
 	title,
 	description,
 	alternates: { canonical: "/" },
