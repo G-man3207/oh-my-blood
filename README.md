@@ -60,7 +60,7 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 |---|---|
 | Enter | Sends; while the agent works, steers it |
 | Shift-Enter, Alt-Enter | New line |
-| Esc | Stops the turn |
+| Esc | Stops the turn, including a running `grep` or `glob` |
 | Ctrl-O | Expands or collapses tool output and thinking |
 | Ctrl-C twice, `/quit` | Quits |
 | `/model` | Chooses the model and effort. In a loop, the change takes effect next round |

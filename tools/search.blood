@@ -46,17 +46,23 @@ priv fn start_search(cwd: str, path: str) -> FileSearch needs { std.sys.Fs } fai
     FileSearch { walk: walk.Walk.new(options), glob, base }
 }
 
-priv fn next_file(mut s: FileSearch) -> Option<FoundFile> needs { std.sys.Fs } {
-    while s.walk.next() is .Some(entry) {
+priv fn check_search(cancel: std.tasks.CancelToken) needs { std.tasks.Tasks } fails { FileError } {
+    if stopped(cancel) { fail FileError { message: "The user stopped the search." } }
+}
+
+priv fn next_file(mut s: FileSearch, cancel: std.tasks.CancelToken) -> Option<FoundFile>
+    needs { std.sys.Fs, std.tasks.Tasks } fails { FileError } {
+    loop {
+        check_search(cancel)?
+        let .Some(entry) = s.walk.next() else { return .None }
         if !(entry.kind is .File) { continue }
         if s.glob is .Some(glob) && !glob.matches(entry.rel, .File) { continue }
         return .Some(FoundFile { shown: std.path.join(s.base, entry.rel), path: entry.path })
     }
-    .None
 }
 
-priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots) -> Output
-    needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
+priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots, cancel: std.tasks.CancelToken) -> Output
+    needs { std.sys.Fs, std.tasks.Tasks } fails { FileError, std.sys.IoError } {
     let matcher = try { regex.Matcher.compile(args.pattern, regex.CompileOptions { budget: .Runtime })? } catch {
         regex.Refused { from, why, .. } => fail FileError { message: "The pattern is not a valid regular expression: $why, at byte $from." }
     }
@@ -68,7 +74,7 @@ priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots) -> Output
     let probe = !edges.any({ edge => args.pattern.contains(edge) })
     let out = ""
     let unread: u64 = 0
-    while next_file(mut search) is .Some(file) {
+    while next_file(mut search, cancel)? is .Some(file) {
         let loaded = (try load_bytes(file.path, file.shown)).ok()
         if loaded is .None { unread += 1 }
         let .Some(text) = (match move loaded {
@@ -79,6 +85,7 @@ priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots) -> Output
         let starts = line_starts(text)
         let hits: u64 = 0
         for n in 1..starts.len() {
+            check_search(cancel)?
             let line: view str = line_at(text, starts, n)
             if !matcher.is_match_bytes_at_scratch(line, 0, mut scratch) { continue }
             if out.len() > MAX_SHOWN {
@@ -104,10 +111,11 @@ priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots) -> Output
     Output.ok(out)
 }
 
-priv fn run_glob(args: GlobArgs, cwd: str) -> Output needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn run_glob(args: GlobArgs, cwd: str, cancel: std.tasks.CancelToken) -> Output
+    needs { std.sys.Fs, std.tasks.Tasks } fails { FileError, std.sys.IoError } {
     let search = start_search(cwd, args.path)?
     let found: Vec<(i64, str)> = []
-    while next_file(mut search) is .Some(file) {
+    while next_file(mut search, cancel)? is .Some(file) {
         // A file deleted during the walk is simply not listed.
         if (try std.sys.Fs.stat(file.path)).ok() is .Some(st) { found.push((st.modified.ns, file.shown)) }
     }

@@ -11,7 +11,7 @@ fn ask_for_task(cancel: std.tasks.CancelToken) -> Vec<omb.llm.Message>
 
 layer TestWorkspace(folder: str): Workspace {
     fn cwd() -> str { folder.clone() }
-    fn file(name: str, args: str) -> Option<omb.tools.Output> { .None }
+    fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output> { .None }
     fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.ok("ran $name") }
 }
 
