@@ -200,6 +200,13 @@ test "install.sh verifies the selected release and replaces omb in a relative fo
     }
 }
 
+test "CI runs blood lint as a separate step" {
+    provide { std.sys.Host } {
+        let workflow = std.sys.Fs.read_text(".github/workflows/build.yml")?
+        assert workflow.lines().any({ line => line.trim() == "- run: blood lint" })
+    }
+}
+
 test "CI fetches the locked Blood installer and rejects changed bytes before execution" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-ci")?
