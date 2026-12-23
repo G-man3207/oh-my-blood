@@ -138,7 +138,7 @@ To check the website locally, use Node.js 26 and run `cd site && npm ci && npm r
 
 ## Settings
 
-`~/.omb/settings.json`; every field is optional.
+Every top-level field in `~/.omb/settings.json` is optional.
 
 ```json
 {
@@ -152,13 +152,26 @@ To check the website locally, use Node.js 26 and run `cd site && npm ci && npm r
       "name": "my-server",
       "base_url": "http://localhost:8000/v1",
       "api": "Completions",
-      "models": [{ "id": "my-model", "context_window": 128000, "max_tokens": 16000 }]
+      "models": [
+        {
+          "id": "my-model",
+          "name": "My Model",
+          "context_window": 128000,
+          "max_tokens": 16000,
+          "efforts": ["Low", "Medium", "High", "Xhigh"],
+          "images": true
+        }
+      ]
     }
   ]
 }
 ```
 
 For Grok, set `model` to `xai/grok-4.7` for an API key or `xai-oauth/grok-4.7` for browser sign-in.
+
+`effort` sets the model's reasoning effort. The values are case-sensitive: `Off`, `Minimal`, `Low`, `Medium`, `High`, `Xhigh` (the default) and `Max`.
+
+`motion` defaults to `true`. Set it to `false` to show new text without a fade and replace the animated drop with a steady dot while omb works.
 
 `/context` saves either `compact_at_percent` (1–100) or `compact_at_tokens` (a positive integer). The percentage is of each model's full window. If a token limit is as large as a model's window or larger, omb uses 80% on that model to leave room for the summary.
 
@@ -169,6 +182,12 @@ omb checks the last usage the provider reported before sending the next prompt o
 `omb update` and automatic updates check the installer before running it. To do the same on a first install, download `install.sh` from the URL in [update.blood](update.blood) and compare its SHA-256 with the one listed there before running it.
 
 `api` is `Completions`, `Responses` or `Anthropic`. The key for `my-server` is `MY_SERVER_API_KEY`, or `omb login my-server`.
+
+Each custom model needs `id`, `context_window` and `max_tokens`. The other fields are optional:
+
+- `name` is the label in `/model` and the status line. It defaults to `id`.
+- `efforts` lists the `effort` values this model supports. If you omit it or use `[]`, `/model` skips the effort picker.
+- `images` defaults to `false`. Set it to `true` if the model accepts images.
 
 Use HTTPS for `base_url`, even on a private network. Plain HTTP is allowed only on loopback, such as `http://localhost:8000/v1` or `http://127.0.0.1:8000/v1`.
 
