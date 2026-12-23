@@ -4,18 +4,23 @@ namespace omb
 struct Stage { home: str, from: Source, omb: str }
 
 /// The installer writes `new` where it is told to install.
-fn stage(dir: str, version: str) -> Stage needs { std.sys.Fs } fails { std.sys.IoError } {
+fn stage(dir: str, version: str) -> Stage needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let tags = std.path.join(dir, "tag")
     let bin = std.path.join(dir, "bin")
     std.sys.Fs.make_dir_all(tags)?
     std.sys.Fs.make_dir_all(bin)?
     std.sys.write_text(std.path.join(tags, "v$version"), "")?
     std.sys.write_text(std.path.join(dir, "install.sh"), r#"printf new > "$OMB_INSTALL_DIR/omb""#)?
-    std.sys.write_text(std.path.join(bin, "omb"), "old")?
+    let omb = std.path.join(bin, "omb")
+    std.sys.write_text(omb, "old")?
+    let runnable = std.sys.command("chmod")
+    std.sys.arg(mut runnable, "755")
+    std.sys.arg(mut runnable, omb)
+    let _ = std.sys.Process.run(runnable)?
     Stage {
         home: dir.clone()
         from: Source { latest: "file://$tags/v$version", installer: "file://$dir/install.sh" }
-        omb: std.path.join(bin, "omb")
+        omb
     }
 }
 
