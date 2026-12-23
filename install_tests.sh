@@ -56,7 +56,7 @@ chmod +x sha256sum
 refuses "doesn't match its checksum"
 [ ! -e ran ] || fail 'Ran the binary after the checker failed'
 rm sha256sum
-BROKEN=1 refuses "this build doesn't run"
+(export BROKEN=1; refuses "this build doesn't run")
 
 export OMB_VERSION=v9.9.9 expected="$releases/download/v9.9.9"
 sh "$installer"
