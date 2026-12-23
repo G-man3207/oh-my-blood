@@ -101,13 +101,13 @@ pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
             .New => s.start_over()
             .SetModel { provider, id, effort } => s.set_model(provider, id, effort)
             .SetContext(limit) => set_context(s.home, limit)
-            .Prompt { text, images } => {
-                let _ = s.turn(commands, s.prompt(text, images), mut later)
+            .Prompt(text) => {
+                let _ = s.turn(commands, s.prompt(text), mut later)
             }
             .Loop(text) => {
                 s.start_over()
                 // Queue the next round behind any model changes, but never behind a stop.
-                if s.turn(commands, s.prompt(text, []), mut later) && later.all({ c => c is .SetModel { .. } }) {
+                if s.turn(commands, s.prompt(text), mut later) && later.all({ c => c is .SetModel { .. } }) {
                     later.push(move next)
                 }
             }
@@ -126,7 +126,7 @@ priv fn agent_messages() -> Vec<str> needs { Display, omb.tools.Agents } {
 /// Tells the other agents what the user asked this one.
 priv fn note_prompt(c: Command) needs { omb.tools.Agents } {
     match c {
-        .Prompt { text, .. } | .Loop { text } => omb.tools.Agents.heard_user(text)
+        .Prompt(text) | .Loop(text) => omb.tools.Agents.heard_user(text)
         _ => {}
     }
 }
@@ -145,7 +145,7 @@ priv fn await_command(commands: std.sync.Channel<Command>) -> Option<Command>
                 let ended = omb.tools.Jobs.drain()
                 if !ended.is_empty() { Display.show(.Notice("A background job ended.")) }
                 ended.append_move(agent_messages())
-                if !ended.is_empty() { return .Some(.Prompt { text: std.text.join(ended, "\n\n"), images: [] }) }
+                if !ended.is_empty() { return .Some(.Prompt(std.text.join(ended, "\n\n"))) }
             }
         }
     }
@@ -163,7 +163,7 @@ pub fn empty_session(cwd: str) -> omb.store.Session {
 }
 
 /// The user's message, with a plugin's slash command replaced by the prompt it stands for.
-priv fn Setup.prompt(s: Setup, text: str, images: Vec<omb.tools.Image>) -> omb.llm.Message {
+priv fn Setup.prompt(s: Setup, text: str) -> omb.llm.Message {
     let full = text.clone()
     if text.starts_with("/") {
         let space = text.find(" ") ?? text.len()
@@ -171,9 +171,7 @@ priv fn Setup.prompt(s: Setup, text: str, images: Vec<omb.tools.Image>) -> omb.l
             if text[1..space] == c.name { full = c.expand(text[space..].clone().trim()) }
         }
     }
-    let m = user_text(full)
-    for i in images { m.parts.push(.Image { mime: i.mime.clone(), data: i.data.clone() }) }
-    m
+    user_text(full)
 }
 
 priv fn Setup.set_model(mut s: Setup, provider: str, id: str, effort: omb.llm.Effort)
@@ -291,7 +289,7 @@ priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.
         match c {
             .TurnDone => return
             .Prompt { .. } if source.is_cancelled() => later.push(c.clone())
-            .Prompt { text, images } => Desk.steer(s.prompt(text, images))
+            .Prompt(text) => Desk.steer(s.prompt(text))
             .Answer { id, text } => Desk.answer(id, text)
             .Stop | .Quit | .New | .Loop { .. } => {
                 source.cancel()

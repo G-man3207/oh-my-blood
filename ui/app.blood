@@ -522,7 +522,7 @@ priv fn App.submit(mut a: App) {
             a.looping = true
             a.out.push(.Loop { text: text[6..].trim() })
         } else {
-            a.out.push(.Prompt { text: move text, images: [] })
+            a.out.push(.Prompt(move text))
         }
     }
 }

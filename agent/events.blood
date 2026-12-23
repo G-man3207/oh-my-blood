@@ -26,7 +26,7 @@ pub enum Event {
 @derive(Eq, Show)
 pub enum Command {
     /// Starts a turn, or steers the one that is running.
-    Prompt { text: str, images: Vec<omb.tools.Image> }
+    Prompt { text: str }
     Stop
     Answer { id: str, text: str }
     SetModel { provider: str, id: str, effort: omb.llm.Effort }
