@@ -1,12 +1,9 @@
 name: build
 
-# Only the owner's pushes. The repository's Actions policy enforces the same from outside this file.
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
     tags: ["v*"]
-    # Vercel builds the site; tags ignore this list.
-    paths-ignore: ["site/**"]
 
 permissions:
   contents: read
@@ -50,7 +47,7 @@ jobs:
           path: omb-*.tar.gz
 
   release:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

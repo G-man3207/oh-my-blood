@@ -96,6 +96,12 @@ blood pkg fetch
 blood build omb.main -o ./omb
 ```
 
+### Development checks
+
+Run `npx husky@9.1.7` once per clone from the repository root. Husky runs `blood check` and `blood lint` before each commit, then tests and builds omb before each push. Node.js is only needed to install the hooks.
+
+For a cross-platform build, choose **Actions → build → Run workflow** on GitHub. Pushing a `v*` tag also runs the build and publishes a release if the version matches. Manual runs never publish.
+
 ## Settings
 
 `~/.omb/settings.json`; every field is optional.
