@@ -74,6 +74,16 @@ test "skills come from every place, and the project's wins over the user's" {
     }
 }
 
+test "unquoted front matter keeps multibyte characters at either end" {
+    provide { std.sys.MemFs } {
+        put("/repo/.omb/skills/ship/SKILL.md", "---\nname: 発送\ndescription: 🚀 Ship it\n---\n")?
+        put("/home/.omb/plugins/kit/commands/fix.md", "---\ndescription: Fix café\n---\nFix it")?
+        let c = load_context("/home", "/repo")?
+        assert c.skills[0].name == "発送" && c.skills[0].description == "🚀 Ship it"
+        assert c.commands[0].description == "Fix café"
+    }
+}
+
 test "disable-model-invocation skips the skill without adding a slash command" {
     provide { std.sys.MemFs } {
         let dir = "/home/.omb/plugins/kit/skills"
