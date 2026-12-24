@@ -28,8 +28,6 @@ test "Responses: a turn decodes in order and goes back unchanged" {
         .Thinking("Act.")
         .Text("On it")
         .ToolCall { id: "call_1", name: "bash" }
-        .ToolArgs { id: "call_1", json: r#"{"command":"# }
-        .ToolArgs { id: "call_1", json: r#""ls"}"# }
     ]
     assert reply.stop == .ToolUse
     assert reply.usage == Usage { input: 100, output: 57, cache_read: 400 }
@@ -61,14 +59,14 @@ test "Responses: a turn decodes in order and goes back unchanged" {
     assert body_field(responses_body(req), "reasoning")? == r#"{"effort":"none","summary":"auto"}"#
 }
 
-test "Responses: arguments that arrive whole are kept" {
+test "Responses: whole arguments stay in the reply and out of the stream" {
     let out: Vec<Delta> = []
     let reply = check_reply(.Responses, "xai", [
         r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"c","name":"ls","arguments":"{\"p\":1}"}}"#
         r#"{"type":"response.completed","response":{"status":"completed"}}"#
     ], mut out)?
     assert reply.parts == [.ToolCall { id: "c", name: "ls", args: r#"{"p":1}"# }]
-    assert out == [.ToolCall { id: "c", name: "ls" }, .ToolArgs { id: "c", json: r#"{"p":1}"# }]
+    assert out == [.ToolCall { id: "c", name: "ls" }]
 }
 
 test "Responses: unfinished and failed replies" {

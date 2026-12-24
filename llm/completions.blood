@@ -125,7 +125,7 @@ priv fn push_assistant_chat(mut b: std.bytes.Bytes, m: Model, msg: Message, empt
     b.push_byte('}')
 }
 
-/// Reads one event into `d`, adding what it brought to `out`. True after the reply's last event.
+/// Reads one event into `d`, adding visible changes to `out`. True after the reply's last event.
 pub fn completions_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
     if data.trim() == "[DONE]" {
         d.complete = true
@@ -199,6 +199,6 @@ priv fn chat_calls(mut d: Draft, ev: std.json.Cursor, move calls: std.json.Curso
             if id.is_empty() { id = "call_${ev.str_or("id", "")?}_$key" }
             open_tool(mut d, key, move id, move name, mut out)
         }
-        add_args(mut d, key, move args, mut out)
+        add_args(mut d, key, args)
     }
 }

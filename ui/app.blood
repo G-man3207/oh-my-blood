@@ -264,7 +264,6 @@ priv fn App.on_delta(mut a: App, delta: omb.llm.Delta) {
             a.close()
             let _ = a.tool_entry(id, name)
         }
-        .ToolArgs { .. } => {}
     }
 }
 

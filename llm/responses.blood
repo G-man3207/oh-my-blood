@@ -130,7 +130,7 @@ priv fn push_assistant_items(mut b: std.bytes.Bytes, m: Model, msg: Message, emp
     }
 }
 
-/// Reads one event into `d`, adding what it brought to `out`. True after the reply's last event.
+/// Reads one event into `d`, adding visible changes to `out`. True after the reply's last event.
 pub fn responses_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
     try {
         openai_event(mut d, data, mut out)?
@@ -152,7 +152,7 @@ priv fn openai_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails
         let i = open_block(mut d, key, .Thinking)
         if !d.blocks[i].text.is_empty() { add_thinking(mut d, key, "\n\n", mut out) }
     } else if kind == "response.function_call_arguments.delta" {
-        add_args(mut d, key, ev.field("delta")?.as_str()?, mut out)
+        add_args(mut d, key, ev.field("delta")?.as_str()?)
     } else if kind == "response.output_item.added" || kind == "response.output_item.done" {
         let item = ev.field("item")?
         let what = item.str_or("type", "")?
@@ -163,7 +163,7 @@ priv fn openai_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails
             }
             // xAI sends the arguments whole, without deltas.
             let i = find_block(d, key, .Tool)
-            if done && d.blocks[i].text.is_empty() { add_args(mut d, key, item.str_or("arguments", "")?, mut out) }
+            if done && d.blocks[i].text.is_empty() { d.blocks[i].text = item.str_or("arguments", "")? }
         } else if what == "reasoning" {
             let i = open_block(mut d, key, .Thinking)
             if done { d.blocks[i].signature = replayable(d.provider, item)? }

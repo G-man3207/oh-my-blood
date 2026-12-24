@@ -94,11 +94,10 @@ priv fn open_tool(mut d: Draft, key: u64, move id: str, move name: str, mut out:
     d.blocks.push(Block { key, kind: .Tool, id, name })
 }
 
-priv fn add_args(mut d: Draft, key: u64, move json: str, mut out: Vec<Delta>) {
+priv fn add_args(mut d: Draft, key: u64, json: str) {
     let i = find_block(d, key, .Tool)
     if json.is_empty() || i == d.blocks.len() { return }
     d.blocks[i].text.push(json)
-    out.push(.ToolArgs { id: d.blocks[i].id.clone(), json })
 }
 
 /// A provider rejects another provider's thinking, so each proof is stored with its owner's name.
