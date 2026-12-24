@@ -236,10 +236,15 @@ test "install.sh verifies the selected release and replaces omb in a relative fo
     }
 }
 
-test "CI runs blood lint as a separate step" {
+test "CI checks every branch and reserves releases for tag pushes" {
     provide { std.sys.Host } {
         let workflow = std.sys.Fs.read_text(".github/workflows/build.yml")?
-        assert workflow.lines().any({ line => line.trim() == "- run: blood lint" })
+        assert workflow.contains("push:\n    branches: [\"**\"]\n    tags: [\"v*\"]")
+        assert workflow.contains("workflow_dispatch:")
+        for command in ["check", "lint", "test"] {
+            assert workflow.lines().any({ line => line.trim() == "run: blood $command" })
+        }
+        assert workflow.contains("release:\n    if: github.event_name == 'push' && github.ref_type == 'tag'")
     }
 }
 
