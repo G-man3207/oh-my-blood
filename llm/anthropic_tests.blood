@@ -58,6 +58,14 @@ test "Anthropic: a turn decodes in order and goes back unchanged" {
     assert body_field(glm, "thinking")? == r#"{"type":"enabled","budget_tokens":16000}"#
 }
 
+test "Anthropic: a note for the user shows as text and goes back as thinking" {
+    let d = Draft { provider: "p", notes: true }
+    let out: Vec<Delta> = []
+    for event in claude_turn() { let _ = claude_event(mut d, event, mut out, { move name => .Some(move name) })? }
+    assert out[0] == .Text("Look ") && out[1] == .Text("first.")
+    assert d.reply()?.parts[0] is .Thinking { text, signature } && text == "Look first." && !signature.is_empty()
+}
+
 test "Anthropic: failures inside the stream" {
     let cut = claude_turn()
     let _ = cut.pop()?

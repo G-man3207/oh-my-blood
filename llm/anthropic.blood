@@ -23,11 +23,19 @@ priv fn drops_stale_thinking(id: str) -> bool {
     v >= 505 || (v >= 501 && id.contains("fable"))
 }
 
+/// These Claudes write their longer notes for the user as thinking, which only the `updates` display tells
+/// from their reasoning.
+priv fn hides_notes(id: str) -> bool {
+    let v = claude_version(id)
+    v >= 505 && !id.contains("haiku") || v >= 500 && id.contains("fable")
+}
+
 /// The `anthropic-beta` header, empty when the request needs none.
 priv fn anthropic_betas(m: Model, oauth: bool) -> str {
     let betas: Vec<str> = []
     if oauth { betas.push("oauth-2025-04-20") }
     if drops_stale_thinking(m.id) { betas.push("thinking-binding-controls-2026-08-01") }
+    if hides_notes(m.id) { betas.push("thinking-display-updates-2026-08-18") }
     std.text.join(betas, ",")
 }
 
@@ -160,7 +168,7 @@ priv fn push_claude_thinking(mut b: std.bytes.Bytes, m: Model, want: Effort) {
     if version >= 406 {
         b.push_str(r#","thinking":{"type":"adaptive""#)
         // From 4.7 on, thinking text stays empty unless asked for.
-        if version >= 407 { push_field(mut b, "display", "summarized") }
+        if version >= 407 { push_field(mut b, "display", if hides_notes(m.id) { "updates" } else { "summarized" }) }
         if drops_stale_thinking(m.id) { b.push_str(r#","block_binding":{"prefix_mismatch_behavior":"drop_block"}"#) }
         b.push_str("},\"output_config\":{\"effort\":\"$name\"}")
         return
