@@ -226,13 +226,17 @@ priv fn push_code(mut d: Doc, info: [u8], text: [u8], lead: str, rest: str, f: F
     let words = utf8(info).trim().split(" ")
     let lexer = syntax.start(if words.is_empty() { "" } else { words[0] })
     let spans: Vec<syntax.Span> = []
-    let first = true
-    for row in utf8(text).lines() {
+    let runs: Vec<InkRun> = []
+    let code = utf8(text)
+    let at: u64 = 0
+    while at < code.len() {
+        let start = at
+        let end = std.bytes.next_line(code, mut at)
+        let row: view str = code[start..end]
         syntax.lex_line(mut lexer, row, mut spans)
-        let line = Doc {}
-        for s in spans { line.put(row[s.start..s.end], code_ink(s.tone)) }
-        d.wrap(line, if first { lead } else { rest }, rest, f)
-        first = false
+        runs.clear()
+        for s in spans { runs.push(InkRun { end: s.end, ink: code_ink(s.tone) }) }
+        d.wrap_runs(row, runs, if start == 0 { lead } else { rest }, rest, f)
     }
 }
 
