@@ -2,7 +2,7 @@ Package {
     name: "omb"
     version: "0.1.7"
     entry: "omb.main"
-    toolchain: "0.0.19"
+    toolchain: "0.0.20"
     ffi: Ffi {}
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
