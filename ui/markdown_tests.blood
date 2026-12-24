@@ -50,6 +50,20 @@ test "markdown reads like a page" {
     assert got.contains("\n  quoted text\n\na   b\n1  22\n\nLast line.\n")
 }
 
+test "table layout skips cells beyond the header without copying the row" {
+    let extra = "x".repeat(65_536)
+    let src = "| a | b |\n|---|---|\n| 1 | **2** | $extra |\n| 3 |\n| 4 | 5 |"
+    let doc = Doc {}
+    let allocated: u64 = 0
+    md.parse_events(src, .Gfm) { batch, mut inlines =>
+        let before = std.perf.heap_bytes()
+        push_blocks(mut doc, batch, mut inlines, .Text, Format { width: 60 })
+        allocated += std.perf.heap_bytes() - before
+    }
+    assert doc_text(doc) == "a  b\n1  2\n3  \n4  5\n"
+    assert allocated < extra.len()
+}
+
 test "a document streamed byte by byte ends like the same document at once" {
     let f = Format { width: 30 }
     let e = Entry { kind: .Reply, done: false }

@@ -241,14 +241,20 @@ priv fn push_table(mut d: Doc, text: [u8], columns: [md.TableColumn], body: u64,
     let bold = Ink { hue, attrs: ui.tokens.ATTR_BOLD }
     let faint = Ink { hue: .Faint }
     let table: Vec<Vec<Doc>> = [[inline_doc(c.cell.slice(text), mut inlines, bold, true) for c in columns]]
-    for row in utf8_rows(text, body) {
-        let spans: Vec<md.Span> = []
+    let spans: Vec<md.Span> = []
+    let at = body
+    while at < text.len {
+        let start = at
+        let end = std.bytes.next_line(text, mut at)
+        if start == end { continue }
+        let row = text[start..end]
         md.split_table_row(row, mut spans)
+        spans.truncate(columns.len)
         table.push([inline_doc(s.slice(row), mut inlines, Ink { hue }, true) for s in spans])
     }
     let widths = Vec.filled<u64>(columns.len, 0)
     for row in table {
-        for i in 0..std.num.min(row.len(), widths.len()) {
+        for i in 0..row.len() {
             widths[i] = std.num.max(widths[i], ui.tokens.str_width_with(row[i].text, f.method))
         }
     }
@@ -258,7 +264,7 @@ priv fn push_table(mut d: Doc, text: [u8], columns: [md.TableColumn], body: u64,
     for r in 0..table.len() {
         if !fits && r == 0 { continue }
         let line = Doc {}
-        for i in 0..std.num.min(table[r].len(), widths.len()) {
+        for i in 0..table[r].len() {
             if fits {
                 let pad = widths[i] - ui.tokens.str_width_with(table[r][i].text, f.method)
                 let before = match columns[i].align {
@@ -285,15 +291,4 @@ priv fn push_table(mut d: Doc, text: [u8], columns: [md.TableColumn], body: u64,
             d.wrap(line, if r == 1 { lead } else { rest }, rest, f)
         }
     }
-}
-
-priv fn utf8_rows(text: [u8], body: u64) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = []
-    let at = body
-    while at < text.len {
-        let end = std.bytes.find_byte(text, at, text.len, '\n')
-        if end > at { out.push(std.slice.to_vec(text[at..end])) }
-        at = end + 1
-    }
-    out
 }
