@@ -1,5 +1,15 @@
 namespace omb
 
+test "package.blood matches the version checked against the release tag" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let cmd = std.sys.command(std.sys.Env.var("BLOOD_WS_TEST_COMPILER") ?? "blood")
+        cmd.args = ["pkg", "info", "omb", "--json"]
+        let info = std.sys.Process.run(cmd)?
+        let version = std.json.Cursor.new(info.stdout).field("version")?.as_str()?
+        std.r#test.assert_msg(version == VERSION, "package.blood: $version, main.blood: $VERSION")
+    }
+}
+
 test "the README covers CLI usage and installer options" {
     provide { std.sys.Host } {
         let readme = std.sys.Fs.read_text("README.md")?
