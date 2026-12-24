@@ -68,8 +68,8 @@ priv fn run_edit(args: EditArgs, cwd: str, mut snaps: Snapshots) -> Output
     needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
     let clip = Clipboard { saved: snaps.registers }
     let changes: Vec<FileChange> = []
-    for s in parse_patch(args.input)? {
-        let change = check_section(s, cwd, mut snaps, mut clip)?
+    for s in move parse_patch(args.input)? {
+        let change = check_section(mut s, cwd, mut snaps, mut clip)?
         for c in changes {
             if c.path == change.path { fail bad_row(s.row, "${s.path} already has a section. Put all its operations under one header.") }
             if !change.dest.is_empty() && c.dest_path == change.dest_path { fail bad_row(s.row, "two files cannot both move to ${s.dest}.") }
@@ -88,8 +88,8 @@ priv fn run_edit(args: EditArgs, cwd: str, mut snaps: Snapshots) -> Output
     out
 }
 
-/// Checks one section against the disk and works out the new text, changing nothing.
-priv fn check_section(s: Section, cwd: str, mut snaps: Snapshots, mut clip: Clipboard) -> FileChange
+/// Checks one section against the disk and works out the new text without writing it.
+priv fn check_section(mut s: Section, cwd: str, mut snaps: Snapshots, mut clip: Clipboard) -> FileChange
     needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
     let path = locate_file(cwd, s.path)?
     if !std.sys.Fs.exists(path)? { fail bad_row(s.row, "${s.path} does not exist. Create files with `write`.") }
@@ -113,7 +113,7 @@ priv fn check_section(s: Section, cwd: str, mut snaps: Snapshots, mut clip: Clip
         dest_path = locate_file(cwd, s.dest)?
         if std.sys.Fs.exists(dest_path)? { fail bad_row(s.row, "${s.dest} already exists, so ${s.path} cannot move there.") }
     }
-    let new = apply_hunks(old, s.hunks, mut clip)?
+    let new = apply_hunks(old, mut s.hunks, mut clip)?
     FileChange { shown: s.path.clone(), path, old, new, remove: s.remove, dest: s.dest.clone(), dest_path }
 }
 
@@ -161,7 +161,7 @@ priv fn apply_change(c: FileChange, mut snaps: Snapshots, mut out: Output) needs
 }
 
 /// `text` with every hunk applied. Hunks count lines in `text`, whatever their order.
-priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fails { FileError } {
+priv fn apply_hunks(text: str, mut hunks: Vec<Hunk>, mut clip: Clipboard) -> str fails { FileError } {
     let total = line_count(text)
     let first = first_line(text)
     let order = [i for i in 0..hunks.len()]
@@ -179,13 +179,12 @@ priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fai
         starts[i] = pos
         line = at
     }
-    let bodies: Vec<str> = []
     for i in 0..hunks.len() {
         let h = hunks[i]
         if h.at != AT_END && h.at + h.gone > total {
             fail bad_row(h.row, "it reaches past the end of the file, which has $total lines.")
         }
-        bodies.push(hunk_body(h, text, starts[i], mut clip)?)
+        resolve_hunk(mut hunks[i], text, starts[i], mut clip)?
     }
     let eol = if text[..diff.advance_lines(text, first, 1)].ends_with("\r\n") { "\r\n" } else { "\n" }
     let out = text[..first].clone()
@@ -196,7 +195,7 @@ priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fai
         let at = starts[i]
         if at < done { fail bad_row(h.row, "it touches lines that line $last_row of the input already changes.") }
         out.push(text[done..at])
-        let body = bodies[i]
+        let body = h.body
         if !body.is_empty() && out.len() > first && !out.ends_with("\n") { out.push(eol) }
         out.reserve(body.len())
         let offset: u64 = 0
@@ -215,11 +214,11 @@ priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fai
     out
 }
 
-/// Keep cuts as one block. Only split lines when writing them with the destination's line ending.
-priv fn hunk_body(h: Hunk, text: str, start: u64, mut clip: Clipboard) -> str fails { FileError } {
+/// PUT already has a body. Resolve pastes before later cuts can overwrite their registers.
+priv fn resolve_hunk(mut h: Hunk, text: str, start: u64, mut clip: Clipboard) fails { FileError } {
     let register = h.register
     match h.op {
-        .Put => h.body.clone()
+        .Put => {}
         .Cut => {
             let lines = text[start..diff.advance_lines(text, start, h.gone)].clone()
             if register.is_empty() {
@@ -228,17 +227,16 @@ priv fn hunk_body(h: Hunk, text: str, start: u64, mut clip: Clipboard) -> str fa
             } else {
                 clip.pending.insert(register.clone(), lines)
             }
-            ""
+        }
+        .Paste if !register.is_empty() => {
+            h.body = clip.pending.get(register) ?? clip.saved.get(register) ?? fail bad_row(h.row, "nothing was cut to @$register before this line.")
         }
         .Paste => {
-            if !register.is_empty() {
-                return clip.pending.get(register) ?? clip.saved.get(register) ?? fail bad_row(h.row, "nothing was cut to @$register before this line.")
-            }
             if clip.waiting != 1 {
                 fail bad_row(h.row, "a paste without a name needs exactly one unnamed CUT before it, not ${clip.waiting}. Name them: `CUT 1.=2 @a`, `PUT >9 @a`.")
             }
             clip.waiting = 0
-            std.mem.take(mut clip.unnamed)
+            h.body = std.mem.take(mut clip.unnamed)
         }
     }
 }

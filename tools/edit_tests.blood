@@ -16,7 +16,7 @@ test "every hunk counts lines in the file as read, in any order" {
     }
 }
 
-test "parsing a large PUT does not allocate a string per row" {
+test "a large PUT stores its rows in one body and reuses it" {
     let rows = "+x\n".repeat(65_536)
     let input = "[a#1234]\nPUT >$:\n${rows}\n+last\r\n+終"
     let before = std.perf.heap_bytes()
@@ -25,6 +25,14 @@ test "parsing a large PUT does not allocate a string per row" {
     assert sections[0].hunks[0].body == "${"x\n".repeat(65_536)}\nlast\r\n終\n"
     // Even including the body, less than one 16-byte view per three-byte row.
     assert allocated < 4 * input.len()
+
+    let clip = Clipboard { saved: Map.new() }
+    before = std.perf.heap_bytes()
+    let edited = apply_hunks("", mut sections[0].hunks, mut clip)?
+    allocated = std.perf.heap_bytes() - before
+    assert edited == "${"x\n".repeat(65_536)}\nlast\n終\n"
+    // Allow the output buffer to round up to twice its length, but not a second buffer.
+    assert allocated < 3 * edited.len()
 }
 
 test "a cut can move the last line to the top without indexing every line" {
@@ -33,7 +41,7 @@ test "a cut can move the last line to the top without indexing every line" {
     let hunks: Vec<Hunk> = [parse_hunk("CUT 65538.=65538", 1)?, parse_hunk("PUT <1", 2)?]
     let clip = Clipboard { saved: Map.new() }
     let before = std.perf.heap_bytes()
-    let edited = apply_hunks(text, hunks, mut clip)?
+    let edited = apply_hunks(text, mut hunks, mut clip)?
     let allocated = std.perf.heap_bytes() - before
     assert edited == "\u{feff}tail\r\nhead\r\n$blanks"
     assert allocated < 8 * blanks.len()
@@ -45,7 +53,7 @@ test "cutting and pasting a block does not allocate a string per line" {
     let hunks: Vec<Hunk> = [parse_hunk("CUT 2.=65538 @block", 1)?, parse_hunk("PUT <1 @block", 2)?]
     let clip = Clipboard { saved: Map.new() }
     let before = std.perf.heap_bytes()
-    let edited = apply_hunks(text, hunks, mut clip)?
+    let edited = apply_hunks(text, mut hunks, mut clip)?
     let allocated = std.perf.heap_bytes() - before
     assert edited == "\u{feff}${"x\n".repeat(65_536)}tail\nhead"
     // Including the output, less than one 24-byte string per three-byte row.
