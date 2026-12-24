@@ -55,10 +55,10 @@ priv struct Ended {
     output: Output
 }
 
-/// Runs `$0` with no stdin, and kills it and its children once omb is gone: the pipe on descriptor 3
-/// closes however omb ends.
+/// Runs `$0` with no stdin, and kills it and all it started once omb is gone: the pipe on descriptor 3
+/// closes however omb ends. `timeout` moves its command to a process group of its own, but not to another session.
 const GUARDED: str = r#"exec 3<&0 </dev/null
-{ read -r _ <&3; kill -KILL 0; } >/dev/null 2>&1 &
+{ read -r _ <&3; pkill -KILL -s $$; kill -KILL 0; } >/dev/null 2>&1 &
 exec 3<&-
 exec bash -c -- "$0""#
 
@@ -150,8 +150,22 @@ priv fn start_job(mut s: State, call: BashArgs, cwd: str, now: u64) -> u64 needs
 
 priv fn drop_job(move job: Job) needs { std.sys.Process, std.sys.Fs } {
     let Job { io, log, .. } = move job
-    io.abort()
+    kill_all(move io)
     close_log(move log)
+}
+
+/// Ends a command or an interpreter with everything it started.
+priv fn kill_all(move io: std.sys.IoChild) needs { std.sys.Process } {
+    let sid = io.pid()
+    let exit = io.try_wait() ?? .None
+    io.abort()
+    // This reaches what `timeout` moved to another process group. The search takes longer than most commands,
+    // so nobody waits for it, and one that ended by itself goes without. On macOS, `pkill` can't do this.
+    if exit is .Some(.Code(_)) { return }
+    let cmd = std.sys.command("bash")
+    // When omb quits, its terminal may hang up on the search too.
+    for a in ["-c", "trap '' HUP; pkill -KILL -s $$0 >/dev/null 2>&1 &", "$sid"] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }
 
 priv fn pump_job(mut job: Job) -> bool needs { std.sys.Fs } {

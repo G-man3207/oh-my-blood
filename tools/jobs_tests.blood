@@ -65,6 +65,31 @@ test "a timeout, or a command's own end, kills what it left running" {
     }
 }
 
+test "a killed command, or the end of omb, also ends what `timeout` moved to another process group" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        // `pkill` can't look for a session on macOS, which has no /proc either.
+        if !std.sys.Fs.exists("/proc/self/stat")? { return }
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let command = "timeout 60 bash -c 'echo $$$$ > pid; sleep 60' | cat; timeout 60 sleep 60"
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let args = std.json.encode(BashArgs { command: command.clone(), timeout: .Some(1) })
+            assert tool("bash", args, t.path(), source.token()).text == "[timed out after 1 s and was killed]"
+            assert gone(std.sys.Fs.read_text(t.join("pid"))?)
+        }
+        std.sys.Fs.remove(t.join("pid")?)?
+        let state = new_state(t.path().clone())
+        defer close_state(move state)
+        let _ = state.with_mutex { mut s => start_job(mut s, BashArgs { command }, t.path(), 0)? }
+        while !std.sys.Fs.exists(t.join("pid"))? || std.sys.Fs.stat(t.join("pid"))?.len == 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+        // What the system does when omb dies.
+        state.with_mutex { mut s => s.jobs[0].io.close_stdin() }
+        assert gone(std.sys.Fs.read_text(t.join("pid"))?)
+    }
+}
+
 test "cancelling returns at once and kills the command" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-bash")?
