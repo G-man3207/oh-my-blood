@@ -122,6 +122,26 @@ test "a session is saved as it goes and loads back the same" {
     }
 }
 
+priv layer CreateOnly: std.sys.Fs needs { std.sys.Fs } {
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        if std.sys.Fs.exists(path)? { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.write(path, bytes)?
+    }
+    ..
+}
+
+test "/model saves the model and effort in one write" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, CreateOnly, std.sys.Clock.Live, std.sys.Random.Live,
+        Script([]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        let _ = play([.SetModel { provider: "other", id: "m", effort: .High }])
+        let saved = omb.store.load_settings("/home/u")?
+        assert saved.model == "other/m"
+        assert saved.effort == .High
+    }
+}
+
 test "the global context limit summarizes between prompts and survives model and session changes" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,

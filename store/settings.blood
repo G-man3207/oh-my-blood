@@ -83,14 +83,26 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } fails { std.sys
 
 /// Changes one setting, keeping unrelated fields, known or not.
 pub fn save_setting<T: std.Json>(home: str, key: str, value: T) needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    save_fields(home, [(key.clone(), std.json.encode(value))])?
+}
+
+/// Save the pair together so a failed write can't leave the new model with the old effort.
+pub fn save_model(home: str, model: str, effort: omb.llm.Effort) needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    save_fields(home, [("model", std.json.encode(model)), ("effort", std.json.encode(effort))])?
+}
+
+priv fn save_fields(home: str, fields: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
     let path = settings_path(home)
     let bytes: Vec<u8> = read_optional(path)? ?? b"{}"
     let _ = decode_settings(path, bytes)?
     let text = try {
-        with_field(std.json.Value.parse_bytes(bytes)?, key, std.json.Value.parse(std.json.encode(value))?)?
+        let doc = std.json.Value.parse_bytes(bytes)?
+        for (key, json) in fields { doc = with_field(doc, key, std.json.Value.parse(json)?) }
+        std.json.format_pretty(doc.encode())?
     } catch {
         e => fail bad_json(path, bytes, e),
     }
+    text.push("\n")
     let _ = decode_settings(path, text)?
     std.sys.Fs.make_dir_all(std.path.join(home, ".omb"))?
     // A save renames over its target, which would replace a symlink into someone's dotfiles.
@@ -114,7 +126,7 @@ pub fn choose_first_model(home: str, provider: str) -> Option<str> needs { std.s
 
 priv fn settings_path(home: str) -> str { std.path.join(home, ".omb/settings.json") }
 
-priv fn with_field(doc: std.json.Value, key: str, value: std.json.Value) -> str fails { std.json.Bad } {
+priv fn with_field(doc: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
     let out = std.json.object()
     let found = false
     if doc is .Object { keys, values } {
@@ -132,9 +144,7 @@ priv fn with_field(doc: std.json.Value, key: str, value: std.json.Value) -> str 
         }
     }
     if !found { out.push(key, value) }
-    let text = std.json.format_pretty(out.finish().encode())?
-    text.push("\n")
-    text
+    out.finish()
 }
 
 priv fn decode_settings(path: str, bytes: [u8]) -> Settings fails { BadFile } {

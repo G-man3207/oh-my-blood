@@ -213,8 +213,7 @@ priv fn Setup.set_model(mut s: Setup, provider: str, id: str, effort: omb.llm.Ef
         Desk.configure(TurnConfig { model: model.clone(), effort, ..Link.config() })
         Display.show(.ModelChanged { model, effort })
         if !s.session.path.is_empty() { s.record_model()? }
-        omb.store.save_setting(s.home, "model", "$provider/$id")?
-        omb.store.save_setting(s.home, "effort", effort)?
+        omb.store.save_model(s.home, "$provider/$id", effort)?
     } catch {
         // A settings error isn't a failed turn, which would tell the UI the loop ended.
         omb.store.NoMatch { .. } => Display.show(.Notice("There is no model called $provider/$id."))
