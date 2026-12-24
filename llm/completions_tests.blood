@@ -54,6 +54,20 @@ test "Completions: two calls that share an index and have no usable numbering st
     assert reply.parts == [.ToolCall { id: "a", name: "x", args: "{}" }, .ToolCall { id: "b", name: "y", args: r#"{"k":1}"# }]
 }
 
+test "Completions: checking for [DONE] does not copy the event" {
+    // A long unused ID makes a copy of the event stand out next to the short delta.
+    let events: Vec<str> = [
+        "{\"id\":\"${"x".repeat(16_384)}\",\"choices\":[{\"delta\":{\"content\":\"[DONE]\"}}]}"
+        " \t[DONE]\r\n"
+    ]
+    let out: Vec<Delta> = []
+    let before = std.perf.heap_bytes()
+    let reply = check_reply(.Completions, "local", events, mut out)?
+    let allocated = std.perf.heap_bytes() - before
+    assert reply.parts == [.Text("[DONE]")]
+    assert allocated < events[0].len()
+}
+
 test "Completions: failures inside the stream" {
     let turn = chat_turn()
     assert failure_of(.Completions, turn.slice(0, 7)) == .Some(.BadReply)

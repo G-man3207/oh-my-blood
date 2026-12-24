@@ -126,7 +126,7 @@ priv fn push_assistant_chat(mut b: std.bytes.Bytes, m: Model, msg: Message, empt
 }
 
 priv fn completions_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error, std.json.Bad } {
-    if data.trim() == "[DONE]" {
+    if data.trim_view() == "[DONE]" {
         d.complete = true
         return true
     }
