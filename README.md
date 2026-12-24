@@ -206,6 +206,8 @@ For a cross-platform build, choose **Actions → build → Run workflow** on Git
 
 To check the website locally, use Node.js 26 and run `cd site && npm ci && npm run build && node --test`. The `site` workflow checks the exported page, icon and preview image, link underlines and contrast, and the benchmark chart's labels, bar contrast and legend colors. It runs on branch pushes that change `site/`, `README.md`, `bench/results.json` or the workflow itself.
 
+To check reduced motion, turn it on in your operating system and reload the site. The benchmark bars should appear at their final widths without animating.
+
 ## Settings
 
 Every top-level field in `~/.omb/settings.json` is optional.
