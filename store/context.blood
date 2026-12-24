@@ -127,7 +127,7 @@ priv fn read_context(dir: str, name: str) -> Option<ContextFile> needs { std.sys
     .Some(ContextFile { path: path.clone(), text: std.bytes.Bytes.into_str_lossy(move bytes) })
 }
 
-/// Earlier skills win. Leave out those only the user can invoke.
+/// The first enabled skill with each name wins. Skills never become slash commands.
 priv fn Context.add_skills(mut c: Context, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(dir) = context_path(root, "skills", .Dir)? else { return }
     for folder in list_names(dir)? {
