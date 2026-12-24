@@ -169,6 +169,7 @@ priv fn add_words(mut w: LineWriter, text: str) {
 }
 
 priv struct HtmlPage {
+    limit: u64
     w: LineWriter = LineWriter {}
     stack: Vec<OpenElement> = []
     /// The writer around the open cell, which has its own.
@@ -187,7 +188,7 @@ priv struct HtmlPage {
 /// Converts `src`, resolving links against the first `<base href>` or `url`. Stops soon after `limit` bytes of output.
 /// Only `<!--` opens a comment. Other declarations end at the first `>` so malformed ones don't hide the rest of the page.
 priv fn html_to_markdown(src: str, url: std.url.Url, limit: u64) -> str {
-    let p = HtmlPage {}
+    let p = HtmlPage { limit }
     let base = url.clone()
     let saw_base_href = false
     let saw_link = false
@@ -213,7 +214,7 @@ priv fn html_to_markdown(src: str, url: std.url.Url, limit: u64) -> str {
                 base = resolved
                 // A late base applies to earlier links too. Only the first base href can restart the scan.
                 if saw_link {
-                    p = HtmlPage {}
+                    p = HtmlPage { limit }
                     at = 0
                 }
             } else {
@@ -558,7 +559,8 @@ priv fn end_table(mut p: HtmlPage) {
 
 priv fn end_pre(mut p: HtmlPage) {
     p.in_pre = false
-    let code = std.mem.take(mut p.pre).trim_end()
+    let pre = std.mem.take(mut p.pre)
+    let code: view str = pre.trim_end_view()
     let body: view str = if code.starts_with("\n") { code[1..] } else { code }
     if body.is_empty() { return }
     // A longer fence keeps backticks in the code from ending it.
@@ -566,14 +568,29 @@ priv fn end_pre(mut p: HtmlPage) {
     let run: u64 = 0
     for i in 0..body.len() {
         run = if body.byte(i) == '`' { run + 1 } else { 0 }
-        if run == fence.len() { fence.push("`") }
+        if run == fence.len() {
+            fence.push("`")
+            if fence.len() > p.limit { break }
+        }
     }
     add_break(mut p.w, 2)
     begin_text(mut p.w)
     p.w.out.push("$fence${p.lang}")
-    for line in body.lines() {
+    let at: u64 = 0
+    while at < body.len() {
+        let line: view str = next_line(body, mut at)
         p.w.out.push("\n")
-        p.w.out.push(if line.is_empty() { p.w.prefix.trim_end() } else { p.w.prefix.clone() })
+        let prefix: view str = if line.is_empty() { p.w.prefix.trim_end_view() } else { p.w.prefix }
+        p.w.out.push(prefix)
+        if p.w.out.len() > p.limit { return }
+        let room = p.limit - p.w.out.len()
+        if line.len() > room {
+            // Keep the character crossing the limit so fetch can report a cut.
+            let end = room + 1
+            while !line.is_char_boundary(end) { end += 1 }
+            p.w.out.push(line[..end])
+            return
+        }
         p.w.out.push(line)
     }
     p.w.out.push("\n${p.w.prefix}$fence")

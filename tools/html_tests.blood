@@ -133,7 +133,28 @@ test "a hostile page can't cost much" {
     assert markdown(deep).len() < 200_000
     let ticks = "<pre>"
     for _ in 0..200_000 { ticks.push("`") }
-    assert markdown(ticks).len() == 600_004
+    let url = std.url.parse("https://example.org/")?
+    assert html_to_markdown(ticks, url, 700_000).len() == 600_004
+    let clipped = markdown(ticks)
+    assert clipped.starts_with("`".repeat(100_001)) && clipped.len() < 100_010
+}
+
+test "a long code block keeps its visible lines without allocating every line" {
+    let url = std.url.parse("https://example.org/")?
+    let page = "<blockquote><pre>\nx\r\n\r\n${"x\n".repeat(131_072)}```</pre></blockquote>"
+    let before = std.perf.heap_bytes()
+    let text = html_to_markdown(page, url, 16)
+    let allocated = std.perf.heap_bytes() - before
+    // The backticks beyond the cut still determine the opening fence.
+    assert text.starts_with("> ````\n> x\n>\n> x\n")
+    assert text.len() < 32
+    assert allocated < 8 * page.len()
+}
+
+test "a long code line keeps the whole character crossing the cut" {
+    let url = std.url.parse("https://example.org/")?
+    let page = "<pre>ab🩸${"x".repeat(10_000)}</pre>"
+    assert html_to_markdown(page, url, 7) == "```\nab🩸"
 }
 
 test "code that holds a fence gets a longer one" {
