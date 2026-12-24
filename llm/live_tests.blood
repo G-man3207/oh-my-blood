@@ -91,6 +91,24 @@ test "a refused request keeps the provider's wait and never shows the key" {
     }
 }
 
+/// Reports a connection that ends as one that was reset.
+priv layer ResetAtEnd: std.sys.Net needs { std.sys.Net } {
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+        if n == 0 { fail std.sys.io(.Other { code: 104 }, "") }
+        n
+    }
+    ..
+}
+
+test "a connection reset within a reply is a broken reply, not an outage" {
+    provide { Offline, ResetAtEnd, omb.auth.Creds.Fixed("sk-secret") } {
+        let half = "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hel\"}\n\n"
+        let reset = ask("127.0.0.1", .Responses, "$OK_HEAD$half", true, false)?
+        assert reset is .Err(e) && e.kind == .BadReply
+    }
+}
+
 test "a cut, silent or cancelled stream is a failure" {
     provide { Offline, omb.auth.Creds.Fixed("sk-secret") } {
         let half = "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hel\"}\n\n"
@@ -98,8 +116,10 @@ test "a cut, silent or cancelled stream is a failure" {
         assert cut is .Err(e) && e.kind == .BadReply
         let mid_chunk = ask("127.0.0.1", .Responses, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n$half", true, false)?
         assert mid_chunk is .Err(e) && e.kind == .BadReply
+        let unanswered = ask("127.0.0.1", .Responses, "", true, false)?
+        assert unanswered is .Err(e) && e.kind == .BadReply
         let silent = ask("127.0.0.1", .Responses, "$OK_HEAD$half", false, false)?
-        assert silent is .Err(e) && e == Error { kind: .Network, message: "the provider went silent" }
+        assert silent is .Err(e) && e == Error { kind: .Overloaded, message: "the provider went silent" }
         let stopped = ask("127.0.0.1", .Responses, "$OK_HEAD$half", false, true)?
         assert stopped is .Err(e) && e.kind == .Cancelled
     }

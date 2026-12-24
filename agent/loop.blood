@@ -2,9 +2,17 @@
 namespace omb.agent
 
 const MAX_RETRIES: u64 = 6
+/// About a quarter of an hour, for a VPN that reconnects or a laptop that wakes up. Asking in vain costs nothing.
+const MAX_OFFLINE_RETRIES: u64 = 30
 const MAX_BACKOFF_MS: u64 = 30_000
 /// A provider that wants a longer pause, as when a plan's limit is used up, ends the turn instead.
 const MAX_PAUSE_MS: u64 = 300_000
+
+/// Long enough for most commands that the next call may rely on, and next to nothing beside a build.
+const HEAD_START_NS: u64 = 250_000_000
+
+/// Ends a reply that the user cut short, so that the model knows what it had said and that it was stopped.
+const STOPPED_HERE: str = "[The user stopped this reply here.]"
 
 const COMPACT_PROMPT: str = """
     This conversation will be replaced by your next message. Write what is needed to carry on without it:
@@ -47,16 +55,9 @@ pub struct TurnConfig {
 /// Everything the model had in view for a request, including what the cache served.
 pub fn context_used(u: omb.llm.Usage) -> u64 { u.input + u.cache_read + u.cache_write + u.output }
 
-/// Only usage survives a restart. The id belongs to the provider that answered here.
-@derive(Copy)
-pub struct LastReply {
-    usage: omb.llm.Usage = omb.llm.Usage {}
-    id: u64 = 0
-}
-
 /// Runs until the model stops calling tools. `history` stays valid to send again on every way out:
 /// each tool call in it has a result, even after a cancel.
-pub fn run_turn(mut history: Vec<omb.llm.Message>, mut last: LastReply, cancel: std.tasks.CancelToken)
+pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, cancel: std.tasks.CancelToken)
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
     fails { omb.llm.Error, std.sys.IoError } {
     Link.emit(.TurnStarted)
@@ -68,24 +69,25 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut last: LastReply, cancel: 
             let window = cfg.model.context_window
             let at = cfg.compact_at.threshold(window)
             let count = history.len()
-            if count > 0 && at > 0 && context_used(last.usage) >= at {
-                let full = window > 0 && context_used(last.usage) >= window
-                compact(cfg, mut history, mut last, count, full, cancel)?
+            if count > 0 && at > 0 && context_used(usage) >= at {
+                let full = window > 0 && context_used(usage) >= window
+                compact(cfg, mut history, mut usage, count, full, cancel)?
             }
             history.len()
         }
-        let reply = ask(cfg, mut history, last.id, Tools.specs(), cancel) catch {
+        let reply = ask(cfg, mut history, Tools.specs(), cancel) catch {
             omb.llm.Error { kind: .ContextOverflow, .. } => {
                 // The last usage didn't include the tool results or new prompts. Retry just once.
                 let count = if prior == 0 { history.len() } else { prior }
-                compact(cfg, mut history, mut last, count, true, cancel)?
-                ask(cfg, mut history, last.id, Tools.specs(), cancel)?
+                compact(cfg, mut history, mut usage, count, true, cancel)?
+                ask(cfg, mut history, Tools.specs(), cancel)?
             }
             e => fail e
         }
-        last.usage = reply.usage
+        let stopped = reply.stop is .Stopped
+        if !stopped { usage = reply.usage }
         add(mut history, omb.llm.Message { role: .Assistant, parts: move reply.parts })?
-        last.id = reply.id
+        if stopped { fail cancelled() }
         // Index the saved calls instead of copying their arguments into the work queue.
         let reply_parts = history[history.len() - 1].parts
         let calls = [i for i in 0..reply_parts.len() if reply_parts[i] is .ToolCall { .. }]
@@ -97,7 +99,7 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut last: LastReply, cancel: 
             }
             return
         }
-        Link.emit(.ContextUsed(context_used(last.usage)))
+        Link.emit(.ContextUsed(context_used(usage)))
         // The calls are already in history, so keep their results even if the save fails.
         let parts = run_tools(reply_parts, calls, cancel)
         history.push(omb.llm.Message { role: .User, parts })
@@ -107,7 +109,7 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut last: LastReply, cancel: 
 }
 
 /// Only replace the old messages once the entire summary is ready.
-priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut last: LastReply,
+priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage,
                 count: u64, full: bool, cancel: std.tasks.CancelToken)
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
     fails { omb.llm.Error, std.sys.IoError } {
@@ -115,7 +117,7 @@ priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut last: La
     let summary = if full || count < history.len() {
         summarize_in_parts(cfg, history.view_of()[..count], cancel)?
     } else {
-        summarize(cfg, mut history, last.id, Tools.specs(), cancel) catch {
+        summarize(cfg, mut history, Tools.specs(), cancel) catch {
             omb.llm.Error { kind: .ContextOverflow, .. } => summarize_in_parts(cfg, history.view_of()[..count], cancel)?
             e => fail e
         }
@@ -125,18 +127,17 @@ priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut last: La
     // On a refused request the fresh prompts were already recorded before the compaction.
     let fresh = std.mem.replace(mut history, [summary_message(summary)])
     fresh.drop_front(count)
-    last = LastReply {}
+    usage = omb.llm.Usage {}
     Link.emit(.Compacted)
     add_steering(mut history, move fresh)?
 }
 
-priv fn summarize(cfg: TurnConfig, mut asking: Vec<omb.llm.Message>, previous_reply: u64,
-                  move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> str
+priv fn summarize(cfg: TurnConfig, mut asking: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> str
     needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
     let count = asking.len()
     defer asking.truncate(count)
     asking.push(user_text(COMPACT_PROMPT))
-    let reply = ask(cfg, mut asking, previous_reply, move tools, cancel)?
+    let reply = ask(cfg, mut asking, move tools, cancel)?
     let summary = omb.llm.Message { role: .Assistant, parts: move reply.parts }.text()
     if summary.trim().is_empty() {
         fail omb.llm.Error { kind: .BadReply, message: "the model returned an empty summary; nothing was removed" }
@@ -168,7 +169,7 @@ priv fn summarize_piece(cfg: TurnConfig, text: str, offset: u64, images: [omb.ll
         let excerpt = user_text("Conversation excerpt:\n$text")
         for image in images { excerpt.parts.push(image.part.to_owned()) }
         asking.push(move excerpt)
-        let result = try summarize(cfg, mut asking, 0, [], cancel)
+        let result = try summarize(cfg, mut asking, [], cancel)
         match move result {
             .Ok(s) => return move s
             .Err(e) => if !can_split || !(e.kind is .ContextOverflow) { fail move e }
@@ -222,19 +223,44 @@ priv fn is_edit(p: omb.llm.Part) -> bool {
     p is .ToolCall { name, .. } && (name == "edit" || name == "write")
 }
 
+priv fn is_wait(p: omb.llm.Part) -> bool { p is .ToolCall { name, .. } && name == "wait" }
+
+priv fn is_command(p: omb.llm.Part) -> bool { p is .ToolCall { name, .. } && (name == "bash" || name == "eval") }
+
 /// Runs the calls and answers them in the order the model made them. They run side by side, except that
-/// an edit runs alone, so the calls after it see the changed files. Nothing runs after an edit that
-/// failed: a test or a commit would work on the wrong files.
+/// an edit or a `wait` runs alone, so that the calls after it see the changed files or the jobs' results.
+/// Models also rely on a quick command, such as `mkdir`, being over before the next call, so a command gets
+/// a head start. Nothing runs after an edit that failed: a test or a commit would work on the wrong files.
 priv fn run_tools(reply: Vec<omb.llm.Part>, calls: Vec<u64>, cancel: std.tasks.CancelToken) -> Vec<omb.llm.Part>
     needs { Tools, Link, std.tasks.Tasks } {
     let outputs: Vec<omb.tools.Output> = []
+    let ended: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    defer ended.release()
     let failed = false
     let from: u64 = 0
     while from < calls.len() {
         let edits = is_edit(reply[calls[from]])
+        let alone = edits || is_wait(reply[calls[from]])
         let to = from + 1
-        while !edits && to < calls.len() && !is_edit(reply[calls[to]]) { to += 1 }
-        let done = std.tasks.par_map(calls.view_of()[from..to], { i => run_tool(reply[i], failed, cancel) })
+        while !alone && to < calls.len() && !is_edit(reply[calls[to]]) && !is_wait(reply[calls[to]]) { to += 1 }
+        // A task per call: `par_map` would run some one after the other once there are more calls than cores.
+        let done = scope {
+            let running: Vec<std.tasks.Task<omb.tools.Output, std.tasks.NoError>> = Vec.new_linear()
+            for at in from..to {
+                let i = calls[at]
+                running.push_linear(fork {
+                    let out = run_tool(reply[i], failed, cancel)
+                    let _ = ended.send(i)
+                    out
+                })
+                if at + 1 < to && is_command(reply[i]) {
+                    while ended.recv_timeout(HEAD_START_NS) is .Ok(done) { if done == i { break } }
+                }
+            }
+            let outputs: Vec<omb.tools.Output> = []
+            for t in move running { outputs.push(std.tasks.Task.join_ok(move t)) }
+            outputs
+        }
         failed = failed || edits && done.any({ o => o.is_error })
         outputs.append_move(move done)
         from = to
@@ -268,8 +294,7 @@ priv fn run_tool(p: omb.llm.Part, skip: bool, cancel: std.tasks.CancelToken) -> 
 }
 
 /// One reply, retrying what is likely to pass on its own.
-priv fn ask(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, previous_reply: u64,
-            move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
+priv fn ask(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
     needs { omb.llm.Llm, Link, std.tasks.Tasks }
     fails { omb.llm.Error } {
     history[0].parts.insert(0, .Text(cfg.place.clone())) ?? ()
@@ -280,24 +305,27 @@ priv fn ask(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, previous_reply: 
         tools
         effort: cfg.effort
         session_id: cfg.session_id.clone()
-        previous_reply
     }
     // The place belongs only on the wire, even on cancellation or overflow.
     defer {
         history = move req.messages
         history[0].parts.drop_front(1)
     }
-    loop (attempt: u64 = 0) {
+    // Counted apart, so that an outage doesn't use up the tries for a busy provider.
+    loop (attempt: u64 = 0, offline: u64 = 0) {
         let result = try stream_once(req, cancel)
         match move result {
             .Ok(reply) => break move reply
             .Err(e) => {
                 let retry = e.kind is .RateLimit | .Overloaded | .Network | .BadReply
-                if !retry || attempt == MAX_RETRIES || e.retry_after_ms > MAX_PAUSE_MS || cancel.is_cancelled() { fail move e }
-                let wait_ms = if e.retry_after_ms > 0 { e.retry_after_ms } else { std.num.min(1000 << attempt, MAX_BACKOFF_MS) }
+                let away = e.kind is .Network
+                let (tries, most) = if away { (offline, MAX_OFFLINE_RETRIES) } else { (attempt, MAX_RETRIES) }
+                if !retry || tries >= most || e.retry_after_ms > MAX_PAUSE_MS || cancel.is_cancelled() { fail move e }
+                let wait_ms = if e.retry_after_ms > 0 { e.retry_after_ms } else { std.num.min(1000 << tries, MAX_BACKOFF_MS) }
                 Link.emit(.Retrying("${e.message}. Trying again in ${(wait_ms + 999) / 1000} s."))
                 if cancel.wait_timeout(wait_ms * 1_000_000) { fail cancelled() }
-                continue(attempt + 1)
+                if away { continue(attempt, offline + 1) }
+                continue(attempt + 1, offline)
             }
         }
     }
@@ -306,23 +334,33 @@ priv fn ask(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, previous_reply: 
 priv fn stream_once(req: omb.llm.Request, cancel: std.tasks.CancelToken) -> omb.llm.Reply
     needs { omb.llm.Llm, Link, std.tasks.Tasks }
     fails { omb.llm.Error } {
-    let deltas = std.sync.Channel.new<omb.llm.Delta>(256)
+    // Unbounded, or a reply could wait forever for a thread to pass it on when many subagents share few.
+    let deltas = std.sync.Channel.unbounded<omb.llm.Delta>()
     defer std.sync.Channel.release(move deltas)
-    let result = scope {
+    let (result, said) = scope {
         let forward = fork { forward_deltas(deltas) }
         let sink = deltas.sink()
         let r = try omb.llm.Llm.stream(req, sink, cancel)
         std.sync.Sink.release(move sink)
         std.sync.Channel.close(deltas)
-        std.tasks.Task.join_ok(move forward)
-        move r
+        let said = std.tasks.Task.join_ok(move forward)
+        (move r, said)
     }
     match move result {
         .Ok(reply) => move reply
-        .Err(e) => fail move e
+        .Err(e) => {
+            if !(e.kind is .Cancelled) || said.trim_view().is_empty() { fail move e }
+            omb.llm.Reply { parts: [.Text("$said\n\n$STOPPED_HERE")], usage: omb.llm.Usage {}, stop: .Stopped }
+        }
     }
 }
 
-priv fn forward_deltas(deltas: std.sync.Channel<omb.llm.Delta>) needs { Link } {
-    while (try deltas.recv()).ok() is .Some(d) { Link.emit(.Delta(move d)) }
+/// Returns the text that went by.
+priv fn forward_deltas(deltas: std.sync.Channel<omb.llm.Delta>) -> str needs { Link } {
+    let said = ""
+    while (try deltas.recv()).ok() is .Some(d) {
+        if d is .Text(text) { said.push(text) }
+        Link.emit(.Delta(move d))
+    }
+    said
 }

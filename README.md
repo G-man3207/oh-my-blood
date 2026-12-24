@@ -72,13 +72,15 @@ If omb has summarized the conversation, `omb resume` loads the latest summary an
 
 An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 
-`claude-agent` needs [Claude Code](https://code.claude.com) 2.1.248 or newer on `PATH`. If you have an older version, run `claude update`.
+`claude-agent` needs [Claude Code](https://code.claude.com) 2.1.268 or newer on `PATH`. If you have an older version, run `claude update`.
 
 omb starts Claude Code to reach the model and does the rest itself, with its own tools; your Claude Code settings, hooks and MCP servers are not loaded. You sign in through Claude Code, and omb never sees that login. Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) let you use your plan in Claude Code but restrict what other apps may do with it, and they can change. An API key is the safe choice if that matters to you. While it runs, Claude Code adds about 190 MB of memory to omb's own.
 
 Between tool calls, omb reuses the conversation in memory instead of copying earlier messages and images. When it continues with the same Claude Code process, it sends only the new prompts and tool results.
 
-When omb starts a new Claude Code process mid-conversation, it quotes earlier messages and tool results separately from your new prompt. It escapes closing tags such as `</conversation>` in the quoted text, not in your saved session.
+Claude Code keeps its own copy of the conversation in `~/.claude/projects`, which only your account can read. When omb needs a new process, for example after Esc, an error or `omb resume`, that process goes on from this copy, so Claude keeps its thinking and most of the provider's cache still applies. These sessions don't show up in `claude --resume`. Claude Code deletes copies older than 30 days, unless you changed that, but only when you run `claude` yourself.
+
+omb quotes what the copy lacks, such as another provider's replies, or the whole conversation if the copy is gone. It escapes closing tags such as `</conversation>` in the quoted text, not in your saved session.
 
 | Key or command | Does |
 |---|---|
@@ -145,11 +147,13 @@ While a tool runs, its latest output appears beside the command or path. The com
 
 After omb saves a conversation summary, you can still scroll back to see which tools ran and which failed. To free memory, omb drops their output and diffs from the transcript, so Ctrl-O can no longer expand those calls.
 
-omb ignores capitalization in provider error codes when deciding whether to retry. For rate limits and overloaded servers, it retries up to six times unless the provider asks it to wait more than five minutes.
+omb ignores capitalization in provider error codes when deciding whether to retry. For rate limits and overloaded servers, it retries up to six times unless the provider asks it to wait more than five minutes. If the provider can't be reached at all, omb keeps trying for about a quarter of an hour.
 
 If the connection drops mid-reply, omb shows the new answer below the retry notice. Only the completed reply is saved.
 
 If omb can't save a tool result, it shows the file error and stops the turn. Once you fix the error, send another prompt in the same window to keep the result. `omb resume` can't recover unsaved results.
+
+If you stop a reply, omb keeps the text you saw in the conversation, so you can refer to it in your next prompt.
 
 If a turn fails or you stop it, omb saves any follow-ups you sent during that turn without starting another one. You can see them again with `omb resume`.
 
@@ -189,9 +193,9 @@ If a file change or its `then` check fails, omb skips the remaining calls in tha
 
 On macOS, `browser.open()` also looks for `/Applications/Google Chrome.app`. Run `omb` as a non-root user to use the browser, even in a container. As root, `browser.open()` refuses to start Chrome rather than disable its sandbox.
 
-Each subagent gets its own background jobs. If a command takes more than 60 seconds, omb moves it to the background and sends the result to that subagent before it finishes. Servers and watchers started with `background: true` stop when the subagent finishes.
+Each subagent gets its own background jobs. If a command takes more than 60 seconds, omb moves it to the background and sends the result to that subagent before it finishes. Servers and watchers started with `background: true` stop when the subagent finishes. If a subagent fails or you stop it, omb writes its conversation to a private file in the temporary folder and tells the agent where, so the work isn't done twice.
 
-Agents you run side by side, in the same folder or anywhere else on the computer, can find and message each other: to settle who takes an issue, to take turns on a test machine, or to ask who removed a worktree. A message wakes an idle agent, and you see it in that agent's window. Agents see each other's folder and the start of your last prompt, once you have written to them. Each can send 50 messages before you have to write to it again, so two of them can't keep each other busy forever.
+Agents you run side by side, in the same folder or anywhere else on the computer, can find and message each other: to settle who takes an issue, to take turns on a test machine, or to ask who removed a worktree. A message wakes an idle agent, and you see it in that agent's window. Agents see each other's folder and the start of your last prompt, once you have written to them. Each can send 50 messages before you have to write to it again, so two of them can't keep each other busy forever. In a `/loop`, every round gets its own 50.
 
 Before listing an agent or sending a message, omb makes `~/.omb/agents` private (`0700`), even if it already exists. Only your account can read or write the listing and inbox files (`0600`). If the folder is a symbolic link or can't be made private, omb skips the listing or message and tells you. If an older agent's inbox isn't private, restart that agent with the latest omb to receive messages.
 

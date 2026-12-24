@@ -66,7 +66,8 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
                 // Only the closing `[DONE]` is missing, and not every server sends it.
                 if draft.complete { break }
                 let why = transport_error(e)
-                if e is .Request { kind: .BodyRead { .. }, .. } { why.kind = .BadReply }
+                // The provider answered, so this isn't the outage that `.Network` stands for.
+                if why.kind is .Network { why.kind = .BadReply }
                 fail why
             },
         }
@@ -189,9 +190,11 @@ priv fn transport_error(e: http.ClientError) -> Error {
             .Cancelled => (.Cancelled, "cancelled"),
             .Insecure => (.BadRequest, "use HTTPS for the provider's base URL; plain HTTP is only allowed on loopback"),
             .InvalidUrl { detail } => (.BadRequest, "the provider's base URL is wrong: $detail"),
-            .Timeout { phase } => (.Network, if phase is .Connect { "the provider can't be reached" } else { "the provider went silent" }),
+            .Timeout { phase } => if phase is .Connect { (.Network, "the provider can't be reached") } else { (.Overloaded, "the provider went silent") },
             .Dns { host, .. } => (.Network, "can't find $host"),
-            .Connect { detail } | .Transport { detail } | .BodyRead { detail } | .Tls { detail, .. } => (.Network, detail.clone()),
+            .Connect { detail } | .Tls { detail, .. } => (.Network, detail.clone()),
+            // The provider has the request, or part of it.
+            .Transport { detail } | .BodyRead { detail } => (.BadReply, detail.clone()),
             _ => (.BadRequest, "the request couldn't be sent"),
         },
         .Response { kind, .. } => (.BadReply, "the provider sent a broken response: $kind"),

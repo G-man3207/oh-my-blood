@@ -48,7 +48,7 @@ priv fn run_read(args: ReadArgs, cwd: str, mut snaps: Snapshots) -> Output
     let total = line_count(text)
     let raw = target.raw || is_dir
     let out = if raw { "" } else { "[$shown#${take_snapshot(mut snaps, path, text)}]\n" }
-    if total == 0 && target.lines.is_empty() {
+    if total == 0 {
         out.push(if is_dir { "[empty directory]" } else { "[empty file]" })
         return Output.ok(out)
     }

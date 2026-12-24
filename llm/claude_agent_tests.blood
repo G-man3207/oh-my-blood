@@ -1,7 +1,8 @@
 /// A stand-in for `claude` that speaks its two protocols and never calls a model.
 namespace omb.llm
 
-/// Notes its pid and what it was sent, then does what the last word of the prompt says.
+/// Notes its pid, the reply it goes on from and what it was sent, then does what the last word of the
+/// prompt says. With a file called `forgotten` beside it, it can't find any session.
 priv const FAKE_CLAUDE: str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -10,6 +11,12 @@ def note(name, text):
 def out(o): print(json.dumps(o), flush=True)
 def ev(**e): out({"type": "stream_event", "event": e})
 note("pids", str(os.getpid()))
+sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else "s%d" % os.getpid()
+note("resumed", sid + "/" + sys.argv[sys.argv.index("--resume-session-at") + 1] if "--resume" in sys.argv else "no")
+if "--resume" in sys.argv and os.path.exists(os.path.join(here, "forgotten")):
+    out({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found with session ID: " + sid]})
+    sys.exit(1)
+replies = 0
 server = json.load(open(sys.argv[sys.argv.index("--mcp-config") + 1]))["mcpServers"]["omb"]
 mcp = subprocess.Popen([server["command"]] + server["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 def rpc(id, method, params):
@@ -22,21 +29,58 @@ rpc(0, "initialize", {"protocolVersion": "2025-11-25"})
 tools = [t["name"] for t in rpc(1, "tools/list", {})["tools"]]
 def start(n): ev(type="message_start", message={"usage": {"input_tokens": n, "cache_read_input_tokens": 5}})
 def stop(why):
+    global replies
+    replies += 1
+    out({"type": "assistant", "session_id": sid, "uuid": "%d-%d" % (os.getpid(), replies), "message": {"content": []}})
     ev(type="message_delta", delta={"stop_reason": why}, usage={"output_tokens": 7})
     ev(type="message_stop")
 def text(s, why="end_turn"):
     start(3)
     ev(type="content_block_start", index=0, content_block={"type": "text", "text": ""})
     ev(type="content_block_delta", index=0, delta={"type": "text_delta", "text": s})
-    if why: stop(why)
+    if why:
+        ev(type="content_block_stop", index=0)
+        stop(why)
 for line in sys.stdin:
     note("sent", line)
     out({"type": "user", "isReplay": True})
     words = json.loads(line)["message"]["content"][-1]["text"].split()
     out({"type": "system", "subtype": "init", "claude_code_version": "2.1.356", "mcp_servers": [{"name": "omb", "status": "connected"}]})
+    if "--resume" in sys.argv and os.path.exists(os.path.join(here, "refused")):
+        out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 400, "result": "API Error: 400 Invalid signature"})
+        continue
     if words[-1] == "hang":
         text("partial", None)
         time.sleep(60)
+    if words[-1] == "busy":
+        out({"type": "assistant", "error": "overloaded", "message": {"content": []}})
+        out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 529, "result": "Overloaded"})
+        continue
+    if words[-1] in ("offline", "ignored"):
+        out({"type": "assistant", "error": "server_error", "message": {"content": []}})
+        out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": None, "result": "API Error: Connection refused" if words[-1] == "offline" else "Request timed out"})
+        continue
+    if words[-1] == "cut":
+        start(3)
+        ev(type="content_block_start", index=0, content_block={"type": "tool_use", "id": "half", "name": "mcp__omb__" + tools[0], "input": {}})
+        ev(type="content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": '{"n'})
+        ev(type="message_stop")
+        out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 500, "result": "API Error: Stream idle timeout"})
+        continue
+    if words[-1] == "broken":
+        start(3)
+        for i, (id, args) in enumerate([("done", "{}"), ("half", '{"n')]):
+            ev(type="content_block_start", index=i, content_block={"type": "tool_use", "id": id, "name": "mcp__omb__" + tools[0], "input": {}})
+            ev(type="content_block_delta", index=i, delta={"type": "input_json_delta", "partial_json": args})
+            if id == "done": ev(type="content_block_stop", index=i)
+        out({"type": "assistant", "session_id": sid, "uuid": "%d-broken" % os.getpid(), "message": {"content": []}})
+        ev(type="message_stop")
+        text("got " + rpc(2, "tools/call", {"name": tools[0], "arguments": {}, "_meta": {"claudecode/toolUseId": "done"}})["content"][0]["text"])
+        out({"type": "result", "subtype": "success", "is_error": False, "result": ""})
+        continue
+    if words[-1] == "unseen":
+        out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u", "name": "mcp__omb__" + tools[0], "input": {}}]}})
+        rpc(2, "tools/call", {"name": tools[0], "arguments": {}, "_meta": {"claudecode/toolUseId": "u"}})
     if words[-1] == "signed-out":
         out({"type": "assistant", "error": "authentication_failed", "message": {"content": []}})
         out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": None, "result": "Not logged in · Please run /login"})
@@ -54,6 +98,7 @@ for line in sys.stdin:
         for i, (id, name) in enumerate(calls):
             ev(type="content_block_start", index=i, content_block={"type": "tool_use", "id": id, "name": name, "input": {}})
             ev(type="content_block_delta", index=i, delta={"type": "input_json_delta", "partial_json": json.dumps({"n": i})})
+            ev(type="content_block_stop", index=i)
         stop("tool_use")
         got = [rpc(i + 2, "tools/call", {"name": tools[0], "arguments": {"n": i}, "_meta": {"claudecode/toolUseId": id}}) for i, id in enumerate(ids)]
         text(" ".join(g["content"][0]["text"] + (" failed" if g["isError"] else "") for g in got))
@@ -71,7 +116,6 @@ priv fn prompt(text: str) -> Request {
 
 /// Adds `reply` and the user's next words to the conversation.
 priv fn go_on(mut r: Request, reply: Reply, parts: Vec<Part>) {
-    r.previous_reply = reply.id
     r.messages.push(Message { role: .Assistant, parts: reply.parts.clone() })
     r.messages.push(Message { role: .User, parts: parts.clone() })
 }
@@ -150,7 +194,12 @@ test "Claude drains a burst before moving the unfinished line" {
     assert take_line(mut lines) == .Some("café")
 }
 
-test "a follow-up goes to the same process, and another model gets a new one with the history" {
+/// The lines of a file that the stand-in writes: `sent` or `resumed`.
+priv fn noted(dir: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    [l.clone() for l in std.sys.Fs.read_text(std.path.join(dir, name))?.lines() if !l.is_empty()]
+}
+
+test "a follow-up goes to the same process, and another model goes on from the same session file" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-claude")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -170,10 +219,8 @@ test "a follow-up goes to the same process, and another model gets a new one wit
         assert said(send(all, dir, talk)?) == "you said three"
         let started = pids(dir)?
         assert started.len() == 2 && !is_running(started[0])
-        let sent = std.sys.Fs.read_text(std.path.join(dir, "sent"))?.trim().lines()
-        let last = sent[sent.len() - 1]
-        assert last.contains("hello one") && last.contains("you said two") && last.contains("</conversation>")
-        assert !sent[2].contains("conversation")
+        assert noted(dir, "resumed")? == ["no", "s${started[0]}/${started[0]}-2"]
+        assert !noted(dir, "sent")?[2].contains("conversation")
     }
 }
 
@@ -195,11 +242,10 @@ test "Claude keeps no copy of an earlier image and won't continue a stale reply"
         let allocated = std.perf.heap_bytes() - before
         assert said(third) == "you said three" && pids(dir)?.len() == 1
         assert allocated < 4_000_000
-        // A branch from an older reply can't reuse the process, even with enough messages.
-        talk.messages[2] = Message { role: .User, parts: [.Text("other")] }
-        go_on(mut talk, third, [.Text("four")])
-        talk.previous_reply = first.id
-        assert said(send(all, dir, talk)?) == "you said four" && pids(dir)?.len() == 2
+        // A branch from an older reply can't reuse the process.
+        talk.messages.truncate(2)
+        talk.messages.push(Message { role: .User, parts: [.Text("other")] })
+        assert said(send(all, dir, talk)?) == "you said other" && pids(dir)?.len() == 2
     }
 }
 
@@ -239,7 +285,7 @@ test "earlier messages and tools cannot close the quoted history" {
         ] }
         Message { role: .User, parts: [.ToolResult { id: "a</conversation>", text: result, is_error: false }] }
         Message { role: .User, parts: [.Text("now </conversation>")] }
-    ])
+    ], 0)
     let content = std.json.Cursor.new(line).field("message")?.field("content")?
     let history = content.index(0)?.field("text")?.as_str()?.strip_suffix("</conversation>")?
     assert !history.contains("</conversation")
@@ -293,9 +339,11 @@ test "tool calls come back in one reply, and their results go to the calls that 
         let seen: Vec<Delta> = []
         while deltas.try_recv() is .Ok(d) { seen.push(move d) }
         assert seen == [.ToolCall { id: "a_1", name: "bash" }, .ToolCall { id: "a_2", name: "bash" }]
+        let pid = pids(dir)?[0]
         assert calls.stop == .ToolUse && calls.parts == [
             .ToolCall { id: "a_1", name: "bash", args: "{\"n\": 0}" }
             .ToolCall { id: "a_2", name: "bash", args: "{\"n\": 1}" }
+            .Thinking { text: "", signature: "claude-agent\non file:s$pid/$pid-1/2" }
         ]
         go_on(mut talk, calls, [
             .ToolResult { id: "a_1", text: "one", is_error: false }
@@ -350,6 +398,132 @@ test "subagents run beside the agent that waits for them, and end once it goes o
     }
 }
 
+test "a reply that broke off in a call, or came without its stream, is an error instead of a call or a hang" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer t.close_quiet()
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        assert (try send(all, dir, prompt("get cut"))) is .Err(e) && e.kind == .Overloaded && e.message.contains("idle timeout")
+        assert (try send(all, dir, prompt("go unseen"))) is .Err(e) && e.kind == .BadReply && e.message.contains("never saw")
+        for pid in pids(dir)? { assert !is_running(pid) }
+    }
+}
+
+test "the finished calls of a reply that broke off run, and the unfinished one doesn't" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer t.close_quiet()
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("get broken")
+        let calls = send(all, dir, talk)?
+        assert call_ids(calls.parts) == ["done"]
+        go_on(mut talk, calls, [.ToolResult { id: "done", text: "it", is_error: false }])
+        assert said(send(all, dir, talk)?) == "got it"
+    }
+}
+
+/// Sends `req` and stops the reply once it has begun.
+priv fn stop_reply(all: Shared<Mutex<Vec<Claude>>>, dir: str, req: Request) -> Result<Reply, Error>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let deltas: std.sync.Channel<Delta> = std.sync.Channel.unbounded()
+    defer deltas.release()
+    let source = std.tasks.CancelSource.new()
+    defer source.close()
+    scope {
+        let task = fork {
+            let sink = deltas.sink()
+            let r = try claude_reply(all, std.path.join(dir, "claude"), dir, req, sink, source.token())
+            std.sync.Sink.release(move sink)
+            move r
+        }
+        let _ = deltas.recv_timeout(20_000_000_000)
+        source.cancel()
+        std.tasks.Task.join_ok(move task)
+    }
+}
+
+test "after a stop, an error or a lost session file the conversation goes on without a gap" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer t.close_quiet()
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("begin one")
+        go_on(mut talk, send(all, dir, talk)?, [.Text("now hang")])
+        assert stop_reply(all, dir, talk) is .Err(e) && e.kind == .Cancelled
+        // What `run_turn` saves of the stopped reply, and the next prompt.
+        talk.messages.push(Message { role: .Assistant, parts: [.Text("partial")] })
+        talk.messages.push(Message { role: .User, parts: [.Text("so two")] })
+        let second = send(all, dir, talk)?
+        let first = pids(dir)?[0]
+        assert said(second) == "you said two" && noted(dir, "resumed")? == ["no", "s$first/$first-1"]
+        let stopped = noted(dir, "sent")?[2]
+        assert stopped.contains("now hang") && stopped.contains("partial") && !stopped.contains("begin")
+        go_on(mut talk, second, [.Text("too busy")])
+        assert (try send(all, dir, talk)) is .Err(e) && e.kind == .Overloaded
+        assert (try send(all, dir, talk)) is .Err(e) && e.kind == .Overloaded
+        assert noted(dir, "resumed")?[2] == "s$first/${pids(dir)?[1]}-1" && !noted(dir, "sent")?[4].contains("conversation")
+        std.sys.Fs.write_atomic(std.path.join(dir, "forgotten"), "")?
+        talk.messages[talk.messages.len() - 1] = Message { role: .User, parts: [.Text("then three")] }
+        assert said(send(all, dir, talk)?) == "you said three"
+        let all_quoted = noted(dir, "sent")?[5]
+        assert all_quoted.contains("begin one") && all_quoted.contains("partial") && all_quoted.contains("you said two")
+        for pid in pids(dir)?[..4] { assert !is_running(pid) }
+    }
+}
+
+test "omb quotes what the session file lacks: another window's messages and the last calls" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer t.close_quiet()
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("begin one")
+        go_on(mut talk, send(all, dir, talk)?, [.Text("mine two")])
+        let second = send(all, dir, talk)?
+        // What `omb resume` reads after two windows wrote to one conversation.
+        talk.messages.insert(2, Message { role: .User, parts: [.Text("theirs")] })?
+        talk.messages.insert(3, Message { role: .Assistant, parts: [.Text("answer to theirs")] })?
+        go_on(mut talk, second, [.Text("then tools")])
+        let calls = send(all, dir, talk)?
+        let first = pids(dir)?[0]
+        assert noted(dir, "resumed")? == ["no", "s$first/$first-1"] && noted(dir, "sent")?[2].contains("answer to theirs")
+        go_on(mut talk, calls, [.ToolResult { id: "then_1", text: "1", is_error: false }, .ToolResult { id: "then_2", text: "2", is_error: false }])
+        talk.effort = .Low
+        let _ = send(all, dir, talk)?
+        let quoted = noted(dir, "sent")?[3]
+        assert quoted.contains("<tool_call id=") && !quoted.contains("theirs")
+    }
+}
+
+test "a conversation goes on when the API refuses what Claude Code has on file" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer t.close_quiet()
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("begin one")
+        go_on(mut talk, send(all, dir, talk)?, [.Text("then two")])
+        talk.effort = .Low
+        std.sys.Fs.write_atomic(std.path.join(dir, "refused"), "")?
+        assert said(send(all, dir, talk)?) == "you said two"
+        let sent = noted(dir, "sent")?
+        assert sent.len() == 3 && !sent[1].contains("begin one") && sent[2].contains("begin one")
+    }
+}
+
 test "a cancel ends the reply at once and leaves no process or file" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-claude")?
@@ -375,7 +549,7 @@ test "a cancel ends the reply at once and leaves no process or file" {
         }
         assert result is .Err(e) && e.kind == .Cancelled
         assert !is_running(pids(dir)?[0])
-        assert std.sys.Fs.list(dir)?.len() == 3
+        assert std.sys.Fs.list(dir)?.len() == 4
     }
 }
 
@@ -399,8 +573,13 @@ test "what the user has to fix is said plainly" {
         let _ = install(dir)?
         let signed_out = try send(all, dir, prompt("signed-out"))
         assert signed_out is .Err(e) && e == Error { kind: .Auth, message: "Not logged in · Run `claude auth login`" }
+        assert (try send(all, dir, prompt("offline"))) is .Err(e) && e.kind == .Network
+        assert (try send(all, dir, prompt("ignored"))) is .Err(e) && e.kind == .Overloaded
         let limit = try send(all, dir, prompt("limit"))
         assert limit is .Err(e) && e.kind == .RateLimit && e.retry_after_ms > 90_000 && e.retry_after_ms <= 100_000
-        assert is_too_old("2.1.99") && is_too_old("1.9.300") && !is_too_old("2.1.248") && !is_too_old("2.2.0")
+        assert is_too_old("2.1.99") && is_too_old("1.9.300") && !is_too_old("2.1.268") && !is_too_old("2.2.0")
+        // Not `.Network`, which omb would retry for a quarter of an hour.
+        std.sys.Fs.write_atomic(std.path.join(dir, "claude"), "not a program")?
+        assert (try send(all, dir, prompt("hello"))) is .Err(e) && e.kind == .BadReply && e.message.contains("exit code")
     }
 }

@@ -53,7 +53,15 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
         if name == "stop" { cancel.cancel() }
         // Slow enough for a call that wrongly ran beside it to finish first.
-        if name == "write" { let _ = cancel.wait_timeout(50_000_000) }
+        if name == "write" || name == "slow" || name == "wait" { let _ = cancel.wait_timeout(50_000_000) }
+        // On a busy machine this takes much longer, but it has to end within the head start.
+        if name == "bash" { let _ = cancel.wait_timeout(5_000_000) }
+        if name == "patient" {
+            for _ in 0..2000 {
+                if std.sync.Shared.with_mutex(ran, { r => r.any({ n => n == "quick" }) }) { break }
+                let _ = cancel.wait_timeout(5_000_000)
+            }
+        }
         std.sync.Shared.with_mutex(ran, { mut r => r.push(name.clone()) })
         if name == "image" || name == "large_image" {
             let data = if name == "image" { "aW1n" } else { "aW1n".repeat(1_000_000) }
@@ -103,8 +111,8 @@ fn test_config() -> TurnConfig {
 fn failure_of(mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> Option<omb.llm.ErrorKind>
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
     try {
-        let last = LastReply {}
-        run_turn(mut history, mut last, cancel)?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, cancel)?
         .None
     } catch {
         omb.llm.Error { kind, .. } => .Some(kind)
@@ -125,8 +133,8 @@ test "the model gets tool results in call order followed by their images" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let last = LastReply {}
-        run_turn(mut history, mut last, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         let asked = Probe.requests()
         assert asked.len() == 2
         assert asked[1][2].parts == [
@@ -147,11 +155,10 @@ test "the model gets tool results in call order followed by their images" {
 priv layer ToolRounds(count: u64): omb.llm.Llm {
     fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
         let round = req.messages.len() / 2
-        if req.previous_reply != round { fail omb.llm.Error { kind: .BadRequest, message: "wrong previous reply" } }
         if round == count {
             return omb.llm.Reply { parts: [.Text("done")], usage: omb.llm.Usage {}, stop: .End }
         }
-        omb.llm.Reply { parts: calls_of(["read"]), usage: omb.llm.Usage {}, stop: .ToolUse, id: round + 1 }
+        omb.llm.Reply { parts: calls_of(["read"]), usage: omb.llm.Usage {}, stop: .ToolUse }
     }
 }
 
@@ -161,9 +168,9 @@ test "tool round trips reuse the image already in history" {
         defer source.close()
         let image = omb.llm.Part.Image { mime: "image/png", data: "aW1n".repeat(1_000_000) }
         let history: Vec<omb.llm.Message> = [omb.llm.Message { role: .User, parts: [image] }]
-        let last = LastReply {}
+        let usage = omb.llm.Usage {}
         let before = std.perf.heap_bytes()
-        provide { ToolRounds(8) } { run_turn(mut history, mut last, source.token())? }
+        provide { ToolRounds(8) } { run_turn(mut history, mut usage, source.token())? }
         let allocated = std.perf.heap_bytes() - before
         assert history.len() == 18 && history[17].text() == "done"
         assert history[0].parts[0] is .Image { data, .. } && data.len() == 4_000_000
@@ -192,8 +199,8 @@ test "the display gets the write name and path while history keeps the contents"
         let source = std.tasks.CancelSource.new()
         defer source.close()
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let last = LastReply {}
-        run_turn(mut history, mut last, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         assert history[1].parts == [call]
         let events = Probe.events()
         assert events.contains(.Delta(.ToolCall { id: "1", name: "write" }))
@@ -212,10 +219,42 @@ test "calls after an edit wait for it, and are skipped when it fails" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let last = LastReply {}
-        run_turn(mut history, mut last, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         assert Probe.finished() == ["a", "write", "b", "edit"]
         assert results(history[4]) == ["id-edit: no such line", "id-c: Not run: an edit before it, or its check, failed."]
+    }
+}
+
+test "a quick command is over before the call after it starts" {
+    provide { std.tasks.PoolTasks, Fake([]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        // `a` ends while `bash` still runs, which must not let `read` go.
+        let _ = run_tools(calls_of(["a", "bash", "read"]), [0, 1, 2], source.token())
+        assert [n.clone() for n in Probe.finished() if n != "a"] == ["bash", "read"]
+    }
+}
+
+test "every call starts at once, however few cores there are" {
+    provide { std.tasks.PoolTasks, Fake([]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let many = 3 * std.tasks.Tasks.width() + 1
+        // Each waits for the quick one behind them all.
+        let names = ["patient" for _ in 0..many]
+        names.push("quick")
+        let _ = run_tools(calls_of(names), [i for i in 0..names.len()], source.token())
+        assert Probe.finished()[0] == "quick"
+    }
+}
+
+test "wait runs alone, after the calls before it and before those behind it" {
+    provide { std.tasks.PoolTasks, Fake([]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let _ = run_tools(calls_of(["slow", "wait", "b"]), [0, 1, 2], source.token())
+        assert Probe.finished() == ["slow", "wait", "b"]
     }
 }
 
@@ -263,13 +302,45 @@ test "stopping mid-turn still answers every tool call" {
     }
 }
 
+fn failures(kind: omb.llm.ErrorKind) -> Vec<Step> {
+    let script: Vec<Step> = [.Fail(kind) for _ in 0..MAX_OFFLINE_RETRIES]
+    script.push(.Say("back"))
+    script
+}
+
+test "a provider that can't be reached is asked for longer than a busy one" {
+    provide { std.tasks.PoolTasks, Fake(failures(.Network)) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .None
+        assert Probe.requests().len() == MAX_OFFLINE_RETRIES + 1
+    }
+    provide { std.tasks.PoolTasks, Fake(failures(.Overloaded)) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .Some(.Overloaded)
+        assert Probe.requests().len() == MAX_RETRIES + 1
+    }
+    // An outage doesn't use up the tries for a busy provider.
+    let outage: Vec<Step> = [.Fail(.Network) for _ in 0..=MAX_RETRIES]
+    outage.append_move([.Fail(.Overloaded), .Say("back")])
+    provide { std.tasks.PoolTasks, Fake(outage) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let history: Vec<omb.llm.Message> = [user_text("go")]
+        assert failure_of(mut history, source.token()) is .None
+    }
+}
+
 test "a busy provider is asked again, a bad key or a used-up plan is not" {
     provide { std.tasks.PoolTasks, Fake([.Fail(.Overloaded), .Fail(.Network), .Say("ok")]) } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let last = LastReply {}
-        run_turn(mut history, mut last, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         assert Probe.requests().len() == 3 && history.len() == 2
         assert Probe.events().contains(.Retrying("scripted. Trying again in 1 s."))
     }
@@ -294,8 +365,8 @@ test "a full context is summarized and the turn carries on" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let last = LastReply {}
-        run_turn(mut history, mut last, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         let asked = Probe.requests()
         assert asked.len() == 3
         assert asked[2] == [summary_message("the summary")]
@@ -309,8 +380,8 @@ test "an unexpectedly large tool result triggers a summary without running the t
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let last = LastReply {}
-        run_turn(mut history, mut last, source.token())?
+        let usage = omb.llm.Usage {}
+        run_turn(mut history, mut usage, source.token())?
         let asked = Probe.requests()
         assert Probe.finished() == ["read"]
         assert asked[2][0].text().contains("ran read") && asked[3] == [summary_message("summary")]
