@@ -24,7 +24,9 @@ pub struct Start {
 const MS: u64 = 1_000_000
 const SECOND: u64 = 1_000_000_000
 const FRAME: u64 = 16 * MS
-const FADE: u64 = 160 * MS
+const FADE: u64 = 128 * MS
+const SELECT: u64 = 80 * MS
+const DROP_DELAY: u64 = 250 * MS
 const WHEEL_ROWS: i64 = 3
 const MENU_ROWS: u64 = 8
 
@@ -59,9 +61,10 @@ const DROP: [(str, str, u64, u8); 7] = [
     ("⠄", ".", 70, 255),
     ("⡀", ".", 60, 255),
     ("⣀", "_", 110, 255),
-    ("⣀", "_", 110, 110),
-    (" ", " ", 180, 255),
+    ("⣀", "_", 290, 110),
+    ("•", "*", 0, 255),
 ]
+const REST: u64 = DROP.len() - 1
 
 pub struct Ask {
     pub id: str
@@ -82,7 +85,7 @@ pub struct Choice {
     pub at: u64
 }
 
-/// Text that arrived together, so that it fades in together.
+/// Text first painted in the same frame fades together.
 @derive(Copy)
 pub struct Arrival {
     pub bytes: u64
@@ -101,6 +104,9 @@ pub struct App {
     pub arrivals: Vec<Arrival> = []
     /// The entry `arrivals` belongs to.
     pub arriving: u64 = 0
+    pub pending_bytes: u64 = 0
+    pub folding: u64 = 0
+    pub fold_until: u64 = 0
     pub composer: Composer = Composer {}
     pub picking: Picking = .Nothing
     pub asks: Vec<Ask> = []
@@ -108,8 +114,13 @@ pub struct App {
     pub stash: str = ""
     pub choices: Vec<Choice> = []
     pub selected: u64 = 0
+    pub select_until: u64 = 0
     /// When the running turn started.
     pub since: Option<u64> = .None
+    pub intro: bool = false
+    pub drop_at: u64 = 0
+    pub landed_until: u64 = 0
+    pub landed_secs: u64 = 0
     pub looping: bool = false
     /// Until when a second Ctrl-C quits.
     pub quit_until: u64 = 0
@@ -174,7 +185,6 @@ pub fn App.asking(a: App) -> bool { !a.asks.is_empty() }
 pub fn App.busy(a: App) -> bool { a.since is .Some(_) && !a.asking() }
 
 priv fn App.push(mut a: App, move e: Entry) {
-    if e.at > 0 { a.fade_until = a.now + FADE }
     a.entries.push(move e)
     // Keep unmeasured entries reachable when scrolling.
     let _ = a.list.push(1)
@@ -195,7 +205,11 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
     a.dirty = true
     let event = match move msg { .Agent { event } => move event }
     match move event {
-        .TurnStarted => if a.since is .None { a.since = .Some(a.now) }
+        .TurnStarted => if a.since is .None {
+            a.since = .Some(a.now)
+            a.drop_at = a.now + DROP_DELAY
+            a.landed_until = 0
+        }
         .Delta { delta } => a.on_delta(delta)
         .Retrying { text } => {
             a.close()
@@ -216,7 +230,7 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
         }
         .Ask { id, question, options } => {
             a.close()
-            a.push(Entry { kind: .Reply, src: clean(question), at: a.now })
+            a.push(Entry { kind: .Reply, src: clean(question) })
             a.list.set_follow_tail(true, a.view_rows.to_i64())
             if !a.asking() {
                 a.stash = if a.picking is .Nothing { a.composer.input.text() } else { "" }
@@ -236,6 +250,10 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
             for entry in mut a.entries { entry.release_output() }
         }
         .TurnEnded { usage } => {
+            if a.start.motion && a.busy() && a.since is .Some(since) && a.now >= since + DROP_DELAY && !a.entries.is_empty() {
+                a.landed_secs = (a.now - since) / SECOND
+                a.landed_until = a.now + 110 * MS
+            }
             a.start.used = omb.agent.context_used(usage)
             a.end_turn()
         }
@@ -250,7 +268,7 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
         .Failed { message } => {
             a.end_turn()
             a.looping = false
-            a.push(Entry { kind: .Failure, src: clean(message), at: a.now })
+            a.push(Entry { kind: .Failure, src: clean(message) })
             a.list.set_follow_tail(true, a.view_rows.to_i64())
         }
     }
@@ -278,21 +296,16 @@ priv fn App.stream(mut a: App, kind: Kind, text: str) {
             let i = a.entries.len() - 1
             a.open = .Some(i)
             a.arrivals.clear()
+            a.pending_bytes = 0
+            a.fade_until = 0
             a.arriving = i
             i
         }
     }
     let bytes = a.entries[i].append_delta(text)
     if bytes == 0 { return }
-    let n = a.arrivals.len()
-    if n > 0 && a.arrivals[n - 1].at == a.now {
-        a.arrivals[n - 1].bytes += bytes
-    } else {
-        let now = a.now
-        a.arrivals.retain { x => x.at + FADE > now }
-        a.arrivals.push(Arrival { bytes, at: a.now })
-    }
-    a.fade_until = a.now + FADE
+    a.drop_at = a.now + DROP_DELAY
+    if a.fades && a.list.is_following_tail() { a.pending_bytes += bytes }
 }
 
 /// Ends the reply or thinking that deltas were going to.
@@ -301,24 +314,22 @@ priv fn App.close(mut a: App) {
     a.open = .None
     if a.entries[i].kind is .Thinking {
         a.entries[i].secs = (a.now / SECOND).saturating_sub(a.entries[i].secs)
-        a.settle(i)
-    } else {
-        a.entries[i].done = true
-        a.entries[i].stale = true
+        a.pending_bytes = 0
+        a.fade_until = 0
+        a.folding = i
+        a.fold_until = a.now + FADE
     }
+    a.settle(i)
 }
 
-/// Marks an entry finished, fading in how it ended.
 priv fn App.settle(mut a: App, i: u64) {
     a.entries[i].done = true
     a.entries[i].stale = true
-    a.entries[i].at = a.now
-    a.fade_until = a.now + FADE
 }
 
 priv fn App.tool_entry(mut a: App, id: str, name: str) -> u64 {
     if a.tool(id) is .Some(i) && !a.entries[i].done { return i }
-    a.push(Entry { kind: .Tool, id: id.clone(), name: one_line(name), done: false, at: a.now })
+    a.push(Entry { kind: .Tool, id: id.clone(), name: one_line(name), done: false })
     a.entries.len() - 1
 }
 
@@ -439,12 +450,10 @@ priv fn App.escape(mut a: App) {
 priv fn App.on_menu_key(mut a: App, code: u32) -> bool {
     let n = a.choices.len()
     if n == 0 { return false }
-    if code == terminal.KEY_UP {
-        a.selected = (a.selected + n - 1) % n
-        return true
-    }
-    if code == terminal.KEY_DOWN {
-        a.selected = (a.selected + 1) % n
+    if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
+        let step = if code == terminal.KEY_UP { n - 1 } else { 1 }
+        a.selected = (a.selected + step) % n
+        if n > 1 { a.select_until = a.now + SELECT }
         return true
     }
     if a.asking() {
@@ -498,7 +507,7 @@ priv fn App.set_model(mut a: App, at: u64, effort: omb.llm.Effort) {
 
 priv fn App.answer(mut a: App, text: str) {
     let ask = a.asks.remove(0) catch { NotFound {} => return }
-    a.push(Entry { kind: .User, src: clean(text), at: a.now })
+    a.push(Entry { kind: .User, src: clean(text) })
     a.out.push(.Answer { id: ask.id.clone(), text: text.clone() })
     if a.asking() { a.composer.set(""); a.refresh() } else { a.unstash() }
 }
@@ -539,6 +548,11 @@ priv fn App.submit(mut a: App) {
             a.list.clear()
             a.list.set_follow_tail(true, 0)
             a.open = .None
+            a.pending_bytes = 0
+            a.fade_until = 0
+            a.fold_until = 0
+            a.drop_at = a.now
+            a.landed_until = 0
             a.start.used = 0
             a.looping = false
             a.out.push(.New)
@@ -552,7 +566,7 @@ priv fn App.submit(mut a: App) {
         .Some(.Help) => a.notice(KEY_HELP)
         .Some(.Quit) => a.leave()
         .Some(.Loop) | .None => {
-            a.push(Entry { kind: .User, src: shown.trim(), at: a.now })
+            a.push(Entry { kind: .User, src: shown.trim() })
             if command.is_none() {
                 a.out.push(.Prompt(move text))
             } else if a.start.loop_command is .Some(name) {
@@ -597,12 +611,13 @@ priv fn App.context(mut a: App, arg: str) {
 }
 
 priv fn App.notice(mut a: App, text: str) {
-    a.push(Entry { kind: .Notice, src: clean(text), at: a.now })
+    a.push(Entry { kind: .Notice, src: clean(text) })
 }
 
 /// Works out the open list again after the text or what it is for has changed.
 priv fn App.refresh(mut a: App) {
     a.selected = 0
+    a.select_until = 0
     a.dirty = true
     let text = a.composer.input.text()
     if a.asking() {
@@ -639,16 +654,22 @@ priv fn model_name(m: omb.llm.Model) -> str { one_line(if m.name.is_empty() { m.
 
 // ── time ────────────────────────────────────────────────────────────────────────────────────
 
-/// Which step of `DROP` shows `ms` into the turn, and how many milliseconds it still has.
-priv fn drop_step(ms: u64) -> (u64, u64) {
+/// Glyph and next change. The intro plays once; working repeats after a quiet spell.
+pub fn App.drop_step(a: App, now: u64) -> (u64, u64) {
+    if !a.start.motion || a.quit_until > now || a.asking() { return (REST, 0) }
+    if a.landed_until > now { return (REST - 1, a.landed_until) }
+    if !a.busy() && !a.intro { return (REST, 0) }
+    if now < a.drop_at { return (REST, a.drop_at) }
+    let ms = (now - a.drop_at) / MS
     let total: u64 = 0
     for d in DROP { total += d.2 }
+    if !a.busy() && ms >= total { return (REST, 0) }
     let left = ms % total
-    for i in 0..DROP.len() {
-        if left < DROP[i].2 { return (i, DROP[i].2 - left) }
+    for i in 0..REST {
+        if left < DROP[i].2 { return (i, a.drop_at + (ms + DROP[i].2 - left) * MS) }
         left -= DROP[i].2
     }
-    (0, 1)
+    (REST, 0)
 }
 
 priv fn sooner(a: u64, b: u64) -> u64 { if a == 0 || b < a { b } else { a } }
@@ -657,15 +678,21 @@ priv fn sooner(a: u64, b: u64) -> u64 { if a == 0 || b < a { b } else { a } }
 pub fn App.next_frame(a: App) -> u64 {
     let due: u64 = 0
     if a.dirty { due = a.drawn + FRAME }
-    if a.fades && a.drawn < a.fade_until { due = sooner(due, std.num.min(a.drawn + FRAME, a.fade_until)) }
+    if a.fades {
+        let until = if a.menu_rows > 0 { a.select_until } else { 0 }
+        if a.drawn < a.fade_until || a.drawn < a.fold_until {
+            let shown = a.list.visible_range(a.view_rows.to_i64(), 0)
+            if shown.first <= a.arriving && a.arriving < shown.end { until = std.num.max(until, a.fade_until) }
+            if !a.expanded && shown.first <= a.folding && a.folding < shown.end { until = std.num.max(until, a.fold_until) }
+        }
+        if a.drawn < until { due = sooner(due, std.num.min(a.drawn + FRAME, until)) }
+    }
     if a.drawn < a.quit_until { due = sooner(due, a.quit_until) }
-    if a.busy() && a.since is .Some(since) {
+    let (_, tick) = a.drop_step(a.drawn)
+    if tick > 0 { due = sooner(due, tick) }
+    if a.drawn >= a.quit_until && a.busy() && a.since is .Some(since) {
         let spent = a.drawn.saturating_sub(since)
         due = sooner(due, since + (spent / SECOND + 1) * SECOND)
-        if a.start.motion {
-            let (_, left) = drop_step(spent / MS)
-            due = sooner(due, since + (spent / MS + left) * MS)
-        }
     }
     due
 }

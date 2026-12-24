@@ -7,10 +7,10 @@ test "tool previews skip blank lines but the count includes them" {
     assert e.doc.text == "bash  last 水"
     e.done = true
     e.lay_out(false, f)
-    assert e.doc.text == "bash  5 lines  Ctrl-O to expand"
+    assert e.doc.text == "bash  5 lines" && e.folded
     e.failed = true
     e.lay_out(false, f)
-    assert e.doc.text == "bash  first"
+    assert e.doc.text == "bash  first" && !e.folded
     e.failed = false
     e.src = "\n only \n \n"
     e.lay_out(false, f)
@@ -20,13 +20,29 @@ test "tool previews skip blank lines but the count includes them" {
     assert e.doc.text == "bash"
 }
 
+test "the same command stays in place through progress and completion" {
+    let e = Entry { kind: .Tool, name: "bash", arg: "run the test suite for all supported platforms", done: false }
+    let f = Format { width: 50 }
+    e.lay_out(false, f)
+    assert e.doc.text.ends_with("  running")
+    let prefix = e.doc.text[..e.doc.text.len() - 7].clone()
+    for chunk in ["go\n", "running the integration tests\n", "ok\n"] {
+        e.add_progress(chunk)
+        e.lay_out(false, f)
+        assert e.doc.text.starts_with(prefix) && e.doc.rows.len() == 1
+    }
+    e.done = true
+    e.lay_out(false, f)
+    assert e.doc.text == "${prefix}3 lines"
+}
+
 test "counting a long result needs only the space for the tool row" {
     let e = Entry { kind: .Tool, name: "read", src: "line\n".repeat(100_000) }
     e.src.push("last")
     let before = std.perf.heap_bytes()
     e.lay_out(false, Format { width: 80 })
     let allocated = std.perf.heap_bytes() - before
-    assert e.doc.text == "read  100001 lines  Ctrl-O to expand"
+    assert e.doc.text == "read  100001 lines" && e.folded
     assert allocated < 4096
 }
 
@@ -73,6 +89,6 @@ test "a folded diff counts changes beyond the preview without storing every row"
     e.lay_out(false, Format { width: 80 })
     let allocated = std.perf.heap_bytes() - before
     assert e.doc.text.starts_with("edit  +10002 -2 check failed  -old  +one  …  --- body  +++ body")
-    assert e.doc.text.ends_with("9994 more lines  Ctrl-O to expand")
+    assert e.doc.text.ends_with("9994 more lines") && e.folded
     assert e.rows() == 13 && allocated < 32_768
 }

@@ -28,6 +28,18 @@ pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
     let gaps: u64 = if !a.airy { 0 } else if a.menu_rows > 0 { 3 } else { 2 }
     a.view_rows = rows.saturating_sub(1 + a.box_rows + a.menu_rows + gaps)
     a.fit_transcript(0)
+    a.intro = a.since.is_none() && a.entries.len() == a.startup_notices && a.list.total_rows() + 2 <= a.view_rows.to_i64()
+    if a.drawn == 0 && a.intro { a.drop_at = now }
+    if !a.fades || !a.list.is_following_tail() || a.asking() || a.view_rows == 0 {
+        a.arrivals.clear()
+        a.fade_until = 0
+        a.fold_until = 0
+    } else if a.pending_bytes > 0 {
+        a.arrivals.retain { x => x.at + FADE > now }
+        a.arrivals.push(Arrival { bytes: a.pending_bytes, at: now })
+        a.fade_until = now + FADE
+    }
+    a.pending_bytes = 0
 
     let sep = if a.format.ascii { "-" } else { "·" }
     let state = if a.asking() { "omb $sep question" } else if a.since is .Some(_) { "omb $sep working" } else { "omb" }
@@ -93,9 +105,7 @@ priv fn App.marker(a: App) -> str { if a.format.ascii { "> " } else { "› " } }
 pub fn App.draw(a: App, mut v: tui.View<Msg>) {
     v.col(tui.Box.fill()) { mut v =>
         v.col(tui.Box { width: .Fill, height: tui.Sizing.fixed(a.view_rows.to_u16()), clip: true }) { mut v =>
-            if a.entries.len() == a.startup_notices && a.list.total_rows() <= a.view_rows.saturating_sub(2).to_i64() {
-                a.draw_intro(mut v)
-            }
+            if a.intro { a.draw_intro(mut v) }
             a.draw_transcript(mut v)
         }
         if a.airy { blank(mut v) }
@@ -114,7 +124,11 @@ priv fn blank(mut v: tui.View<Msg>) { v.spacer(.Fill, tui.Sizing.fixed(1)) }
 priv fn App.ink(a: App, hue: Hue) -> tui.Style { a.palette.style(Ink { hue }, 255) }
 
 priv fn App.draw_intro(a: App, mut v: tui.View<Msg>) {
-    v.rich(a.row()) { mut v => v.span("  oh my blood", a.palette.style(Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }, 255)) }
+    v.rich(a.row()) { mut v =>
+        a.draw_drop(mut v)
+        v.span("oh my ", a.palette.style(Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }, 255))
+        v.span("blood", a.palette.style(Ink { hue: .Red, attrs: ui.tokens.ATTR_BOLD }, 255))
+    }
     v.rich(a.row()) { mut v => v.span("  / commands   esc stop   ctrl-o expand   ctrl-c twice to quit", a.ink(.Faint)) }
 }
 
@@ -122,22 +136,28 @@ priv fn App.draw_transcript(a: App, mut v: tui.View<Msg>) {
     let shown = a.list.visible_range(a.view_rows.to_i64(), 0)
     let y = shown.first_y - shown.offset_y
     let rows = a.view_rows.to_i64()
+    let hinted = false
     for i in shown.first..shown.end {
+        if !(a.entries[i].kind is .Tool | .Thinking) { hinted = false }
         let gap = a.gap_before(i)
         let height = a.entries[i].rows() + gap
         let hidden = if y < 0 { (-y).to_u64() } else { 0 }
         for k in hidden..height {
             if y + k.to_i64() >= rows { break }
-            if k < gap { blank(mut v) } else { a.draw_row(mut v, i, k - gap) }
+            if k < gap { blank(mut v); continue }
+            let hint = !hinted && a.entries[i].folded && k + 1 == height
+            if a.draw_row(mut v, i, k - gap, hint) { hinted = true }
         }
         y += height.to_i64()
     }
 }
 
-priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64) {
+/// Show the shortcut once per visible run, without rewrapping or displacing content.
+priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64, hint: bool) -> bool {
     let g = v.open_rich(a.row())
     let e = a.entries[i]
     let d = e.doc
+    let added = false
     if row == 0 && e.kind is .User {
         v.span(a.marker(), a.ink(.Red))
     } else if row == 0 && (e.kind is .Failure || e.failed) {
@@ -152,38 +172,44 @@ priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64) {
             a.draw_span(mut v, i, d.text[at..run.end], run.ink, after + d.text.len() - run.end)
             at = run.end
         }
+        if hint {
+            let label = "  Ctrl-O to expand"
+            if ui.tokens.str_width_with(d.text[from.text..at], a.format.method) + label.len() <= a.format.width {
+                v.span(label, a.ink(.Faint))
+                added = true
+            }
+        }
     } else {
         let line = e.tail[row - d.rows.len()]
         if e.kind is .Tool && a.format.indents(2) && line.start < line.end { v.span("  ") }
         a.draw_span(mut v, i, e.src[line.start..line.end], Ink { hue: markdown_hue(e.kind) }, e.src.len() - line.end)
     }
     v.end_rich(move g)
+    added
 }
 
 /// `after` is how much text the entry has below this span.
 priv fn App.draw_span(a: App, mut v: tui.View<Msg>, i: u64, text: str, ink: Ink, after: u64) {
+    if a.fades && i == a.folding && a.entries[i].folded && a.now < a.fold_until {
+        return v.span(text, a.palette.style(Ink { hue: .Soft }, 255 - a.strength(a.fold_until, FADE)))
+    }
+    if !a.fades || i != a.arriving || a.now >= a.fade_until {
+        return v.span(text, a.palette.style(ink, 255))
+    }
     let at: u64 = 0
-    let whole = a.strength(a.entries[i].at)
-    let streaming = a.fades && i == a.arriving && a.now < a.fade_until
     while at < text.len() {
-        let to = text.len()
-        let alpha = whole
-        if streaming {
-            let (level, bytes) = a.arrival_strength(after + text.len() - at)
-            let cut = text.floor_char_boundary(std.num.min(at + bytes, text.len()))
-            if cut > at { to = cut }
-            alpha = std.num.min(alpha, level)
-        }
-        v.span(text[at..to], a.palette.style(ink, alpha))
+        let (level, bytes) = a.arrival_strength(after + text.len() - at)
+        let cut = text.floor_char_boundary(std.num.min(at + bytes, text.len()))
+        let to = if cut > at { cut } else { text.len() }
+        v.span(text[at..to], a.palette.style(ink, level))
         at = to
     }
 }
 
-/// How far something that changed at `at` has faded in, eased out.
-priv fn App.strength(a: App, at: u64) -> u8 {
-    let age = a.now.saturating_sub(at)
-    if !a.fades || age >= FADE { return 255 }
-    let left = 255 - age * 255 / FADE
+/// Ease out towards the final color without delaying the first frame.
+priv fn App.strength(a: App, until: u64, duration: u64) -> u8 {
+    if !a.fades || a.now >= until { return 255 }
+    let left = std.num.min(until - a.now, duration) * 255 / duration
     (255 - left * left / 255).to_u8()
 }
 
@@ -193,7 +219,7 @@ priv fn App.arrival_strength(a: App, left: u64) -> (u8, u64) {
     let newer: u64 = 0
     for back in 1..=a.arrivals.len() {
         let x = a.arrivals[a.arrivals.len() - back]
-        if left <= newer + x.bytes { return (a.strength(x.at), left - newer) }
+        if left <= newer + x.bytes { return (a.strength(x.at + FADE, FADE), left - newer) }
         newer += x.bytes
     }
     (255, left - newer)
@@ -206,8 +232,8 @@ priv fn App.draw_menu(a: App, mut v: tui.View<Msg>) {
     for i in first..std.num.min(first + a.menu_rows, a.choices.len()) {
         let g = v.open_rich(a.row())
         let selected = i == a.selected
-        let ink = a.ink(if selected { .Red } else { .Soft })
-        v.span(if selected { a.marker() } else { "  " }, ink)
+        let ink = if selected { a.palette.style(Ink { hue: .Red }, a.strength(a.select_until, SELECT)) } else { a.ink(.Soft) }
+        v.span(if selected { a.marker() } else { "  " }, a.ink(.Red))
         v.span(a.format.fit(a.choices[i].label, v.cols.to_u64().saturating_sub(2), .Right), ink)
         if !a.choices[i].note.is_empty() {
             v.span(" ".repeat(wide + 3 - ui.tokens.str_width_with(a.choices[i].label, a.format.method)))
@@ -242,6 +268,8 @@ priv fn App.draw_status(a: App, mut v: tui.View<Msg>) {
         right = "ctrl-c again to quit"
     } else if a.busy() && a.since is .Some(since) {
         right = elapsed(a.now.saturating_sub(since) / SECOND)
+    } else if a.landed_until > a.now {
+        right = elapsed(a.landed_secs)
     }
     let width = v.cols.to_u64()
     let taken = if right.is_empty() { 0 } else { ui.tokens.str_width_with(right, a.format.method) + 5 }
@@ -260,21 +288,16 @@ priv fn App.draw_status(a: App, mut v: tui.View<Msg>) {
     v.end_rich(move left)
     if !right.is_empty() {
         v.rich(a.row(.Hug)) { mut v =>
-            if a.quit_until <= a.now && a.since is .Some(since) { a.draw_drop(mut v, a.now.saturating_sub(since) / MS) }
+            if a.quit_until <= a.now { a.draw_drop(mut v) }
             v.span("$right  ", a.ink(.Faint))
         }
     }
     v.end(move row)
 }
 
-priv fn App.draw_drop(a: App, mut v: tui.View<Msg>, ms: u64) {
-    let red = Ink { hue: .Red }
-    if !a.start.motion {
-        v.span(if a.format.ascii { "* " } else { "• " }, a.palette.style(red, 255))
-        return
-    }
-    let (i, _) = drop_step(ms)
-    v.span(if a.format.ascii { DROP[i].1 } else { DROP[i].0 }, a.palette.style(red, DROP[i].3))
+priv fn App.draw_drop(a: App, mut v: tui.View<Msg>) {
+    let (i, _) = a.drop_step(a.now)
+    v.span(if a.format.ascii { DROP[i].1 } else { DROP[i].0 }, a.palette.style(Ink { hue: .Red }, DROP[i].3))
     v.span(" ")
 }
 
