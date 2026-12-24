@@ -29,8 +29,6 @@ test "Anthropic: a turn decodes in order and goes back unchanged" {
         .Thinking("first.")
         .Text("On it 😀")
         .ToolCall { id: "call_1", name: "bash" }
-        .ToolArgs { id: "call_1", json: r#"{"command": "l"# }
-        .ToolArgs { id: "call_1", json: r#"s"}"# }
     ]
     assert reply.stop == .ToolUse
     assert reply.usage == Usage { input: 12, output: 57, cache_read: 400, cache_write: 30 }

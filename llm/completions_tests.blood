@@ -23,11 +23,7 @@ test "Completions: a turn with interleaved calls decodes in order and goes back 
         .Thinking("first.")
         .Text("On it")
         .ToolCall { id: "call_1", name: "bash" }
-        .ToolArgs { id: "call_1", json: r#"{"comm"# }
         .ToolCall { id: "call_2", name: "read" }
-        .ToolArgs { id: "call_2", json: r#"{"p":"# }
-        .ToolArgs { id: "call_1", json: r#"and":"ls"}"# }
-        .ToolArgs { id: "call_2", json: "1}" }
     ]
     assert reply.stop == .ToolUse
     assert reply.usage == Usage { input: 100, output: 57, cache_read: 400 }

@@ -324,7 +324,5 @@ priv fn stream_once(req: omb.llm.Request, cancel: std.tasks.CancelToken) -> omb.
 }
 
 priv fn forward_deltas(deltas: std.sync.Channel<omb.llm.Delta>) needs { Link } {
-    while (try deltas.recv()).ok() is .Some(d) {
-        if !(d is .ToolArgs { .. }) { Link.emit(.Delta(move d)) }
-    }
+    while (try deltas.recv()).ok() is .Some(d) { Link.emit(.Delta(move d)) }
 }

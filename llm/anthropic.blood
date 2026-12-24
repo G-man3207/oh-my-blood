@@ -193,7 +193,7 @@ priv fn push_claude_thinking(mut b: std.bytes.Bytes, m: Model, want: Effort) {
     if version == 0 && !m.efforts.contains(.Minimal) { b.push_str(",\"output_config\":{\"effort\":\"$name\"}") }
 }
 
-/// Reads one event into `d`, adding what it brought to `out`. True after the reply's last event.
+/// Reads one event into `d`, adding visible changes to `out`. True after the reply's last event.
 pub fn anthropic_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
     try {
         claude_event(mut d, data, mut out)?
@@ -231,7 +231,7 @@ priv fn claude_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails
         } else if what == "thinking_delta" {
             add_thinking(mut d, key, delta.field("thinking")?.as_str()?, mut out)
         } else if what == "input_json_delta" {
-            add_args(mut d, key, delta.field("partial_json")?.as_str()?, mut out)
+            add_args(mut d, key, delta.field("partial_json")?.as_str()?)
         } else if what == "signature_delta" {
             let i = open_block(mut d, key, .Thinking)
             let piece = delta.field("signature")?.as_str()?

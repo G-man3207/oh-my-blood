@@ -102,13 +102,12 @@ pub struct Reply {
     pub id: u64 = 0
 }
 
-/// One piece of a reply, in arrival order.
+/// What the UI can show as a reply arrives. Tool arguments stay in the reply.
 @derive(Eq, Show)
 pub enum Delta {
     Text { text: str }
     Thinking { text: str }
     ToolCall { id: str, name: str }
-    ToolArgs { id: str, json: str }
 }
 
 @derive(Copy, Eq, Show)

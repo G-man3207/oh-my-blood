@@ -39,7 +39,7 @@ layer Fake(script: Vec<Step>): omb.llm.Llm, Tools, Link, Probe needs { std.tasks
             .Call(names) => omb.llm.Reply { parts: calls_of(names), usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
             .Batch(parts) => omb.llm.Reply { parts: parts.clone(), usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
             .Raw(part) => {
-                if part is .ToolCall { id, args, .. } { let _ = out.send(.ToolArgs { id: id.clone(), json: args.clone() }) }
+                if part is .ToolCall { id, name, .. } { let _ = out.send(.ToolCall { id: id.clone(), name: name.clone() }) }
                 omb.llm.Reply { parts: [part.clone()], usage: omb.llm.Usage { input: 10 }, stop: .ToolUse }
             }
             .CallWhenFull(name) => omb.llm.Reply { parts: calls_of([name.clone()]), usage: omb.llm.Usage { input: 10, cache_read: 890 }, stop: .ToolUse }
@@ -185,7 +185,7 @@ test "the three MB image's base64 buffer is allocated only once" {
     }
 }
 
-test "the display gets no argument deltas or write contents" {
+test "the display gets the write name and path while history keeps the contents" {
     let args = "{\"content\":\"${"x".repeat(1_000_000)}\",\"path\":\"a.txt\",\"then\":\"\"}"
     let call = omb.llm.Part.ToolCall { id: "1", name: "write", args }
     provide { std.tasks.PoolTasks, Fake([.Raw(call.clone()), .Say("done")]) } {
@@ -196,7 +196,7 @@ test "the display gets no argument deltas or write contents" {
         run_turn(mut history, mut last, source.token())?
         assert history[1].parts == [call]
         let events = Probe.events()
-        assert !events.any({ e => e is .Delta(.ToolArgs { .. }) })
+        assert events.contains(.Delta(.ToolCall { id: "1", name: "write" }))
         assert events.contains(.ToolStarted { id: "1", name: "write", arg: "a.txt" })
     }
 }
