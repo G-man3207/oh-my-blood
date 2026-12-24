@@ -9,7 +9,7 @@ priv fn model(id: str, efforts: Vec<omb.llm.Effort>) -> omb.llm.Model {
     omb.llm.Model { provider: "acme", id: id.clone(), name: id.clone(), api: .Anthropic, base_url: "", context_window: 1000, max_tokens: 100, efforts: efforts.clone() }
 }
 
-priv fn rig(cols: u16, rows: u16) -> Rig {
+priv fn rig(cols: u16, rows: u16, report: bool = true) -> Rig {
     let start = Start {
         folder: "~/work"
         branch: "main"
@@ -22,8 +22,15 @@ priv fn rig(cols: u16, rows: u16) -> Rig {
     }
     let r = Rig { a: App.new(move start, []), t: tui.TestApp.new<Msg>(cols, rows) }
     r.t.rt.set_ground_follow(true)
+    if report { r.background(false, .Some(0)) }
     r.wait(1000)
     r
+}
+
+priv fn Rig.background(mut r: Rig, light: bool, rgb: Option<u32>) {
+    let ev = terminal.Event.Background { light, rgb }
+    let _ = r.t.rt.route_event(ev)
+    r.a.on_event(ev, b"")
 }
 
 priv fn Rig.draw(mut r: Rig) { r.a.frame(mut r.t.rt, r.t.now_ns) }
@@ -123,6 +130,32 @@ test "an open fence previews new text through a resize and formats once it close
     r.text("`\n\nNext")
     r.draw()
     assert r.t.contains("Title\n\n    let name = \"水\";\n\n  Next") && !r.t.contains("```")
+}
+
+test "startup uses the terminal's own colors until it reports a background" {
+    let r = rig(80, 24, false)
+    assert r.t.contains("oh my blood") && r.t.contains("type /help for keys")
+    for row in 0..24 {
+        for col in 0..80 {
+            let cell = terminal.front_cell(r.t.rt.grid, col, row)
+            assert terminal.unpack_fg(cell.b) is .Default && terminal.unpack_bg(cell.b) is .Default
+        }
+    }
+    assert !r.a.fades
+    r.background(true, .Some(0xffffff))
+    r.draw()
+    assert r.a.fades && terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, 0).b) == terminal.hex_color(0x141414)
+    r.background(false, .Some(0))
+    r.draw()
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, 0).b) == terminal.hex_color(0xf2f2f2)
+}
+
+test "a dark mode report without RGB still redraws the initial frame" {
+    let r = rig(80, 24, false)
+    r.background(false, .None)
+    assert r.a.next_frame() > 0 || r.t.rt.is_dirty()
+    r.draw()
+    assert r.a.palette.color(.Text) == tui.Color.hex(0xf2f2f2)
 }
 
 test "startup notices stay in order above the first prompt" {
