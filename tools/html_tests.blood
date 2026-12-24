@@ -83,6 +83,16 @@ test "missing or unusable base hrefs leave links relative to the page" {
     }
 }
 
+test "fetch reads image alt text without copying ignored attribute values" {
+    let data = "A".repeat(262_144)
+    let page = "<img src='data:image/png;base64,$data' data-src=$data alt='A &amp; B'>"
+    let before = std.perf.heap_bytes()
+    let text = markdown(page)
+    let allocated = std.perf.heap_bytes() - before
+    assert text == "A & B"
+    assert allocated < data.len()
+}
+
 test "text in scripts, styles, navigation and hidden parts never shows" {
     let hidden = [
         "<script>X</script>", "<SCRIPT type=module>'</p>X'</Script >", "<style>X</style>", "<script>X", "<nav><ul><li>X</ul></nav>",

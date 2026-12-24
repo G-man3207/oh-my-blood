@@ -278,12 +278,12 @@ priv fn read_html_tag(src: str, mut at: u64) -> HtmlTag {
         let quote = src.byte(at)
         if quote == '"' || quote == '\'' {
             let end = std.text.find_byte_in(src, at + 1, n, quote)
-            set_attribute(mut tag, name, src[at + 1..end].clone())
+            set_attribute(mut tag, name, src[at + 1..end])
             at = std.num.min(end + 1, n)
         } else {
             let value_at = at
             while at < n && src.byte(at) != '>' && !std.text.is_ascii_space(src.byte(at)) { at += 1 }
-            set_attribute(mut tag, name, src[value_at..at].clone())
+            set_attribute(mut tag, name, src[value_at..at])
         }
     }
     tag
@@ -301,12 +301,12 @@ priv fn skip_spaces(src: str, mut at: u64) {
     while at < src.len() && std.text.is_ascii_space(src.byte(at)) { at += 1 }
 }
 
-priv fn set_attribute(mut tag: HtmlTag, name: str, move value: str) {
+priv fn set_attribute(mut tag: HtmlTag, name: str, value: view str) {
     match name {
         "href" => { tag.href = .Some(decode_entities(value)) }
-        "class" => { tag.class = value }
+        "class" => { tag.class = value.to_owned() }
         "alt" => { tag.alt = decode_entities(value) }
-        "start" => { tag.start = value }
+        "start" => { tag.start = value.to_owned() }
         "hidden" => { tag.hidden = true }
         "aria-hidden" => if std.text.eq_ignore_ascii_case(value, "true") { tag.hidden = true }
         "role" => if std.text.eq_ignore_ascii_case(value, "navigation") { tag.hidden = true }
