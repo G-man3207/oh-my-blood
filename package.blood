@@ -1,6 +1,6 @@
 Package {
     name: "omb"
-    version: "0.1.8"
+    version: "0.1.9"
     entry: "omb.main"
     toolchain: "0.0.20"
     ffi: Ffi {}
