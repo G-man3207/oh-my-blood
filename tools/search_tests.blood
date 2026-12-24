@@ -21,6 +21,28 @@ test "grep honours .gitignore with its negations and skips binary files" {
     }
 }
 
+test "grep skips lines without a candidate before and after a sparse match" {
+    let matcher = regex.Matcher.compile("needle", regex.CompileOptions { budget: .Runtime })?
+    let gap = "x\n".repeat(65_536)
+    let text = "${gap}π needle\r\n$gap"
+    let at: u64 = 0
+    let n: u64 = 0
+    assert seek_candidate_line(matcher, text, mut at, mut n)
+    assert n == 65_536 && at == gap.len()
+    assert next_line(text, mut at) == "π needle"
+    assert !seek_candidate_line(matcher, text, mut at, mut n)
+}
+
+test "grep checks whole candidate lines and still finds empty lines" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        put_file("/w/a", "\u{feff}hit\r\n\r\nπhit\n\nhit\nmiss\nhit\r")?
+        let tag = tag_of(mut snaps, "a")
+        assert call_tool(mut snaps, "grep", [("pattern", "^hit$")]).text == "[a#$tag]\n1:hit\n5:hit\n7:hit\n"
+        assert call_tool(mut snaps, "grep", [("pattern", "^$")]).text == "[a#$tag]\n2:\n4:\n"
+    }
+}
+
 test "grep tags work without a read and cover lines outside the match" {
     provide { std.sys.MemFs } {
         for changed in [false, true] {

@@ -61,6 +61,17 @@ priv fn next_file(mut s: FileSearch, cancel: std.tasks.CancelToken) -> Option<Fo
     }
 }
 
+/// A candidate can be any byte inside a possible match. Skip only complete lines before it.
+priv fn seek_candidate_line(matcher: regex.Matcher, bytes: [u8], mut at: u64, mut n: u64) -> bool {
+    let candidate = matcher.next_candidate(bytes, at, bytes.len())
+    if candidate == bytes.len() { return false }
+    if candidate > at && std.bytes.rfind_byte(bytes[at..candidate], '\n') is .Some(i) {
+        n += std.bytes.count_byte(bytes[at..at + i + 1], '\n')
+        at += i + 1
+    }
+    true
+}
+
 priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots, cancel: std.tasks.CancelToken) -> Output
     needs { std.sys.Fs, std.tasks.Tasks } fails { FileError, std.sys.IoError } {
     let matcher = try { regex.Matcher.compile(args.pattern, regex.CompileOptions { budget: .Runtime })? } catch {
@@ -87,6 +98,7 @@ priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots, cancel: std.tas
         let hits: u64 = 0
         while at < text.len() {
             check_search(cancel)?
+            if !seek_candidate_line(matcher, text, mut at, mut n) { break }
             let line: view str = next_line(text, mut at)
             n += 1
             if !matcher.is_match_bytes_at_scratch(line, 0, mut scratch) { continue }
