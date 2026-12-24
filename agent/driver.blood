@@ -112,12 +112,11 @@ priv enum TurnError {
 }
 
 /// Serves `commands` until `Quit`, or until the channel closes.
-pub fn drive(commands: std.sync.Channel<Command>, first: Setup)
+pub fn drive(commands: std.sync.Channel<Command>, move s: Setup)
     needs {
         omb.llm.Llm, Tools, Link, Desk, Display, omb.tools.Jobs, omb.tools.Agents, std.tasks.Tasks,
         std.sys.Fs, std.sys.Clock, std.sys.Random
     } {
-    let s = first.clone()
     if !s.session.path.is_empty() { Desk.open(s.session.path) }
     // What arrived during a turn and has to wait for its end.
     let later = std.VecDeque.new<Command>()
