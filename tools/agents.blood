@@ -60,8 +60,11 @@ pub layer Agents.Live(home: str, cwd: str, pid: u64): Agents needs { std.sys.Fs 
                 let none = std.mem.replace(mut m.inbox, .Some(open_inbox(inbox_path(dir, pid))?))
                 if move none is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
             }
-            let line = text.trim().split("\n")[0].trim()
-            let asked = line[..line.floor_char_boundary(std.num.min(line.len(), MAX_ASKED))].clone()
+            let prompt: view str = text.trim_start_view()
+            let end = prompt.find("\n") ?? prompt.len()
+            let first: view str = prompt[..end]
+            let line: view str = first.trim_end_view()
+            let asked = line[..line.floor_char_boundary(MAX_ASKED)].clone()
             let about = About { cwd: cwd.clone(), asked }
             omb.store.write_private(about_path(dir, pid), std.json.encode(about), .None)?
         }
