@@ -141,6 +141,18 @@ priv fn push_field(mut b: std.bytes.Bytes, key: str, value: str) {
     std.json.push_str(mut b, value)
 }
 
+priv fn push_image_url(mut b: std.bytes.Bytes, mime: str, data: str) {
+    // Images from a saved session may need JSON escaping even though base64 never does.
+    if std.json.find_escape(mime, 0) < mime.len() || std.json.find_escape(data, 0) < data.len() {
+        return std.json.push_str(mut b, "data:$mime;base64,$data")
+    }
+    b.push_str("\"data:")
+    b.push_str(mime)
+    b.push_str(";base64,")
+    b.push_str(data)
+    b.push_byte('"')
+}
+
 priv fn is_object(json: str) -> bool {
     let c = std.json.Cursor.new(json)
     try {

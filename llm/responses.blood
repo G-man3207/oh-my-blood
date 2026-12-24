@@ -89,8 +89,8 @@ priv fn push_user_items(mut b: std.bytes.Bytes, m: Model, msg: Message, empty: u
         if p is .ToolResult { .. } { continue }
         if b.len() > none { b.push_byte(',') }
         if p is .Image { mime, data } && m.images {
-            b.push_str(r#"{"type":"input_image""#)
-            push_field(mut b, "image_url", "data:$mime;base64,$data")
+            b.push_str(r#"{"type":"input_image","image_url":"#)
+            push_image_url(mut b, mime, data)
         } else {
             b.push_str(r#"{"type":"input_text""#)
             push_field(mut b, "text", if p is .Text(t) { t } else { IMAGE_OMITTED })

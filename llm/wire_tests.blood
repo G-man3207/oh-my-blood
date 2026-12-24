@@ -54,6 +54,28 @@ priv fn body_field(body: str, key: str) -> str fails { std.json.Bad, std.Malform
     std.bytes.to_str(c.field(key)?.raw()?)?
 }
 
+test "Responses and Completions write image URLs without copying the base64 data" {
+    let data = "aW1n".repeat(16_384)
+    let msg = Message { role: .User, parts: [.Image { mime: "image/png", data: data.clone() }] }
+    for api in [Api.Responses, Api.Completions] {
+        let m = test_model("local", api, "m", [])
+        let b = std.bytes.Bytes.with_capacity(data.len() + 256)
+        let before = std.perf.heap_bytes()
+        if api is .Responses { push_user_items(mut b, m, msg, 0) } else { push_user_chat(mut b, m, msg, 0) }
+        let allocated = std.perf.heap_bytes() - before
+        assert b.to_str()?.contains("\"data:image/png;base64,$data\"")
+        assert allocated < data.len() / 2
+    }
+}
+
+test "image URLs escape unexpected characters in either part of a saved image" {
+    for (mime, data) in [("image/\"png", "aW1n"), ("image/png", "a\\b\n")] {
+        let b = std.bytes.Bytes.new()
+        push_image_url(mut b, mime, data)
+        assert b.to_str()? == std.json.encode("data:$mime;base64,$data")
+    }
+}
+
 test "effort stays within what the model takes" {
     let m = test_model("p", .Completions, "x", [.Low, .High])
     assert effort_for(m, .Max) == .Some(.High)
