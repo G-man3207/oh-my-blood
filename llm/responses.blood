@@ -68,7 +68,7 @@ priv fn finish_responses(move b: std.bytes.Bytes, m: Model, system: str, message
         if msg.role is .User { push_user_items(mut b, m, msg, empty) } else { push_assistant_items(mut b, m, msg, empty) }
     }
     b.push_str("]}")
-    b.to_str() ?? ""
+    b.into_str() ?? ""
 }
 
 priv fn push_user_items(mut b: std.bytes.Bytes, m: Model, msg: Message, empty: u64) {

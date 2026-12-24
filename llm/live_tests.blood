@@ -111,6 +111,20 @@ test "only loopback allows plain HTTP, but private addresses still allow HTTPS" 
     }
 }
 
+test "HTTP requests do not copy the finished JSON body" {
+    for api in [Api.Anthropic, Api.Responses, Api.Completions] {
+        let m = test_model("local", api, "m", [])
+        let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
+        req.system = "é".repeat(450_000)
+        let before = std.perf.heap_bytes()
+        let call = http_request(req, omb.auth.Cred { token: "" })?
+        let allocated = std.perf.heap_bytes() - before
+        let .Json(body) = call.body else { fail std.NotFound {} }
+        assert body.contains(req.system)
+        assert allocated < 2 * body.len()
+    }
+}
+
 test "each provider gets its own credential header and path" {
     let m = test_model("anthropic", .Anthropic, "claude-opus-5-6", [])
     m.base_url = "https://api.anthropic.com"

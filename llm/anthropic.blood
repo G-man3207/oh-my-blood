@@ -93,7 +93,7 @@ pub fn anthropic_body(req: Request) -> str {
         b.push_str("]}")
     }
     b.push_str("]}")
-    b.to_str() ?? ""
+    b.into_str() ?? ""
 }
 
 priv fn push_claude_part(mut b: std.bytes.Bytes, m: Model, p: Part, first: bool) {
