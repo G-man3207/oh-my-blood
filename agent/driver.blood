@@ -102,18 +102,13 @@ pub struct Setup {
     pub commands: Vec<omb.store.SlashCommand>
     /// Empty path until the first prompt, so opening omb leaves no empty session behind.
     pub session: omb.store.Session
+    previous_reply: u64 = 0
 }
 
 priv enum TurnError {
     Cancelled
     Model { message: str }
     Save { path: str, kind: std.sys.IoKind }
-}
-
-priv struct TurnResult {
-    history: Vec<omb.llm.Message>
-    usage: omb.llm.Usage
-    error: Option<TurnError>
 }
 
 /// Serves `commands` until `Quit`, or until the channel closes.
@@ -191,6 +186,7 @@ priv fn Setup.start_over(mut s: Setup) needs { Link, Desk, omb.tools.Jobs } {
     omb.tools.Jobs.stop_all()
     let _ = Link.steering()
     s.session = empty_session(s.cwd)
+    s.previous_reply = 0
     Desk.open(s.session.path)
 }
 
@@ -272,14 +268,27 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
     loop {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
-        let result = scope {
-            let task = fork { turn_task(commands, s.session, source.token()) }
-            s.listen(commands, source, mut later)
-            std.tasks.Task.join_ok(move task)
+        // Fork the listener so the turn can work on the session's own buffer.
+        let history = std.mem.take(mut s.session.messages)
+        let last = LastReply { usage: s.session.usage, id: s.previous_reply }
+        let error = scope {
+            let listener = fork { s.listen(commands, source) }
+            let result: Option<TurnError> = try {
+                run_turn(mut history, mut last, source.token())?
+                .None
+            } catch {
+                omb.llm.Error { kind: .Cancelled, .. } => .Some(.Cancelled)
+                omb.llm.Error { message, .. } => .Some(.Model(message))
+                std.sys.IoError { path, kind } => .Some(.Save { path, kind })
+            }
+            let _ = commands.send(.TurnDone)
+            for c in move std.tasks.Task.join_ok(move listener) { later.push_back(move c) }
+            move result
         }
-        s.session.messages = result.history.clone()
-        s.session.usage = result.usage
-        if result.error is .Some(e) {
+        s.session.messages = move history
+        s.session.usage = last.usage
+        s.previous_reply = last.id
+        if error is .Some(e) {
             save_waiting(mut s.session.messages)
             match e {
                 .Cancelled => {
@@ -291,8 +300,10 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
             }
             return false
         }
+        // Stop taking steering prompts before the UI can start the next turn.
+        Link.emit(.TurnEnded(last.usage))
         // Usage helps a resumed session decide when to summarize; its messages are already saved.
-        omb.store.append_record(s.session.path, .Usage(result.usage)) ?? ()
+        omb.store.append_record(s.session.path, .Usage(last.usage)) ?? ()
         let typed = Link.steering()
         if typed.is_empty() { return true }
         for t in typed { Desk.steer(t) }
@@ -306,43 +317,28 @@ priv fn save_waiting(mut history: Vec<omb.llm.Message>) needs { Desk, Link, Disp
     }
 }
 
-priv fn turn_task(commands: std.sync.Channel<Command>, session: omb.store.Session, cancel: std.tasks.CancelToken) -> TurnResult
-    needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
-    let history = session.messages.clone()
-    let usage = session.usage
-    let error: Option<TurnError> = try {
-        run_turn(mut history, mut usage, cancel)?
-        .None
-    } catch {
-        omb.llm.Error { kind: .Cancelled, .. } => .Some(.Cancelled)
-        omb.llm.Error { message, .. } => .Some(.Model(message))
-        std.sys.IoError { path, kind } => .Some(.Save { path, kind })
-    }
-    let _ = commands.send(.TurnDone)
-    TurnResult { history, usage, error }
-}
-
 /// Handles what the user does while a turn runs, until it ends.
-priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.tasks.CancelSource, mut later: std.VecDeque<Command>)
+priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.tasks.CancelSource) -> Vec<Command>
     needs { Desk, Link, Display, omb.tools.Agents, std.sys.Fs } {
+    let later: Vec<Command> = []
     loop {
         let c = commands.recv() catch {
             std.sync.ChannelClosed { .. } => {
                 source.cancel()
-                return
+                return later
             }
         }
         note_prompt(c)
         match c {
-            .TurnDone => return
-            .Prompt { .. } if source.is_cancelled() => later.push_back(move c)
+            .TurnDone => return later
+            .Prompt { .. } if source.is_cancelled() => later.push(move c)
             .Prompt(text) => Desk.steer(s.prompt(text))
             .Answer { id, text } => Desk.answer(id, text)
             .Stop | .Quit | .New | .Loop { .. } => {
                 source.cancel()
-                later.push_back(move c)
+                later.push(move c)
             }
-            .SetModel { .. } | .EndLoop => later.push_back(move c)
+            .SetModel { .. } | .EndLoop => later.push(move c)
             .SetContext(limit) => set_context(s.home, limit)
         }
     }

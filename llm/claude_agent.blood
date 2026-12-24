@@ -33,8 +33,14 @@ priv linear struct Claude {
     dir: str
     events: Lines
     calls: Lines
-    /// The last request, with its reply added to the messages.
-    last: Request
+    model: Model
+    system: str
+    tools: Vec<ToolSpec>
+    effort: Effort
+    session_id: str
+    /// The process already holds the first `known` messages through `last_reply`.
+    known: u64 = 0
+    last_reply: u64 = 0
     /// The tool calls of that reply; empty when the turn was over.
     waiting: Vec<str>
     asked: Vec<McpCall>
@@ -70,9 +76,8 @@ priv fn claude_reply(all: Shared<Mutex<Vec<Claude>>>, program: str, temp: str, r
     let found = all.with_mutex { mut list => take_claude(mut list, req) }
     let c = match move found {
         .Some(have) => {
-            let known = have.last.messages.len()
-            have.answers = tool_answers(req.messages, known)
-            let typed = user_blocks(req.messages, known)
+            have.answers = tool_answers(req.messages, have.known)
+            let typed = user_blocks(req.messages, have.known)
             have.unread = !typed.is_empty() && !have.waiting.is_empty()
             if !typed.is_empty() || have.waiting.is_empty() { have.say(user_line(typed)) }
             move have
@@ -88,8 +93,9 @@ priv fn claude_reply(all: Shared<Mutex<Vec<Claude>>>, program: str, temp: str, r
     let result = try c.follow(req, out, cancel)
     match move result {
         .Ok(reply) => {
-            c.last = req.clone()
-            c.last.messages.push(Message { role: .Assistant, parts: reply.parts.clone() })
+            reply.id = std.sync.next_unique_id()
+            c.last_reply = reply.id
+            c.known = req.messages.len() + 1
             c.waiting = call_ids(reply.parts)
             all.with_mutex { mut list => list.push_linear(move c) }
             move reply
@@ -112,7 +118,7 @@ priv fn call_ids(parts: Vec<Part>) -> Vec<str> {
 /// Takes the process `req` goes on with, and ends those no request will come back to.
 priv fn take_claude(mut list: Vec<Claude>, req: Request) -> Option<Claude> needs { std.sys.Process, std.sys.Fs } {
     let mine = list.find_index({ c =>
-        same_setup(c.last, req) && c.last.tools == req.tools && goes_on(c.last.messages, c.waiting, req.messages)
+        c.last_reply == req.previous_reply && same_setup(c, req) && c.tools == req.tools && goes_on(c.known, c.waiting, req.messages)
     }) ?? list.len()
     let found: Option<Claude> = match move (try list.remove(mine)) {
         .Ok(c) => .Some(move c)
@@ -122,7 +128,7 @@ priv fn take_claude(mut list: Vec<Claude>, req: Request) -> Option<Claude> needs
     while i < list.len() {
         // Subagents get fewer tools than the agent that waits for them, so one with fewer tools
         // than this request has nobody left to report to.
-        if same_setup(list[i].last, req) && !list[i].waiting.is_empty() && list[i].last.tools.len() >= req.tools.len() {
+        if same_setup(list[i], req) && !list[i].waiting.is_empty() && list[i].tools.len() >= req.tools.len() {
             i += 1
             continue
         }
@@ -135,18 +141,15 @@ priv fn take_claude(mut list: Vec<Claude>, req: Request) -> Option<Claude> needs
 }
 
 /// All but the tools and the conversation.
-priv fn same_setup(a: Request, b: Request) -> bool {
+priv fn same_setup(a: Claude, b: Request) -> bool {
     a.session_id == b.session_id && a.effort == b.effort && a.model == b.model && a.system == b.system
 }
 
-/// Whether `now` is `before` plus what the user said since, with a result for every waiting call.
-priv fn goes_on(before: Vec<Message>, waiting: Vec<str>, now: Vec<Message>) -> bool {
-    if now.len() <= before.len() { return false }
-    for i in 0..before.len() {
-        if before[i] != now[i] { return false }
-    }
+/// Only user messages may follow the known reply, with a result for every waiting call.
+priv fn goes_on(known: u64, waiting: Vec<str>, now: Vec<Message>) -> bool {
+    if now.len() <= known { return false }
     let answered: u64 = 0
-    for i in before.len()..now.len() {
+    for i in known..now.len() {
         if now[i].role is .Assistant { return false }
         for p in now[i].parts {
             if p is .ToolResult { id, .. } {
@@ -196,7 +199,11 @@ priv fn start_claude(program: str, temp: str, req: Request) -> Claude
         dir
         events: Lines {}
         calls: Lines {}
-        last: req.clone()
+        model: req.model.clone()
+        system: req.system.clone()
+        tools: req.tools.clone()
+        effort: req.effort
+        session_id: req.session_id.clone()
         waiting: []
         asked: []
         answers: []

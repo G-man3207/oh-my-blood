@@ -3,6 +3,7 @@ namespace omb.agent
 service Asked {
     fn requests() -> Vec<Vec<omb.llm.Message>>;
     fn providers() -> Vec<str>;
+    fn previous_replies() -> Vec<u64>;
 }
 
 /// A model that answers "one", "two" and so on, then refuses the key.
@@ -16,10 +17,11 @@ layer Script(replies: Vec<str>): omb.llm.Llm, Asked needs { std.tasks.Tasks } {
             cancel.wait()
             fail omb.llm.Error { kind: .Cancelled, message: "stopped" }
         }
-        omb.llm.Reply { parts: [.Text(replies[i].clone())], usage: omb.llm.Usage { input: 5 }, stop: .End }
+        omb.llm.Reply { parts: [.Text(replies[i].clone())], usage: omb.llm.Usage { input: 5 }, stop: .End, id: i + 1 }
     }
     fn requests() -> Vec<Vec<omb.llm.Message>> { Shared.with_mutex(asked, { a => [after_place(r) for r in a] }) }
     fn providers() -> Vec<str> { Shared.with_mutex(asked, { a => [r.model.provider.clone() for r in a] }) }
+    fn previous_replies() -> Vec<u64> { Shared.with_mutex(asked, { a => [r.previous_reply for r in a] }) }
 }
 
 layer NoTools: Tools {
@@ -112,6 +114,7 @@ test "a session is saved as it goes and loads back the same" {
         Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let _ = play([say("first"), say("/p:fix the bug")])
+        assert Asked.previous_replies() == [0, 1]
         assert session_count()? == 1
         let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
         assert [m.text() for m in s.messages] == ["first", "one", "Fix the bug now", "two"]
@@ -127,6 +130,7 @@ test "the global context limit summarizes between prompts and survives model and
         let _ = play([say("first"), .SetContext(.Tokens(5)), .SetModel { provider: "other", id: "m", effort: .Off }, say("second"), .New, say("third")])
         let asked = Asked.requests()
         assert asked.len() == 4 && asked[1].len() == 3
+        assert Asked.previous_replies() == [0, 1, 0, 0]
         assert asked[2] == [summary_message("summary"), user_text("second")]
         assert asked[3] == [user_text("third")]
         assert Link.config().model.provider == "other" && Link.config().compact_at == .Tokens(5)
@@ -155,6 +159,7 @@ test "switching to a smaller window summarizes the whole conversation before the
         omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(large)
     } {
         let _ = play([say(long), .SetModel { provider: "p", id: "m", effort: .Off }, say("second")])
+        assert Asked.providers() == ["other", "p", "p", "p"]
         let asked = Asked.requests()
         assert asked.len() == 4 && asked[1][0].text().contains("start")
         assert asked[2][0].text().contains("first part") && asked[2][1].text().contains("end")

@@ -76,6 +76,8 @@ An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 
 omb starts Claude Code to reach the model and does the rest itself, with its own tools; your Claude Code settings, hooks and MCP servers are not loaded. You sign in through Claude Code, and omb never sees that login. Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) let you use your plan in Claude Code but restrict what other apps may do with it, and they can change. An API key is the safe choice if that matters to you. While it runs, Claude Code adds about 190 MB of memory to omb's own.
 
+Between tool calls, omb reuses the conversation in memory instead of copying earlier messages and images. When it continues with the same Claude Code process, it sends only the new prompts and tool results.
+
 When omb starts a new Claude Code process mid-conversation, it quotes earlier messages and tool results separately from your new prompt. It escapes closing tags such as `</conversation>` in the quoted text, not in your saved session.
 
 | Key or command | Does |
