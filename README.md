@@ -141,6 +141,8 @@ If you scroll up, streaming text won't move the transcript. When the agent asks 
 
 When you resume a session, resize the terminal or press Ctrl-O, omb formats only the entries on screen. It formats the rest as you scroll.
 
+While a tool runs, its latest output appears beside the command or path. The command or path stays in place as the output changes. When there's room, omb shows `Ctrl-O to expand` once per visible group of folded tools and thinking.
+
 After omb saves a conversation summary, you can still scroll back to see which tools ran and which failed. To free memory, omb drops their output and diffs from the transcript, so Ctrl-O can no longer expand those calls.
 
 omb ignores capitalization in provider error codes when deciding whether to retry. For rate limits and overloaded servers, it retries up to six times unless the provider asks it to wait more than five minutes.
@@ -249,7 +251,7 @@ For Grok, set `model` to `xai/grok-4.7` for an API key or `xai-oauth/grok-4.7` f
 
 `effort` sets the model's reasoning effort. The values are case-sensitive: `Off`, `Minimal`, `Low`, `Medium`, `High`, `Xhigh` (the default) and `Max`.
 
-`motion` defaults to `true`. Set it to `false` to show new text without a fade and replace the animated drop with a steady dot while omb works.
+`motion` defaults to `true`. The drop falls once beside the welcome text. While omb works, it stays still as text arrives and falls again after a quarter second without new text. In truecolor, streamed text fades in, folded thinking dims and menu labels change color as you move the pointer. Set `"motion": false` for a steady dot and immediate color changes.
 
 `/context` saves either `compact_at_percent` (1–100) or `compact_at_tokens` (a positive integer). The percentage is of each model's full window. If a token limit is as large as a model's window or larger, omb uses 80% on that model to leave room for the summary.
 

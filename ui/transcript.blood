@@ -13,7 +13,6 @@ pub enum Kind {
 
 /// Diff rows shown before Ctrl-O asks for all of them.
 priv const DIFF_ROWS: u64 = 12
-priv const EXPAND: str = "Ctrl-O to expand"
 /// Bytes of a running tool's output to keep; its result replaces them.
 priv const PROGRESS_KEPT: u64 = 65_536
 
@@ -27,8 +26,8 @@ pub struct Entry {
     pub diff: str = ""
     pub done: bool = true
     pub failed: bool = false
-    /// When it last changed as a whole, to fade it in.
-    pub at: u64 = 0
+    /// The last row has more content behind Ctrl-O.
+    pub folded: bool = false
     pub secs: u64 = 0
     pub stale: bool = true
     priv format: Format = Format { width: 0 }
@@ -84,8 +83,8 @@ pub fn Entry.add_progress(mut e: Entry, text: str) {
 
 /// Brings the rows up to date with the text. `all` shows tool output and finished thinking in full.
 pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
-    let folded = e.kind is .Thinking && e.done && !all
-    let markdown = (e.kind is .Reply | .Thinking) && !folded
+    e.folded = e.kind is .Thinking && e.done && !all
+    let markdown = (e.kind is .Reply | .Thinking) && !e.folded
     if !markdown || e.format != f {
         e.doc = Doc {}
         if e.format != f || !all || e.done { e.tail = [] }
@@ -99,7 +98,7 @@ pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
     match e.kind {
         .Thinking => {
             let label = if e.secs > 0 { "thought for ${elapsed(e.secs)}" } else { "thought" }
-            e.plain("$label  $EXPAND", .Faint, f)
+            e.plain(label, .Faint, f)
         }
         .User | .Reply => e.plain(e.src.clone(), .Text, f)
         .Notice => e.plain(e.src.clone(), .Faint, f)
@@ -134,13 +133,14 @@ priv fn Entry.tool_row(mut e: Entry, diff: Diff, f: Format) {
     let name = f.fit(e.name, f.width, .Right)
     let room = f.width.saturating_sub(ui.tokens.str_width_with(name, f.method) + 2)
     let wanted = ui.tokens.str_width_with(result.text, f.method)
-    let arg = f.fit(e.arg, room.saturating_sub(std.num.min(wanted, room / 2) + 2), .Middle)
+    // Reserve the same space for progress and the final result so the path never jumps.
+    let arg = f.fit(e.arg, room.saturating_sub(std.num.min(28, room / 3) + 2), .Middle)
     let faint = Ink { hue: .Faint }
     e.doc.put(name, Ink { hue: .Soft })
     let left = room
     if !arg.is_empty() {
         e.doc.put("  ", faint)
-        e.doc.put(arg, Ink { hue: if e.done { .Text } else { .Soft } })
+        e.doc.put(arg, Ink { hue: .Text })
         left = left.saturating_sub(ui.tokens.str_width_with(arg, f.method) + 2)
     }
     if left > 1 && wanted > 0 {
@@ -154,13 +154,14 @@ priv fn Entry.tool_row(mut e: Entry, diff: Diff, f: Format) {
     e.doc.end_row()
 }
 
-priv fn Entry.short_result(e: Entry, mut result: Doc, f: Format) {
+priv fn Entry.short_result(mut e: Entry, mut result: Doc, f: Format) {
     let ink = Ink { hue: if e.failed { .Red } else { .Faint } }
     if e.compacted { return result.put(if e.failed { "failed (summarized)" } else { "summarized" }, ink) }
     if !e.done {
         let text: view str = e.src.trim_end_view()
         let start = match std.bytes.rfind_byte(text, '\n') { .Some(i) => i + 1, .None => 0 }
         let line: view str = text[start..]
+        if line.is_empty() && !e.arg.is_empty() { return result.put("running", ink) }
         return result.preview(line.trim_start_view(), ink, f)
     }
     let body: view str = e.src.trim_view()
@@ -170,7 +171,7 @@ priv fn Entry.short_result(e: Entry, mut result: Doc, f: Format) {
         return result.preview(line.trim_end_view(), ink, f)
     }
     result.put("${diff.line_count(e.src)} lines", ink)
-    if !e.expanded { result.put("  $EXPAND", ink) }
+    e.folded = !e.expanded
 }
 
 priv fn Doc.preview(mut d: Doc, line: str, ink: Ink, f: Format) {
@@ -203,7 +204,8 @@ priv fn Entry.diff_rows(mut e: Entry, diff: Diff, f: Format) {
         e.doc.wrap_runs(text, [run], "  ", "    ", f)
     }
     if diff.lines.len() < diff.total {
-        e.plain("  ${f.ellipsis()} ${diff.total - diff.lines.len()} more lines  $EXPAND", .Faint, f)
+        e.folded = true
+        e.plain("  ${f.ellipsis()} ${diff.total - diff.lines.len()} more lines", .Faint, f)
     }
 }
 

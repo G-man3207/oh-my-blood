@@ -23,7 +23,8 @@ priv fn rig(cols: u16, rows: u16, report: bool = true) -> Rig {
     let r = Rig { a: App.new(move start, []), t: tui.TestApp.new<Msg>(cols, rows) }
     r.t.rt.set_ground_follow(true)
     if report { r.background(false, .Some(0)) }
-    r.wait(1000)
+    r.wait(1)
+    r.wait(999)
     r
 }
 
@@ -145,9 +146,11 @@ test "startup uses the terminal's own colors until it reports a background" {
     r.background(true, .Some(0xffffff))
     r.draw()
     assert r.a.fades && terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, 0).b) == terminal.hex_color(0x141414)
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 8, 0).b) == terminal.hex_color(0xd81f3a)
     r.background(false, .Some(0))
     r.draw()
     assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, 0).b) == terminal.hex_color(0xf2f2f2)
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 8, 0).b) == terminal.hex_color(0xff4258)
 }
 
 test "a dark mode report without RGB still redraws the initial frame" {
@@ -206,6 +209,7 @@ test "scrolling up stops following and End resumes" {
     r.text("more\n\nlast")
     r.draw()
     assert !r.t.contains("last") && r.t.text() == before
+    assert r.a.next_frame() == 0 && r.a.arrivals.is_empty()
     r.key(terminal.KEY_END, 0)
     assert r.t.contains("last")
 }
@@ -291,8 +295,12 @@ test "Ctrl-O hints appear only while thinking and long diffs are folded" {
     diff.push("+last")
     r.say(.ToolFinished { id: "1", text: "ok", diff, is_error: false })
     r.draw()
-    assert r.t.contains("thought for 5s  Ctrl-O") && r.t.contains("3 more lines  Ctrl-O")
+    assert r.t.contains("thought for 5s  Ctrl-O") && r.t.contains("3 more lines")
+    assert !r.t.contains("3 more lines  Ctrl-O")
     assert !r.t.contains("working it out") && !r.t.contains("+last")
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, 0).b) == terminal.hex_color(0xa2a2a2)
+    r.wait(128)
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, 0).b) == terminal.hex_color(0x949494)
     r.key('o', terminal.MOD_CTRL)
     assert r.t.contains("working it out") && r.t.contains("+last") && !r.t.contains("Ctrl-O")
 }
@@ -393,6 +401,22 @@ test "Esc closes the slash menu without clearing the prompt or stopping the turn
     assert r.a.composer.input.text() == "/model "
 }
 
+test "the menu pointer moves immediately and only the selected label fades" {
+    let r = rig(60, 24)
+    r.write("/")
+    r.key(terminal.KEY_DOWN, 0)
+    let y = r.a.view_rows + 2
+    assert r.t.contains("› context")
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 0, y).b) == terminal.hex_color(0xff4258)
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, y).b) == terminal.hex_color(0x949494)
+    r.wait(80)
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, y).b) == terminal.hex_color(0xff4258)
+    assert r.a.next_frame() == 0
+    r.key(terminal.KEY_UP, 0)
+    r.key(terminal.KEY_ESCAPE, 0)
+    assert r.a.next_frame() == 0
+}
+
 test "the model picker filters, asks for an effort and sends SetModel" {
     let r = rig(60, 24)
     r.write("/mod")
@@ -478,7 +502,7 @@ test "NO_COLOR keeps the same ASCII markers as a 16-color terminal" {
     r.say(.ToolFinished { id: "1", text: "ok", diff, is_error: false })
     r.write("/mod")
     assert r.t.contains("› hello") && r.t.contains("───") && r.t.contains("… 3 more lines")
-    assert r.t.contains("⠁ 0s")
+    assert r.t.contains("• 0s")
 
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TERM", "linux")
@@ -490,9 +514,11 @@ test "NO_COLOR keeps the same ASCII markers as a 16-color terminal" {
             assert r.t.contains("> hello") && r.t.contains("> model") && r.t.contains("> /mod")
             assert r.t.contains("---") && r.t.contains("+one\n    ...\n    +more")
             assert r.t.contains("... 3 more lines") && !r.t.contains("…")
-            assert r.t.contains("' 0s") && r.a.title == "omb - working - ~/work"
+            assert r.t.contains("* 0s") && r.a.title == "omb - working - ~/work"
         }
     }
+    r.wait(250)
+    assert r.t.contains("' 0s")
     r.wait(230)
     assert r.t.contains(". 0s")
     r.a.start.motion = false
@@ -511,10 +537,10 @@ test "ASCII truncation keeps user text and fits narrow rows" {
     r.key(terminal.KEY_ESCAPE, 0)
     r.say(.ToolStarted { id: "1", name: "read", arg: "a/very/long/filename.blood" })
     r.draw()
-    assert r.t.contains("read  a/ver...lood")
+    assert r.t.contains("read  a/v...od")
     r.say(.ToolProgress { id: "1", text: "a very long line of progress" })
     r.draw()
-    assert !r.t.contains("…") && r.t.contains("...")
+    assert !r.t.contains("…") && r.t.contains("read  a/v...od  a...")
     r.text("literal … 水")
     r.draw()
     assert r.t.contains("literal … 水")
@@ -635,6 +661,94 @@ test "a long paste folds to a label and is sent whole" {
     r.key(terminal.KEY_UP, 0)
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.Prompt("see ${long.replace("\r", "\n")}")]
+}
+
+test "the welcome drop falls once, and the prompt works on its first frame" {
+    let r = rig(80, 24)
+    r.write("/new")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.t.contains("⠁ oh my blood") && r.a.next_frame() == r.a.now + 130 * MS
+    r.write("draft")
+    assert r.t.contains("› draft")
+    r.wait(750)
+    assert r.t.contains("• oh my blood") && r.a.next_frame() == 0
+}
+
+test "the drop moves between bursts, stops for questions and lands once" {
+    let r = rig(80, 24)
+    r.say(.TurnStarted)
+    r.draw()
+    assert r.t.contains("• 0s") && r.a.next_frame() == r.a.now + 250 * MS
+    r.wait(250)
+    assert r.t.contains("⠁ 0s")
+    r.text("hello")
+    r.wait(128)
+    assert r.t.contains("• 0s")
+    r.say(.ToolStarted { id: "1", name: "bash", arg: "test" })
+    r.wait(122)
+    assert r.t.contains("⠁ 0s") && r.t.contains("bash  test  running")
+    r.say(.Ask { id: "q", question: "Next?", options: ["go"] })
+    r.draw()
+    assert r.a.next_frame() == 0 && !r.t.contains("0s")
+    r.key(terminal.KEY_ENTER, 0)
+    r.wait(1000)
+    r.say(.TurnEnded(omb.llm.Usage {}))
+    r.draw()
+    assert r.t.contains("⣀ 1s") && r.a.next_frame() == r.a.now + 110 * MS
+    r.wait(110)
+    assert !r.t.contains("⣀ 1s") && r.a.next_frame() == 0
+}
+
+test "only the new text fades, once per frame, even across message batches" {
+    let r = rig(60, 16)
+    r.text("old ")
+    r.draw()
+    r.wait(128)
+    r.text("水")
+    r.a.now += MS
+    r.text("!")
+    r.wait(16)
+    assert r.t.contains("old 水!") && r.a.arrivals.len() == 1 && r.a.arrivals[0].bytes == 4
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 2, 0).b) == terminal.hex_color(0xf2f2f2)
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 6, 0).b) == terminal.hex_color(0x949494)
+    r.wait(128)
+    assert terminal.unpack_fg(terminal.front_cell(r.t.rt.grid, 6, 0).b) == terminal.hex_color(0xf2f2f2)
+    assert r.a.next_frame() == 0
+}
+
+test "motion off skips the intro, menu and stream animations but keeps elapsed time" {
+    let r = rig(60, 24)
+    r.a.start.motion = false
+    r.write("/new")
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.t.contains("• oh my blood") && r.a.next_frame() == 0
+    r.write("/")
+    r.key(terminal.KEY_DOWN, 0)
+    assert r.t.contains("› context") && r.a.next_frame() == 0
+    r.say(.TurnStarted)
+    r.text("test")
+    r.wait(500)
+    assert r.a.arrivals.is_empty() && r.a.next_frame() == r.a.now + 500 * MS
+    r.say(.TurnEnded(omb.llm.Usage {}))
+    r.draw()
+    assert !r.t.contains("0s") && r.a.next_frame() == 0
+}
+
+test "tool groups share a hint and never refade the path on completion" {
+    let r = rig(80, 24)
+    r.write("read")
+    r.key(terminal.KEY_ENTER, 0)
+    for id in ["one", "two"] {
+        r.say(.ToolStarted { id: id.clone(), name: "read", arg: id.clone() })
+        r.draw()
+        assert r.a.next_frame() == 0
+        r.say(.ToolFinished { id: id.clone(), text: "a\nb", diff: "", is_error: false })
+        r.draw()
+        assert r.a.next_frame() == 0
+    }
+    assert r.t.contains("one  2 lines  Ctrl-O") && !r.t.contains("two  2 lines  Ctrl-O")
+    r.key('o', terminal.MOD_CTRL)
+    assert !r.t.contains("Ctrl-O") && r.t.contains("  b")
 }
 
 test "nothing is scheduled when nothing happens" {
