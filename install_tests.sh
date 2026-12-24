@@ -11,10 +11,18 @@ unset OMB_VERSION BROKEN
 archive=omb-linux-x86_64.tar.gz
 releases=https://github.com/G-man3207/oh-my-blood/releases
 export expected="$releases/latest/download"
-printf '%s\n' '#!/bin/sh' 'echo Linux x86_64' > ./uname
+cat > ./uname <<'EOF'
+#!/bin/sh
+echo "$platform"
+EOF
+cat > ./sw_vers <<'EOF'
+#!/bin/sh
+[ "$1" = -productVersion ] && echo "$macos"
+EOF
 cat > ./curl <<'EOF'
 #!/bin/sh
 set -eu
+touch "$HOME/downloaded"
 while [ "$1" != -o ]; do url=$1; shift; done
 [ "$url" = "$expected/${2##*/}" ] || { echo "Unexpected download: $url" >&2; exit 1; }
 cp "$HOME/${2##*/}" "$2"
@@ -26,9 +34,10 @@ touch "$HOME/ran"
 [ -z "${BROKEN:-}" ] || exit 1
 echo 'omb 9.9.9'
 EOF
-chmod +x uname curl omb
+chmod +x uname sw_vers curl omb
 tar czf "$archive" omb
-if command -v sha256sum > /dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi > valid
+ln "$archive" omb-macos-arm64.tar.gz
+if command -v sha256sum > /dev/null; then sha256sum omb-*.tar.gz; else shasum -a 256 omb-*.tar.gz; fi > valid
 export PATH="$PWD:$PATH"
 mkdir tools
 echo old > tools/omb
@@ -42,6 +51,11 @@ refuses() {
   [ "$(cat tools/omb)" = old ] || fail "Replaced omb despite: $1"
 }
 
+export platform='Darwin arm64' macos=14.7.1
+refuses 'macOS 15 or newer is required (found 14.7.1)'
+[ ! -e downloaded ] || fail 'Downloaded on unsupported macOS'
+
+export platform='Linux x86_64'
 refuses "can't download $expected/SHA256SUMS"
 printf '%064d  omb-linux-arm64.tar.gz\n' 0 > SHA256SUMS
 refuses "isn't listed in SHA256SUMS"
@@ -62,3 +76,7 @@ export OMB_VERSION=v9.9.9 expected="$releases/download/v9.9.9"
 sh "$installer"
 [ "$(./tools/omb --version)" = 'omb 9.9.9' ] || fail 'Wrong installed version'
 [ "$(cat original)" = old ] || fail 'Overwrote the old executable in place'
+
+rm "$archive"
+platform='Darwin arm64' macos=15.0 OMB_INSTALL_DIR=./mac sh "$installer"
+[ "$(./mac/omb --version)" = 'omb 9.9.9' ] || fail 'Failed to install on macOS 15'

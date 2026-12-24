@@ -10,7 +10,10 @@ main() {
   case "$(uname -sm)" in
     "Linux x86_64") build=linux-x86_64 ;;
     "Linux aarch64") build=linux-arm64 ;;
-    "Darwin arm64") build=macos-arm64 ;;
+    "Darwin arm64")
+      os_version="$(sw_vers -productVersion)" || die "can't determine the macOS version"
+      [ "${os_version%%.*}" -ge 15 ] 2> /dev/null || die "macOS 15 or newer is required (found ${os_version:-unknown})"
+      build=macos-arm64 ;;
     *) die "there is no build for $(uname -sm). Build it from source instead: https://github.com/G-man3207/oh-my-blood#build-from-source" ;;
   esac
   releases=https://github.com/G-man3207/oh-my-blood/releases

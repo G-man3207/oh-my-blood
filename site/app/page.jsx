@@ -22,7 +22,7 @@ const about = {
 	name: "Oh My Blood",
 	alternateName: "omb",
 	applicationCategory: "DeveloperApplication",
-	operatingSystem: "Linux, macOS",
+	operatingSystem: "Linux, macOS 15+ on Apple Silicon",
 	url: "https://www.ohmyblood.com",
 	sameAs: REPO,
 	license: `${REPO}/blob/main/LICENSE`,
@@ -79,7 +79,7 @@ export default function Page() {
 				<p className="links">
 					<Out href={REPO}>GitHub</Out>
 					<Out href={`${REPO}/releases/latest`}>latest release</Out>
-					<span className="soft">Linux and macOS on Apple silicon</span>
+					<span className="soft">Linux and macOS 15+ on Apple Silicon</span>
 				</p>
 			</header>
 
