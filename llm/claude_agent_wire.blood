@@ -41,14 +41,21 @@ priv fn has_result(m: Message) -> bool {
     false
 }
 
+priv const HISTORY_TAGS: [str; 5] = ["conversation", "user", "assistant", "tool_call", "tool_result"]
+
 /// Keep quoted text from closing a history tag without changing other markup such as </outside_content>.
-priv fn quoted(text: str) -> str {
-    let out = text.clone()
-    if !out.contains("</") { return out }
-    for tag in ["conversation", "user", "assistant", "tool_call", "tool_result"] {
-        out = out.replace("</$tag", "<\\/$tag")
+priv fn push_quoted(mut out: str, text: str) {
+    let from: u64 = 0
+    let at: u64 = 0
+    while text.find_sub_in(at, text.len(), "</") is .Some(start) {
+        at = start + 2
+        if HISTORY_TAGS.any({ tag => text.matches_at(at, tag) }) {
+            out.push(text[from..start])
+            out.push("<\\/")
+            from = at
+        }
     }
-    out
+    out.push(text[from..])
 }
 
 /// An image and the byte range of its placeholder in the quoted history.
@@ -65,17 +72,31 @@ pub fn push_past(mut text: str, mut images: Vec<QuotedImage>, m: Message) {
     text.push("<$tag>\n")
     for i in 0..m.parts.len() {
         match m.parts[i] {
-            .Text(t) => text.push("${quoted(t)}\n")
+            .Text(t) => {
+                push_quoted(mut text, t)
+                text.push("\n")
+            }
             .Thinking { .. } => {}
             .Image { .. } => {
                 let start = text.len()
                 text.push("[image ${images.len() + 1}, attached below]\n")
                 images.push(QuotedImage { part: m.parts[i], start, end: text.len() })
             }
-            .ToolCall { id, name, args } => text.push("<tool_call id=\"${quoted(id)}\" name=\"${quoted(name)}\">${quoted(args)}</tool_call>\n")
+            .ToolCall { id, name, args } => {
+                text.push("<tool_call id=\"")
+                push_quoted(mut text, id)
+                text.push("\" name=\"")
+                push_quoted(mut text, name)
+                text.push("\">")
+                push_quoted(mut text, args)
+                text.push("</tool_call>\n")
+            }
             .ToolResult { id, text: result, is_error } => {
-                let failed = if is_error { " failed=\"true\"" } else { "" }
-                text.push("<tool_result id=\"${quoted(id)}\"$failed>\n${quoted(result)}\n</tool_result>\n")
+                text.push("<tool_result id=\"")
+                push_quoted(mut text, id)
+                text.push(if is_error { "\" failed=\"true\">\n" } else { "\">\n" })
+                push_quoted(mut text, result)
+                text.push("\n</tool_result>\n")
             }
         }
     }
