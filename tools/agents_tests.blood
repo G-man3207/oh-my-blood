@@ -22,6 +22,24 @@ test "agents find each other, and a message arrives once" {
     }
 }
 
+test "the agent listing shows the first nonblank line without copying a large prompt" {
+    provide { std.sys.MemFs, Agents.Live("/h", "/w", 1) } {
+        let prefix = "x".repeat(99)
+        for (prompt, want) in [
+            (" \n  fix π \t\r\n${"x\n".repeat(131_072)}", "fix π"),
+            ("${prefix}水${"x".repeat(262_144)}", prefix),
+        ] {
+            let before = std.perf.heap_bytes()
+            Agents.heard_user(prompt)?
+            let allocated = std.perf.heap_bytes() - before
+            provide { Agents.Live("/h", "/w2", 2) } {
+                assert Agents.list().text == "- 1 in /w, last asked: $want"
+            }
+            assert allocated < prompt.len()
+        }
+    }
+}
+
 test "an agent makes a shared folder private and replaces a crashed agent's inbox" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-agents")?
