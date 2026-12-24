@@ -249,7 +249,12 @@ priv fn parse_patch(input: str) -> Vec<Section> fails { FileError } {
     // Blank rows count only when a body goes on after them.
     let blanks: u64 = 0
     let in_body = false
-    for line in input.split("\n") {
+    let at: u64 = 0
+    while at < input.len() {
+        // Keep CR in body rows: apply_hunks strips it when converting line endings.
+        let end = input.find_byte_in(at, input.len(), '\n')
+        let line: view str = input[at..end]
+        at = end + 1
         row += 1
         if line.starts_with("+") {
             if !in_body { fail bad_row(row, "a `+` row needs a `PUT ...:` line above it.") }
@@ -261,7 +266,7 @@ priv fn parse_patch(input: str) -> Vec<Section> fails { FileError } {
             blanks = 0
             continue
         }
-        let op = line.trim()
+        let op: view str = line.trim_view()
         if op.is_empty() {
             blanks += 1
             continue
