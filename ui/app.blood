@@ -181,6 +181,13 @@ priv fn App.resume(mut a: App, m: omb.llm.Message) {
 
 pub fn App.asking(a: App) -> bool { !a.asks.is_empty() }
 
+/// How many subagents are at work in the background.
+pub fn App.subagents(a: App) -> u64 {
+    let n: u64 = 0
+    for e in a.entries { if e.background && !e.done { n += 1 } }
+    n
+}
+
 /// Whether something is under way that should show movement.
 pub fn App.busy(a: App) -> bool { a.since is .Some(_) && !a.asking() }
 
@@ -228,6 +235,7 @@ pub fn App.on_msg(mut a: App, move msg: Msg) {
             a.entries[i].failed = is_error
             a.settle(i)
         }
+        .ToolGoesOn { id } => if a.tool(id) is .Some(i) { a.entries[i].background = true }
         .Ask { id, question, options } => {
             a.close()
             a.push(Entry { kind: .Reply, src: clean(question) })
@@ -337,7 +345,7 @@ priv fn App.end_turn(mut a: App) {
     a.close()
     a.since = .None
     for i in 0..a.entries.len() {
-        if !a.entries[i].done { a.settle(i) }
+        if !a.entries[i].done && !a.entries[i].background { a.settle(i) }
     }
     if a.asking() {
         a.asks.clear()
@@ -444,6 +452,7 @@ priv fn App.escape(mut a: App) {
         a.looping = false
         a.out.push(.Stop)
     }
+    if a.subagents() > 0 { a.notice("Subagents in the background go on. Ask the agent to stop them, or use /new.") }
 }
 
 /// Handles a key for the open list; false when it is not for the list.

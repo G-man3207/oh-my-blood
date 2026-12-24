@@ -41,6 +41,8 @@ layer EndedJobs(reports: Vec<str>): omb.tools.Jobs {
     fn eval(call: omb.tools.EvalArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.error("none") }
     fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.error("none") }
     fn drain() -> Vec<str> { Shared.with_mutex(left, { mut l => std.mem.take(mut l) }) }
+    fn nudge() {}
+    fn busy() -> bool { false }
     fn await_report(cancel: std.tasks.CancelToken) -> bool { false }
     fn tend(cancel: std.tasks.CancelToken) {}
     fn stop_all() { Shared.with_mutex(left, { mut l => l.clear() }) }
@@ -337,7 +339,7 @@ test "a live ask returns the selected answer to the model or stops on Esc" {
         let stopped = key == terminal.KEY_ESCAPE
         provide {
             std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, Fake([.Raw(call.clone()), .Say("done")])
-            Shell, omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, NoWeb, omb.auth.Creds.Fixed("")
+            std.sys.SystemProcess, omb.tools.Jobs.Live("/", 60_000), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, NoWeb, omb.auth.Creds.Fixed("")
         } {
             let app = omb.ui.App.new(omb.ui.Start {
                 folder: "/w", branch: "", model: test_config().model, effort: .Off, models: [], commands: []
@@ -346,7 +348,7 @@ test "a live ask returns the selected answer to the model or stops on Esc" {
             let commands = std.sync.Channel.unbounded<Command>()
             defer commands.release()
             let seen: Vec<Event> = []
-            provide { Link.Live(test_config()), Workspace.Live("/w"), Tools.Live } {
+            provide { Link.Live(test_config()), Workspace.Live("/w"), Tools.Live, Tools.WithTask } {
                 scope {
                     let agent = fork { drive(commands, setup()) }
                     let _ = commands.send(say("go"))
@@ -564,6 +566,103 @@ test "ending a loop finishes the round and stays in its session" {
             [user_text("again")],
             [user_text("again"), omb.llm.Message { role: .Assistant, parts: [.Text("one")] }, user_text("more")],
         ]
+    }
+}
+
+/// Starts a slow command when a round begins.
+priv layer SlowRounds: omb.llm.Llm needs { omb.llm.Llm, Workspace, Link, omb.tools.Jobs, std.tasks.Tasks } {
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        if req.messages.len() == 1 { let _ = run_process("1", "bash", r#"{"command":"sleep 1; echo late"}"#, cancel) }
+        omb.llm.Llm.stream(req, out, cancel)?
+    }
+}
+
+test "a loop's next round waits for the reports of the last one" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess,
+        NoTools, TestWorkspace("/"), omb.tools.Jobs.Live("/", 0), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        provide { Script(["started", "noted"]) } {
+            let commands = std.sync.Channel.new<Command>(16)
+            let _ = commands.send(.Loop("again"))
+            provide { SlowRounds } {
+                scope {
+                    let agent = fork { drive(commands, setup()) }
+                    while !(Watch.next() is .Failed { .. }) {}
+                    let _ = commands.send(.Quit)
+                    std.tasks.Task.join_ok(move agent)
+                }
+            }
+            std.sync.Channel.release(move commands)
+            let report = "Background job 1 ended: sleep 1; echo late\nlate\n"
+            assert Asked.requests()[..3] == [
+                [user_text("again")]
+                [user_text("again"), omb.llm.Message { role: .Assistant, parts: [.Text("started")] }, user_text(report)]
+                [user_text("again")]
+            ]
+        }
+    }
+}
+
+test "a loop that waits for a report ends with Esc, /loop, /new or a failed turn" {
+    // The last one fails, because the script has no more replies.
+    for end in [Option.Some(Command.Stop), .Some(.EndLoop), .Some(.New), .None] {
+        provide {
+            std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess,
+            NoTools, TestWorkspace("/"), omb.tools.Jobs.Live("/", 0), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+        } {
+            provide { Script(if end is .None { ["started"] } else { ["started", "noted", "again?"] }) } {
+                let commands = std.sync.Channel.new<Command>(16)
+                let _ = commands.send(.Loop("again"))
+                provide { SlowRounds } {
+                    scope {
+                        let agent = fork { drive(commands, setup()) }
+                        while !(Watch.next() is .TurnEnded { .. }) {}
+                        if end is .Some(c) { let _ = commands.send(c.clone()) }
+                        // The turn for the report, which `/new` drops.
+                        while !(end is .Some(.New)) && !(Watch.next() is .TurnEnded { .. } | .Failed { .. }) {}
+                        let _ = commands.send(.Quit)
+                        std.tasks.Task.join_ok(move agent)
+                    }
+                }
+                std.sync.Channel.release(move commands)
+                assert [r.len() for r in Asked.requests() if r.len() == 1].len() == 1
+            }
+        }
+    }
+}
+
+test "a prompt or another agent's message ends a wait" {
+    let wait = omb.llm.Part.ToolCall { id: "w", name: "wait", args: r#"{"timeout":20}"# }
+    for from_agent in [false, true] {
+        provide {
+            std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, Fake([.Raw(wait.clone()), .Say("done")])
+            omb.tools.Jobs.Live("/", 60_000), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, TestWorkspace("/")
+        } {
+            provide { Link.Live(test_config()), Tools.Live } {
+                let source = std.tasks.CancelSource.new()
+                defer source.close()
+                let _ = Tools.run("1", "bash", r#"{"command":"sleep 60","background":true}"#, source.token())
+                let commands = std.sync.Channel.new<Command>(16)
+                scope {
+                    let agent = fork { drive(commands, setup()) }
+                    let _ = commands.send(say("go"))
+                    while !(Watch.next() is .ToolStarted { .. }) {}
+                    if from_agent {
+                        provide { omb.tools.Agents.Live("/home/u", "/w2", 2) } { assert omb.tools.Agents.send(1, "hello").text == "Sent." }
+                    } else {
+                        let _ = commands.send(say("hello"))
+                    }
+                    while !(Watch.next() is .TurnEnded { .. }) {}
+                    let _ = commands.send(.Quit)
+                    std.tasks.Task.join_ok(move agent)
+                }
+                std.sync.Channel.release(move commands)
+                let asked = Probe.requests()[1]
+                assert results(asked[2])[0].starts_with("w: A message for you ended the wait.\n\nBackground job 1 is still running")
+                assert asked.len() == 4 && asked[3].text().ends_with("hello")
+            }
+        }
     }
 }
 

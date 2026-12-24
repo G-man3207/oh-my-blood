@@ -8,6 +8,8 @@ layer Shell: omb.tools.Jobs {
     fn eval(call: omb.tools.EvalArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.error("none") }
     fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.error("none") }
     fn drain() -> Vec<str> { [] }
+    fn nudge() {}
+    fn busy() -> bool { false }
     fn await_report(cancel: std.tasks.CancelToken) -> bool { false }
     fn tend(cancel: std.tasks.CancelToken) {}
     fn stop_all() {}
@@ -24,6 +26,43 @@ test "a change comes back with its check, and a failed change is not checked" {
         assert run_then("1", "  ", changed.clone(), source.token()) == changed
         let failed = omb.tools.Output.error("no such line")
         assert run_then("1", "make test", failed.clone(), source.token()) == failed
+    }
+}
+
+/// A look at `/w/slow` lasts until `gate` is closed.
+priv layer SlowDisk(begun: std.sync.Channel<()>, gate: std.sync.Channel<()>): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path == "/w/slow" {
+            let _ = begun.send(())
+            let _ = gate.recv() ?? ()
+        }
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+test "one agent's slow search holds up neither another's commands nor Esc" {
+    let begun = std.sync.Channel.new<()>(1)
+    defer begun.release()
+    let gate = std.sync.Channel.new<()>(1)
+    defer gate.release()
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, SlowDisk(begun, gate), Shell, omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+        NoWeb, omb.auth.Creds.Fixed(""), Workspace.Live("/w"), Tools.Live
+    } {
+        let subagent = std.tasks.CancelSource.new()
+        defer subagent.close()
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        scope {
+            let slow = fork { Tools.run("s", "read", r#"{"path":"slow"}"#, subagent.token()) }
+            let _ = begun.recv() ?? ()
+            assert Tools.run("b", "bash", r#"{"command":"make"}"#, source.token()).text == "ran make in /w"
+            source.cancel()
+            assert Tools.run("r", "read", r#"{"path":"a"}"#, source.token()) == omb.tools.Output.error("Not run: the user stopped the turn.")
+            gate.close()
+            assert std.tasks.Task.join_ok(move slow).is_error
+        }
     }
 }
 
@@ -138,14 +177,17 @@ test "ask rejects bad arguments but accepts a question without options" {
     let source = std.tasks.CancelSource.new()
     defer source.close()
     provide {
-        std.tasks.PoolTasks, std.sys.MemFs, Shell, omb.tools.Agents.Live("/home/u", "/w", 1), StopOnAsk(source), Link.Live(test_config())
-        NoWeb, omb.auth.Creds.Fixed(""), Workspace.Live("/w"), Tools.Live
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, omb.tools.Jobs.Live("/", 60_000)
+        omb.tools.Agents.Live("/home/u", "/w", 1), StopOnAsk(source), Link.Live(test_config())
+        NoWeb, omb.auth.Creds.Fixed(""), Workspace.Live("/w"), Tools.Live, Tools.WithTask
     } {
         for args in ["{", "{}", r#"{"question":"Which?","options":[1]}"#] {
             let out = Tools.run("q", "ask", args, source.token())
             assert out == omb.tools.Output.error(r#"ask needs {"question": "...", "options": ["..."]}"#)
         }
         assert Tools.run("q", "unknown", "{}", source.token()) == omb.tools.Output.error("There is no tool called unknown.")
+        // What a subagent gets.
+        provide { Tools.Live } { assert Tools.run("q", "ask", r#"{"question":"Why?"}"#, source.token()) == omb.tools.Output.error("There is no tool called ask.") }
         assert !source.is_cancelled()
         let out = Tools.run("q", "ask", r#"{"question":"Why?"}"#, source.token())
         assert source.is_cancelled() && out == omb.tools.Output.error("The user stopped the turn without answering.")

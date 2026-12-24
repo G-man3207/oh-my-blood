@@ -362,42 +362,6 @@ test "tool calls come back in one reply, and their results go to the calls that 
     }
 }
 
-test "subagents run beside the agent that waits for them, and end once it goes on" {
-    provide { std.tasks.PoolTasks, std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("omb-claude")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let dir = t.path().clone()
-        let _ = install(dir)?
-        let all = new_claudes()
-        defer close_claudes(move all)
-        let parent = prompt("p tools")
-        parent.tools.push(ToolSpec { name: "task", description: "", schema: "{}" })
-        let calls = send(all, dir, parent)?
-        let names: Vec<str> = ["x", "y"]
-        let answers = std.tasks.par_map(names, { name =>
-            try {
-                let talk = prompt("$name tools")
-                let asked = send(all, dir, talk)?
-                go_on(mut talk, asked, [
-                    .ToolResult { id: "${name}_1", text: "${name}1", is_error: false }
-                    .ToolResult { id: "${name}_2", text: "${name}2", is_error: false }
-                ])
-                said(send(all, dir, talk)?)
-            } catch {
-                Error { message, .. } => message
-            }
-        })
-        assert answers == ["x1 x2", "y1 y2"]
-        go_on(mut parent, calls, [
-            .ToolResult { id: "p_1", text: answers[0].clone(), is_error: false }
-            .ToolResult { id: "p_2", text: answers[1].clone(), is_error: false }
-        ])
-        assert said(send(all, dir, parent)?) == "x1 x2 y1 y2"
-        let started = pids(dir)?
-        assert started.len() == 3 && !is_running(started[1]) && !is_running(started[2])
-    }
-}
-
 test "a reply that broke off in a call, or came without its stream, is an error instead of a call or a hang" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-claude")?

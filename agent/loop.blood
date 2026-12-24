@@ -289,7 +289,9 @@ priv fn run_tool(p: omb.llm.Part, skip: bool, cancel: std.tasks.CancelToken) -> 
         Tools.run(id, name, args, cancel)
     }
     // Only the text needs two owners: the UI takes the diff and the model gets the images.
-    Link.emit(.ToolFinished { id: id.clone(), text: out.text.clone(), diff: std.mem.take(mut out.diff), is_error: out.is_error })
+    Link.emit(if out.goes_on { .ToolGoesOn(id.clone()) } else {
+        .ToolFinished { id: id.clone(), text: out.text.clone(), diff: std.mem.take(mut out.diff), is_error: out.is_error }
+    })
     out
 }
 

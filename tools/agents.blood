@@ -23,6 +23,8 @@ pub shareable service Agents {
     fn send(to: u64, text: str) -> Output;
     /// Messages from other agents since the last call.
     fn received() -> Vec<str>;
+    /// Whether `received` would find any.
+    fn has_mail() -> bool;
 }
 
 @derive(std.Json)
@@ -83,6 +85,9 @@ pub layer Agents.Live(home: str, cwd: str, pid: u64): Agents needs { std.sys.Fs 
     }
     fn received() -> Vec<str> {
         mail.with_mutex { mut m => read_letters(mut m) ?? [] }
+    }
+    fn has_mail() -> bool {
+        mail.with_mutex { m => if m.inbox is .Some(fd) { (read_from(fd, m.read) ?? "").contains("\n") } else { false } }
     }
 }
 

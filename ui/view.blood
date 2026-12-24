@@ -42,7 +42,7 @@ pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
     a.pending_bytes = 0
 
     let sep = if a.format.ascii { "-" } else { "·" }
-    let state = if a.asking() { "omb $sep question" } else if a.since is .Some(_) { "omb $sep working" } else { "omb" }
+    let state = if a.asking() { "omb $sep question" } else if a.since is .Some(_) || a.subagents() > 0 { "omb $sep working" } else { "omb" }
     let title = "$state $sep ${a.start.folder}"
     if title != a.title {
         rt.set_title(title)
@@ -307,7 +307,8 @@ priv fn parts_width(parts: [(str, Hue)], method: ui.tokens.WidthMethod) -> u64 {
     total
 }
 
-/// Folder, branch, model with effort, and how full the context is; a narrow terminal drops the first ones.
+/// Folder, branch, model with effort, how full the context is and who works in the background; a narrow
+/// terminal drops the first ones.
 priv fn App.status_parts(a: App) -> Vec<(str, Hue)> {
     let out: Vec<(str, Hue)> = [(a.start.folder.clone(), Hue.Soft)]
     if !a.start.branch.is_empty() { out.push((a.start.branch.clone(), .Faint)) }
@@ -318,6 +319,8 @@ priv fn App.status_parts(a: App) -> Vec<(str, Hue)> {
     if a.start.used > 0 && a.start.model.context_window > 0 {
         out.push(("${std.num.min(a.start.used * 100 / a.start.model.context_window, 100)}%", .Faint))
     }
+    let n = a.subagents()
+    if n > 0 { out.push((if n == 1 { "1 subagent" } else { "$n subagents" }, .Soft)) }
     out
 }
 

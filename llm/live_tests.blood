@@ -35,7 +35,7 @@ priv fn ask(host: str, api: Api, reply: str, hang_up: bool, cancelled: bool) -> 
     let source = std.tasks.CancelSource.new()
     defer source.close()
     if cancelled { source.cancel() }
-    provide { CannedNet(raw, reply, hang_up), Llm.Live("/tmp") } {
+    provide { CannedNet(raw, reply, hang_up), Llm.Live } {
         match (try Llm.stream(req, sink, source.token())) {
             .Ok(r) => {
                 let seen = ""

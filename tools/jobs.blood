@@ -13,23 +13,29 @@ pub shareable service Jobs {
     fn bash(call: BashArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output;
     fn eval(call: EvalArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output;
     fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> Output;
+    /// Ends a `wait`, now or before the next `drain`, because there is a message for the agent.
+    fn nudge();
     /// A report for each background job that ended since the last call or `wait`.
     fn drain() -> Vec<str>;
+    /// Whether a report is still to come, or not yet drained. A server or watcher doesn't count.
+    fn busy() -> bool;
     /// Before a subagent exits, wait for a report from a slow command, but not a server or watcher.
     fn await_report(cancel: std.tasks.CancelToken) -> bool;
-    /// Reads background output and enforces timeouts until cancelled. Fork it once, next to the
-    /// agent loop: without it a background job stalls when its pipe fills.
+    /// Reads background output and enforces timeouts until cancelled, then stops the subagents. Fork it
+    /// once, next to the agent loop: without it a background job stalls when its pipe fills.
     fn tend(cancel: std.tasks.CancelToken);
     /// Between turns, stop the old session's background jobs and discard their reports.
     fn stop_all();
 }
 
-/// `temp` is the folder for saved output, such as `std.sys.temp_dir()`. A command still running
-/// after `background_after_ms` moves to the background.
-pub layer Jobs.Live(move temp: str, background_after_ms: u64): Jobs
+/// `temp` is the folder for saved output, such as `std.sys.temp_dir()`. A command or subagent
+/// still at work after `background_after_ms` moves to the background.
+pub layer Jobs.Live(move temp: str, background_after_ms: u64): Jobs, Errands
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let state: Shared<Mutex<State>> = new_state(move temp)
     defer close_state(move state)
+    let begun: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    defer release_begun(move begun)
 
     fn bash(call: BashArgs, cwd: str, progress: std.sync.Sink<str>, cancel: std.tasks.CancelToken) -> Output {
         run_bash(state, call, cwd, background_after_ms * MS, progress, cancel)
@@ -38,18 +44,21 @@ pub layer Jobs.Live(move temp: str, background_after_ms: u64): Jobs
         run_eval(state, call, cwd, progress, cancel)
     }
     fn wait(timeout_s: u64, cancel: std.tasks.CancelToken) -> Output { wait_jobs(state, timeout_s, cancel) }
+    fn nudge() { state.with_mutex { mut s => s.nudged = true } }
     fn drain() -> Vec<str> {
         state.with_mutex { mut s =>
             let _ = pump_jobs(mut s, std.sys.Clock.now())
+            s.nudged = false
             take_reports(mut s)
         }
     }
+    fn busy() -> bool {
+        let (ready, slow) = look(state)
+        ready || slow
+    }
     fn await_report(cancel: std.tasks.CancelToken) -> bool {
         while !stopped(cancel) {
-            let (ready, slow) = state.with_mutex { mut s =>
-                let _ = pump_jobs(mut s, std.sys.Clock.now())
-                (s.ended.any({ e => e.background }), s.jobs.find_index({ j => !j.requested_background }).is_some())
-            }
+            let (ready, slow) = look(state)
             if ready || !slow { return ready }
             let _ = cancel.wait_timeout(IDLE_NS)
         }
@@ -60,13 +69,26 @@ pub layer Jobs.Live(move temp: str, background_after_ms: u64): Jobs
             let (busy, idle) = state.with_mutex { mut s => (pump_jobs(mut s, std.sys.Clock.now()), s.jobs.is_empty()) }
             if !busy { let _ = cancel.wait_timeout(if idle { SECOND / 2 } else { 5 * IDLE_NS }) }
         }
+        state.with_mutex { s => for e in s.errands { e.stop.cancel() } }
+        begun.close()
     }
     fn stop_all() {
         state.with_mutex { mut s =>
             std.mem.take(mut s.jobs).drain_with { move job => drop_job(move job) }
+            std.mem.take(mut s.errands).drain_with { move e => drop_errand(move e) }
             s.ended.clear()
         }
     }
+
+    fn begin(call: str, task: str) -> u64 {
+        let id = state.with_mutex { mut s => begin_errand(mut s, call, task) }
+        let _ = begun.send(id)
+        id
+    }
+    fn next() -> Option<u64> { (try begun.recv()).ok() }
+    fn order(id: u64) -> Option<Order> { state.with_mutex { s => order_of(s, id) } }
+    fn attend(id: u64, stop: bool, cancel: std.tasks.CancelToken) -> Output { attend(state, id, stop, background_after_ms * MS, cancel) }
+    fn end(id: u64, report: Output) { state.with_mutex { mut s => end_errand(mut s, id, report) } }
 }
 
 priv linear struct State {
@@ -75,25 +97,38 @@ priv linear struct State {
     dir: str
     next_id: u64
     jobs: Vec<Job>
+    errands: Vec<Errand>
     ended: Vec<Ended>
+    nudged: bool
     kernels: Vec<Kernel>
 }
 
 priv fn new_state(move temp: str) -> Shared<Mutex<State>> {
-    Shared.new_mutex(State { temp: move temp, dir: "", next_id: 1, jobs: Vec.new_linear(), ended: [], kernels: Vec.new_linear() })
+    Shared.new_mutex(State { temp: move temp, dir: "", next_id: 1, jobs: Vec.new_linear(), errands: Vec.new_linear(), ended: [], nudged: false, kernels: Vec.new_linear() })
 }
 
 priv fn close_state(move state: Shared<Mutex<State>>) needs { std.sys.Process, std.sys.Fs } {
     state.release_mutex_with { move s =>
-        let State { temp: _, dir, next_id: _, jobs, ended: _, kernels } = move s
+        let State { dir, jobs, errands, kernels, .. } = move s
         jobs.drain_with { move job => drop_job(move job) }
+        errands.drain_with { move e => drop_errand(move e) }
         kernels.drain_with { move kernel => drop_kernel(move kernel) }
         if !dir.is_empty() { std.sys.Fs.remove_tree(dir) ?? () }
     }
 }
 
+priv fn release_begun(move begun: std.sync.Channel<u64>) { begun.release() }
+
 priv fn stopped(cancel: std.tasks.CancelToken) -> bool needs { std.tasks.Tasks } {
     cancel.is_cancelled() || std.tasks.scope_cancelled()
+}
+
+/// Whether a report is ready, and whether one is still to come.
+priv fn look(state: Shared<Mutex<State>>) -> (bool, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    state.with_mutex { mut s =>
+        let _ = pump_jobs(mut s, std.sys.Clock.now())
+        (s.ended.any({ e => e.background }), s.errands.len() > 0 || s.jobs.any({ j => !j.requested_background }))
+    }
 }
 
 priv fn wait_jobs(state: Shared<Mutex<State>>, timeout_s: u64, cancel: std.tasks.CancelToken) -> Output
@@ -105,12 +140,13 @@ priv fn wait_jobs(state: Shared<Mutex<State>>, timeout_s: u64, cancel: std.tasks
         let done: Option<str> = state.with_mutex { mut s =>
             let _ = pump_jobs(mut s, now)
             let reports = take_reports(mut s)
-            let running = s.jobs.find_index({ job => job.background }).is_some()
-            if reports.is_empty() && running && !stop && now < end {
+            let running = s.jobs.any({ job => job.background }) || s.errands.any({ e => e.background })
+            if reports.is_empty() && running && !stop && !s.nudged && now < end {
                 .None
             } else {
                 if reports.is_empty() && !running { reports.push("No background jobs are running.") }
                 if stop { reports.push("The user interrupted the wait.") }
+                if s.nudged { reports.push("A message for you ended the wait.") }
                 push_running(mut s, mut reports)
                 .Some(std.text.join(reports, "\n\n"))
             }
@@ -139,7 +175,7 @@ pub fn process_specs() -> Vec<omb.llm.ToolSpec> {
         },
         omb.llm.ToolSpec {
             name: "wait"
-            description: "Wait until a background job ends, then return the output of all jobs since it was last reported. Call it only when you can't go on without a result: finished jobs are reported to you anyway."
+            description: "Wait until a background job ends or a message comes in, then return the output of all jobs since it was last reported. Call it only when you can't go on without a result: finished jobs are reported to you anyway, even if your turn is over."
             schema: r#"{"type":"object","properties":{"timeout":{"type":"integer","description":"Seconds to wait at most; defaults to 60"}}}"#
         },
         omb.llm.ToolSpec {

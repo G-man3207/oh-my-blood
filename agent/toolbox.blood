@@ -11,7 +11,9 @@ priv struct AskArgs {
 pub shareable service Workspace {
     fn cwd() -> str;
     fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<(omb.tools.Output, str)>;
-    fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output;
+    fn web(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output>;
+    /// For the main agent only: a subagent's question would take over the input box.
+    fn ask(id: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output;
 }
 
 pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.Tasks } {
@@ -19,11 +21,6 @@ pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.T
         let all = omb.tools.file_specs()
         all.append_move(omb.tools.process_specs())
         all.append_move(omb.tools.web_specs())
-        all.push(omb.llm.ToolSpec {
-            name: "ask"
-            description: "Ask the user a question when only they can decide and a wrong guess would be costly. Offer short options when you can, best first; they can also type their own answer."
-            schema: r#"{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}"#
-        })
         all
     }
 
@@ -32,7 +29,7 @@ pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.T
             return run_then(id, command, move output, cancel)
         }
         if run_process(id, name, args, cancel) is .Some(o) { return move o }
-        Workspace.web_or_ask(id, name, args, cancel)
+        Workspace.web(name, args, cancel) ?? omb.tools.Output.error("There is no tool called $name.")
     }
 }
 
@@ -42,11 +39,17 @@ pub layer Workspace.Live(folder: str): Workspace
 
     fn cwd() -> str { folder.clone() }
     fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<(omb.tools.Output, str)> {
-        snaps.with_mutex { mut s => omb.tools.run_file_tool(name, args, folder, mut s, cancel) }
+        if !omb.tools.file_specs().any({ s => s.name == name }) { return .None }
+        // Another agent's search can take long, and Esc or quitting must not have to wait for its end.
+        loop (pause: u64 = 500_000) {
+            let done = snaps.try_with_mutex { mut s => omb.tools.run_file_tool(name, args, folder, mut s, cancel) }
+            if move done is .Some(out) { return move out }
+            if cancel.wait_timeout(pause) { return .Some((omb.tools.Output.error("Not run: the user stopped the turn."), "")) }
+            continue(std.num.min(2 * pause, 50_000_000))
+        }
     }
-    fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if omb.tools.run_web_tool(name, args, cancel) is .Some(o) { return move o }
-        if name != "ask" { return omb.tools.Output.error("There is no tool called $name.") }
+    fn web(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output> { omb.tools.run_web_tool(name, args, cancel) }
+    fn ask(id: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
         let .Ok(a) = try std.json.decode<AskArgs>(args) else {
             return omb.tools.Output.error("ask needs {\"question\": \"...\", \"options\": [\"...\"]}")
         }
