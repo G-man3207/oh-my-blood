@@ -99,7 +99,7 @@ pub fn anthropic_body(req: Request) -> str {
 priv fn push_claude_part(mut b: std.bytes.Bytes, m: Model, p: Part, first: bool) {
     let comma = if first { "" } else { "," }
     match p {
-        .Text(text) => if !text.trim().is_empty() {
+        .Text(text) => if !text.trim_start_view().is_empty() {
             b.push_str(comma)
             b.push_str(r#"{"type":"text""#)
             push_field(mut b, "text", text)
@@ -143,7 +143,7 @@ priv fn push_claude_part(mut b: std.bytes.Bytes, m: Model, p: Part, first: bool)
             b.push_str(comma)
             b.push_str(r#"{"type":"tool_result""#)
             push_field(mut b, "tool_use_id", claude_id(id))
-            if !text.trim().is_empty() { push_field(mut b, "content", text) }
+            if !text.trim_start_view().is_empty() { push_field(mut b, "content", text) }
             if is_error { b.push_str(",\"is_error\":true") }
             b.push_byte('}')
         },

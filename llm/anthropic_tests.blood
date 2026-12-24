@@ -67,13 +67,27 @@ test "Anthropic: failures inside the stream" {
     assert failure_of(.Anthropic, [r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}}"#]) == .Some(.ContextOverflow)
 }
 
+test "Anthropic: checking for blank parts does not copy their text" {
+    let m = test_model("anthropic", .Anthropic, "m", [])
+    let text = " ${"é".repeat(16_384)} "
+    for part in [Part.ToolResult { id: "c", text: text.clone(), is_error: false }, Part.Text(text.clone())] {
+        let b = std.bytes.Bytes.with_capacity(text.len() + 128)
+        let before = std.perf.heap_bytes()
+        push_claude_part(mut b, m, part, true)
+        let allocated = std.perf.heap_bytes() - before
+        assert b.to_str()?.contains("\"$text\"")
+        assert allocated < text.len() / 2
+    }
+}
+
 test "Anthropic: a message that has nothing to send is left out" {
     let m = test_model("anthropic", .Anthropic, "claude-haiku-4-5", [.Off, .Low])
     let req = next_turn(m, Reply { parts: [.Thinking { text: "x", signature: "" }], usage: Usage {}, stop: .End })
     req.messages[0].parts = [.Text(" ")]
+    req.messages[2].parts = [.ToolResult { id: "call_1", text: " \t\n", is_error: false }]
     req.effort = .Off
     let body = anthropic_body(req)
-    assert body_field(body, "messages")?.starts_with(r#"[{"role":"user","content":[{"type":"tool_result""#)
+    assert body_field(body, "messages")? == r#"[{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","cache_control":{"type":"ephemeral"}}]}]"#
     assert body_field(body, "thinking")? == r#"{"type":"disabled"}"#
 }
 
