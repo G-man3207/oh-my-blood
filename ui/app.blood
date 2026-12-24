@@ -122,6 +122,7 @@ pub struct App {
     pub fades: bool = false
     pub fade_until: u64 = 0
     pub ascii: bool = false
+    pub background_known: bool = false
     pub palette: Palette = Palette {}
     pub format: Format = Format { width: 0 }
     pub view_rows: u64 = 0
@@ -345,6 +346,11 @@ priv fn App.unstash(mut a: App) {
 /// `rx` is the input that a paste event points into.
 pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8]) {
     match ev {
+        .Background { .. } if !a.background_known => {
+            a.background_known = true
+            // Even a dark report matching the runtime's initial mode ends the fallback.
+            a.dirty = true
+        }
         .Paste { span } => {
             let from = span.off.to_u64()
             let to = from + span.len.to_u64()

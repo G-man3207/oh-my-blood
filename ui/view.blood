@@ -9,8 +9,11 @@ pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
     a.now = now
     let cols = rt.cols.to_u64()
     let rows = rt.rows.to_u64()
-    a.palette = Palette { light: rt.mode is .Light, depth: rt.caps.color }
-    a.fades = a.start.motion && rt.caps.color is .Truecolor
+    let depth = if a.background_known { rt.caps.color } else { terminal.ColorDepth.Mono }
+    // Default foregrounds inherit the runtime theme, including in the prompt.
+    if rt.theme.depth != depth { rt.theme = tui.Theme.from_ground(rt.mode, depth, rt.ground) }
+    a.palette = Palette { light: rt.mode is .Light, depth }
+    a.fades = a.start.motion && depth is .Truecolor
     // A terminal with 16 colours is most likely the Linux console, whose font has no Braille.
     a.ascii = rt.caps.glyphs is .Ascii || rt.caps.color is .C16
     a.format = Format { width: std.num.clamp(cols.saturating_sub(4), 1, MEASURE), method: rt.caps.width_method }

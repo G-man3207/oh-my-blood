@@ -105,7 +105,9 @@ When omb starts a new Claude Code process mid-conversation, it quotes earlier me
 <details>
 <summary>Terminal colors and contrast</summary>
 
-omb keeps your terminal's background. In truecolor, every text color below meets the WCAG AA minimum of 4.5:1 on both backgrounds in its column, even while text fades in.
+omb keeps your terminal's background. When the terminal reports a light or dark background, omb picks the matching palette. Without a reply, omb uses the terminal's default text color and skips text fades.
+
+In truecolor, every text color below meets the WCAG AA minimum of 4.5:1 on both backgrounds in its column, even while text fades in.
 
 | Role | Dark | Light |
 |---|---|---|
