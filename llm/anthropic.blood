@@ -193,16 +193,6 @@ priv fn push_claude_thinking(mut b: std.bytes.Bytes, m: Model, want: Effort) {
     if version == 0 && !m.efforts.contains(.Minimal) { b.push_str(",\"output_config\":{\"effort\":\"$name\"}") }
 }
 
-/// Reads one event into `d`, adding visible changes to `out`. True after the reply's last event.
-pub fn anthropic_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
-    try {
-        claude_event(mut d, data, mut out, { move name => .Some(move name) })?
-    } catch {
-        std.json.Bad { at, expected, .. } => fail bad_event(at, expected),
-        e => fail e,
-    }
-}
-
 priv fn claude_event(mut d: Draft, data: str, mut out: Vec<Delta>, tool_name: (move str) -> Option<str>) -> bool
     fails { Error, std.json.Bad } {
     let ev = std.json.Cursor.new(data)
