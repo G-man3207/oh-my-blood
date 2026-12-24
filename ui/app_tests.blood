@@ -204,6 +204,24 @@ test "failures come into view after scrolling up" {
     assert r.t.contains("Connection lost") && r.a.list.is_following_tail()
 }
 
+test "the transcript marks failed tools and turns without relying on color" {
+    for color in [terminal.ColorDepth.Truecolor, .C16, .Mono] {
+        let r = rig(60, 16)
+        let caps = terminal.Caps { color, ..r.t.rt.caps }
+        r.t.rt = tui.Runtime.new<Msg>(60, 16, .Dark, caps, tui.RunConfig {})
+        r.say(.ToolStarted { id: "1", name: "read", arg: "a" })
+        r.say(.ToolFinished { id: "1", text: "ok", diff: "", is_error: false })
+        r.say(.ToolStarted { id: "2", name: "read", arg: "b" })
+        r.say(.ToolFinished { id: "2", text: "no such file", diff: "", is_error: true })
+        r.say(.Failed("Connection lost\nTry again"))
+        r.draw()
+        assert r.t.contains("  read  a  ok\n! read  b  no such file")
+        assert r.t.contains("! Connection lost\n  Try again")
+        r.key('o', terminal.MOD_CTRL)
+        assert r.t.contains("! read  b  no such file\n    no such file")
+    }
+}
+
 test "resume, resize and Ctrl-O lay out only the visible end of a long session" {
     let history: Vec<omb.llm.Message> = []
     for i in 0..500 {
@@ -573,7 +591,7 @@ test "a resumed session shows its tool calls with their results" {
     ]))
     assert start.entries.is_empty()
     r.draw()
-    assert r.t.contains("› hi there\n\n  thought  Ctrl-O to expand\n\n  ok\n\n  read  a.txt  no such file")
+    assert r.t.contains("› hi there\n\n  thought  Ctrl-O to expand\n\n  ok\n\n! read  a.txt  no such file")
     assert !r.t.contains("hmm")
     r.key('o', terminal.MOD_CTRL)
     assert r.t.contains("hmm")

@@ -126,7 +126,11 @@ priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64) {
     let g = v.open_rich(ROW)
     let e = a.entries[i]
     let d = e.doc
-    if e.kind is .User && row == 0 { v.span("› ", a.ink(.Red)) } else { v.span("  ") }
+    if row == 0 && e.kind is .User {
+        v.span("› ", a.ink(.Red))
+    } else if row == 0 && (e.kind is .Failure || e.failed) {
+        v.span("! ", a.ink(.Red))
+    } else { v.span("  ") }
     if row < d.rows.len() {
         let after = if e.tail.is_empty() { 0 } else { e.src.len() - e.tail[0].start }
         let from = d.row_start(row)
