@@ -1,0 +1,93 @@
+/// Subagents among the background jobs: they share numbers and reports with the commands, but run in omb itself.
+namespace omb.tools
+
+pub shareable service Errands {
+    /// Takes on the task of a call and returns its number.
+    fn begin(call: str, task: str) -> u64;
+    /// Waits for the next number from `begin`; none once `Jobs.tend` has ended.
+    fn next() -> Option<u64>;
+    /// What the subagent needs to start; none when nobody wants its report any more.
+    fn order(id: u64) -> Option<Order>;
+    /// Waits for the report, or until the work has taken long enough to go on in the background. With `stop`
+    /// or a cancel, the subagent ends early and reports where its work is.
+    fn attend(id: u64, stop: bool, cancel: std.tasks.CancelToken) -> Output;
+    fn end(id: u64, report: Output);
+}
+
+pub struct Order {
+    pub call: str
+    pub task: str
+    /// Where it keeps its work.
+    pub file: str
+    pub stop: std.tasks.CancelSource
+}
+
+priv linear struct Errand {
+    id: u64
+    call: str
+    task: str
+    file: str
+    background: bool
+    stop: std.tasks.CancelSource
+}
+
+priv fn begin_errand(mut s: State, call: str, task: str) -> u64 needs { std.sys.Fs } {
+    let id = s.next_id
+    s.next_id += 1
+    let (pid, nonce) = std.sys.Fs.temp_seed("omb")
+    let file = std.path.join(s.temp, "omb-subagent-$pid-$nonce.txt")
+    s.errands.push_linear(Errand { id, call: call.clone(), task: task.clone(), file, background: false, stop: std.tasks.CancelSource.new() })
+    id
+}
+
+priv fn find_errand(s: State, id: u64) -> Option<u64> { s.errands.find_index({ e => e.id == id }) }
+
+priv fn order_of(s: State, id: u64) -> Option<Order> {
+    let .Some(at) = find_errand(s, id) else { return .None }
+    let e = s.errands[at]
+    .Some(Order { call: e.call.clone(), task: e.task.clone(), file: e.file.clone(), stop: e.stop.share() })
+}
+
+priv fn attend(state: Shared<Mutex<State>>, id: u64, stop: bool, background_after_ns: u64, cancel: std.tasks.CancelToken) -> Output
+    needs { std.sys.Clock, std.tasks.Tasks } {
+    let begun = std.sys.Clock.now()
+    loop {
+        let ending = stop || stopped(cancel)
+        // A stopped one still has to report. That is quick, unless it never got a thread.
+        let late = std.sys.Clock.now() - begun >= if ending { 2 * background_after_ns } else { background_after_ns }
+        let done: Option<Output> = state.with_mutex { mut s =>
+            if find_errand(s, id) is .Some(at) {
+                if ending { s.errands[at].stop.cancel() }
+                s.errands[at].background = late
+                if late {
+                    let text = "[at work in the background as job $id; you will get its report when it ends, even if your turn is over. Until then do other work or end your turn, and leave its files and its work alone. To stop it, call `task` with \"stop\": $id. If omb closes first, its work until then is in ${s.errands[at].file}]"
+                    .Some(Output { text, goes_on: !ending })
+                } else {
+                    .None
+                }
+            } else {
+                .Some(take_ended(mut s, id) ?? Output.error("No subagent is at work as job $id."))
+            }
+        }
+        if done is .Some(out) { return out.clone() }
+        // Not `cancel.wait_timeout`, which no longer waits once `cancel` has come.
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+priv fn end_errand(mut s: State, id: u64, report: Output) {
+    match move (try s.errands.remove(find_errand(s, id) ?? return)) {
+        .Ok(e) => {
+            s.ended.push(Ended { id, background: e.background, preview: short(e.task), output: report.clone() })
+            drop_errand(move e)
+        }
+        .Err(_) => {}
+    }
+}
+
+/// Stops a subagent whose report nobody wants.
+priv fn drop_errand(move e: Errand) {
+    let Errand { stop, .. } = move e
+    stop.cancel()
+    stop.close()
+}

@@ -5,18 +5,22 @@ namespace omb.llm
 /// Models can think in silence for minutes, so only a long gap counts as a dead connection.
 priv const TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 15_000, headers_ms: 300_000, total_ms: 0, idle_ms: 300_000 }
 
-/// `temp` is the folder for Claude Code's private files, such as `std.sys.temp_dir()`.
-pub layer Llm.Live(temp: str): Llm needs {
-    omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
-    std.sys.Process, std.sys.Fs
-} {
+/// Runs models in Claude Code, and leaves others to the layer below. Each agent needs its own, because its
+/// process holds one conversation. `temp` is the folder for its private files, such as `std.sys.temp_dir()`.
+pub layer Llm.WithClaude(temp: str): Llm needs { Llm, std.sys.Clock, std.sys.Process, std.sys.Fs } {
     let claudes: Shared<Mutex<Vec<Claude>>> = new_claudes()
     defer close_claudes(move claudes)
 
     fn stream(req: Request, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply fails { Error } {
-        if req.model.api is .ClaudeAgent {
-            return provide { std.tasks.Tasks.Deterministic } { claude_reply(claudes, "claude", temp, req, out, cancel)? }
-        }
+        if !(req.model.api is .ClaudeAgent) { return Llm.stream(req, out, cancel)? }
+        provide { std.tasks.Tasks.Deterministic } { claude_reply(claudes, "claude", temp, req, out, cancel)? }
+    }
+}
+
+pub layer Llm.Live: Llm needs {
+    omb.auth.Creds, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots
+} {
+    fn stream(req: Request, out: std.sync.Sink<Delta>, cancel: std.tasks.CancelToken) -> Reply fails { Error } {
         let cred = omb.auth.Creds.resolve(req.model.provider)?
         // `http.Tls` and `Tasks` aren't shareable, so a shareable layer has to bring its own.
         provide { std.tasks.Tasks.Deterministic, http.tls.Live, ProviderLookup } {

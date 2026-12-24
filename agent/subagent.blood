@@ -1,20 +1,26 @@
 /// The tools only the main agent has: `task`, whose subagent is this same loop with its own history,
-/// and those that reach other omb agents, whose answers a subagent wouldn't get.
+/// `ask`, because only this agent's conversation keeps the user's answer, and those that reach other
+/// omb agents, whose answers a subagent wouldn't get.
 namespace omb.agent
 
 @derive(std.Json)
 priv struct TaskArgs {
-    task: str
+    task: str = ""
+    stop: Option<u64> = .None
 }
 
-pub layer Tools.WithTask(temp: str, background_after_ms: u64): Tools
-    needs { Tools, Workspace, Link, omb.llm.Llm, omb.tools.Agents, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+pub layer Tools.WithTask: Tools needs { Tools, Workspace, omb.tools.Agents, omb.tools.Errands } {
     fn specs() -> Vec<omb.llm.ToolSpec> {
         let all = Tools.specs()
         all.push(omb.llm.ToolSpec {
+            name: "ask"
+            description: "Ask the user a question when only they can decide and a wrong guess would be costly. Offer short options when you can, best first; they can also type their own answer."
+            schema: r#"{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}"#
+        })
+        all.push(omb.llm.ToolSpec {
             name: "task"
-            description: "Give a self-contained piece of work to a subagent and get its report back. It has your tools but sees nothing of this conversation, so include the goal, the files, the limits and how to check the result. Call it several times in one reply to run independent pieces side by side, and give each its own files."
-            schema: r#"{"type":"object","properties":{"task":{"type":"string","description":"Everything the subagent needs to know"}},"required":["task"],"additionalProperties":false}"#
+            description: "Give a self-contained piece of work to a subagent and get its report back. It has your file, command and web tools, but can't ask the user and sees nothing of this conversation, so include the goal, the files, the limits and how to check the result. Call it several times in one reply to run independent pieces side by side, and give each its own files.\n\nA subagent still at work after 60 seconds goes on in the background, and you get its report when it ends."
+            schema: r#"{"type":"object","properties":{"task":{"type":"string","description":"Everything the subagent needs to know"},"stop":{"type":"integer","description":"Instead of `task`: the job number of a subagent to stop"}},"additionalProperties":false}"#
         })
         all.append_move(omb.tools.agent_specs())
         all
@@ -22,28 +28,61 @@ pub layer Tools.WithTask(temp: str, background_after_ms: u64): Tools
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
         if omb.tools.run_agent_tool(name, args) is .Some(o) { return move o }
+        if name == "ask" { return Workspace.ask(id, args, cancel) }
         if name != "task" { return Tools.run(id, name, args, cancel) }
-        let .Ok(parsed) = try std.json.decode<TaskArgs>(args) else {
-            return omb.tools.Output.error("task needs {\"task\": \"...\"}")
-        }
-        provide {
-            omb.tools.Jobs.Live(temp.clone(), background_after_ms), Link.Quiet(id.clone()), Tools.Live
-        } {
-            let over = std.tasks.CancelSource.new()
-            defer over.close()
-            scope {
-                let jobs = fork { omb.tools.Jobs.tend(over.token()) }
-                let result = run_subagent(parsed.task, temp, cancel)
-                over.cancel()
-                std.tasks.Task.join_ok(move jobs)
-                result
-            }
-        }
+        let a = std.json.decode<TaskArgs>(args) ?? TaskArgs {}
+        // Some models fill in every field, and no job has the number 0.
+        let stop = a.stop ?? 0
+        if stop > 0 { return omb.tools.Errands.attend(stop, true, cancel) }
+        if a.task.trim_view().is_empty() { return omb.tools.Output.error("task needs {\"task\": \"...\"} or {\"stop\": 123}") }
+        omb.tools.Errands.attend(omb.tools.Errands.begin(id, a.task), false, cancel)
     }
 }
 
-/// Shows a subagent's work as progress of the call that started it, and keeps it out of the session.
-priv layer Link.Quiet(call_id: str): Link needs { Link, omb.tools.Jobs } {
+/// Tends the jobs until `cancel`, and runs the subagents, which go on when the call that started them returns.
+/// Fork it once, next to the agent loop.
+pub fn tend(temp: str, background_after_ms: u64, cancel: std.tasks.CancelToken)
+    needs {
+        Workspace, Link, omb.llm.Llm, omb.tools.Jobs, omb.tools.Errands, std.tasks.Tasks,
+        std.sys.Process, std.sys.Fs, std.sys.Clock
+    } {
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        all.push_linear(fork { omb.tools.Jobs.tend(cancel) })
+        while omb.tools.Errands.next() is .Some(job) { all.push_linear(fork { work(job, temp, background_after_ms) }) }
+        for t in move all { std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// A subagent, from its start to its report.
+priv fn work(job: u64, temp: str, background_after_ms: u64)
+    needs {
+        Workspace, Link, omb.llm.Llm, omb.tools.Errands, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock
+    } {
+    let .Some(order) = omb.tools.Errands.order(job) else { return }
+    let omb.tools.Order { call, task, file, stop } = move order
+    defer stop.close()
+    let report = provide {
+        omb.llm.Llm.WithClaude(temp.clone()), omb.tools.Jobs.Live(temp.clone(), background_after_ms), Link.Quiet(call.clone(), file.clone(), Link.config()), Tools.Live
+    } {
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        scope {
+            let jobs = fork { omb.tools.Jobs.tend(over.token()) }
+            let result = run_subagent(task, file, stop.token())
+            over.cancel()
+            std.tasks.Task.join_ok(move jobs)
+            result
+        }
+    }
+    // The call may be long over.
+    Link.emit(.ToolFinished { id: call, text: report.text.clone(), diff: "", is_error: report.is_error })
+    omb.tools.Errands.end(job, report)
+}
+
+/// Shows a subagent's work as progress of the call that started it, and keeps it in `file` instead of the session.
+/// It goes on with the model it started with.
+priv layer Link.Quiet(call_id: str, file: str, config: TurnConfig): Link needs { Link, omb.tools.Jobs, std.sys.Fs } {
     fn emit(move e: Event) {
         match e {
             .ToolStarted { name, arg, .. } => {
@@ -54,39 +93,52 @@ priv layer Link.Quiet(call_id: str): Link needs { Link, omb.tools.Jobs } {
             _ => {}
         }
     }
-    fn record(m: omb.llm.Message) fails { std.sys.IoError } {}
-    fn compacted(summary: str) fails { std.sys.IoError } {}
+    fn record(m: omb.llm.Message) fails { std.sys.IoError } {
+        // A full disk is no reason to stop it.
+        keep_work(file, m) ?? ()
+    }
+    fn compacted(summary: str) fails { std.sys.IoError } { keep_work(file, summary_message(summary)) ?? () }
     fn steering() -> Vec<omb.llm.Message> { [user_text(report) for report in omb.tools.Jobs.drain()] }
     fn requeue(move messages: Vec<omb.llm.Message>) {}
-    fn config() -> TurnConfig { Link.config() }
+    fn config() -> TurnConfig { config.clone() }
 }
 
-priv fn run_subagent(task: str, temp: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
+priv fn run_subagent(task: str, file: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
     needs { omb.llm.Llm, Tools, Link, omb.tools.Jobs, std.tasks.Tasks, std.sys.Fs } {
     let history: Vec<omb.llm.Message> = [user_text(task)]
     try {
+        Link.record(history[0])?
         let usage = omb.llm.Usage {}
         loop {
             run_turn(mut history, mut usage, cancel)?
-            if !omb.tools.Jobs.await_report(cancel) { break }
+            if omb.tools.Jobs.await_report(cancel) { continue }
+            // Stopped during that wait, so what it said last isn't its report.
+            if cancel.is_cancelled() && omb.tools.Jobs.busy() { fail cancelled() }
+            break
         }
+        std.sys.Fs.remove(file) ?? ()
         omb.tools.Output.ok(history[history.len() - 1].text())
     } catch {
-        omb.llm.Error { message, .. } => omb.tools.Output.error("The subagent failed: $message${save_work(temp, task, history)}")
+        omb.llm.Error { kind: .Cancelled, .. } => omb.tools.Output.error("The subagent was stopped before it was done${work_left(file, task, history)}")
+        omb.llm.Error { message, .. } => omb.tools.Output.error("The subagent failed: $message${work_left(file, task, history)}")
         std.sys.IoError { .. } => omb.tools.Output.error("The subagent failed to save its work")
     }
 }
 
-/// Keeps what a subagent did before it failed or was stopped, so that nobody has to start over.
-priv fn save_work(temp: str, task: str, history: Vec<omb.llm.Message>) -> str needs { std.sys.Fs } {
-    if history == [user_text(task)] { return "" }
+/// Adds to what a subagent has done so far. However it or omb ends, nobody has to start over.
+priv fn keep_work(file: str, m: omb.llm.Message) needs { std.sys.Fs } fails { std.sys.IoError } {
     let text = ""
     let images: Vec<omb.llm.QuotedImage> = []
-    for i in 0..history.len() { omb.llm.push_past(mut text, mut images, history[i]) }
-    let (pid, nonce) = std.sys.Fs.temp_seed("omb")
-    let path = std.path.join(temp, "omb-subagent-$pid-$nonce.txt")
-    omb.store.write_private(path, text, .None) catch {
-        std.sys.IoError { kind, .. } => return "\nIts work until then couldn't be saved: ${kind.message()}"
+    omb.llm.push_past(mut text, mut images, m)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .Append, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn work_left(file: str, task: str, history: Vec<omb.llm.Message>) -> str needs { std.sys.Fs } {
+    if history == [user_text(task)] {
+        std.sys.Fs.remove(file) ?? ()
+        return ""
     }
-    "\nIts work until then is in $path. Read it, or have a new subagent read it, before you start over."
+    "\nIts work until then is in $file. Read it, or have a new subagent read it, before you start over."
 }

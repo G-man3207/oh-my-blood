@@ -14,6 +14,8 @@ pub enum Event {
     /// Output of a tool that is still running.
     ToolProgress { id: str, text: str }
     ToolFinished { id: str, text: str, diff: str, is_error: bool }
+    /// The call has returned, but its subagent goes on. ToolFinished comes when that ends, maybe between turns.
+    ToolGoesOn { id: str }
     /// The agent waits for `Command.Answer` with this id.
     Ask { id: str, question: str, options: Vec<str> }
     /// Usage between requests in the same turn; a provider can omit usage.
@@ -59,7 +61,7 @@ pub enum Command {
     SetModel { provider: str, id: str, effort: omb.llm.Effort }
     SetContext { limit: omb.store.ContextLimit }
     New
-    /// Repeats `text` after every finished turn, each in a fresh session, until stopped.
+    /// Repeats `text` in a fresh session whenever the last round has nothing left at work, until stopped.
     Loop { text: str }
     /// Lets the loop's current round finish and starts no other.
     EndLoop

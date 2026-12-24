@@ -240,6 +240,9 @@ priv fn push_running(mut s: State, mut reports: Vec<str>) {
         if text.is_empty() { text = "(no new output)" }
         reports.push("Background job ${s.jobs[i].id} is still running: ${s.jobs[i].preview}\n$text")
     }
+    for e in s.errands {
+        if e.background { reports.push("Background job ${e.id} is still at work: ${short(e.task)}") }
+    }
 }
 
 priv fn short(command: str) -> str {
@@ -300,9 +303,11 @@ priv fn step_bash(mut s: State, id: u64, busy: bool, stop: bool, background: boo
             return .Working { busy, live: take_live(mut s.jobs[at].out, !busy, now) }
         }
     }
-    let at = s.ended.find_index({ e => e.id == id }) ?? s.ended.len()
-    match move (try s.ended.remove(at)) {
-        .Ok(e) => .Done(e.output.clone())
-        .Err(_) => .Done(Output.error("The command's result was lost."))
-    }
+    .Done(take_ended(mut s, id) ?? Output.error("The command's result was lost."))
+}
+
+priv fn take_ended(mut s: State, id: u64) -> Option<Output> {
+    let at = s.ended.find_index({ e => e.id == id }) ?? return .None
+    let e = s.ended.remove(at) ?? return .None
+    .Some(move e.output)
 }

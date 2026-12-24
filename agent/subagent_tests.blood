@@ -9,22 +9,42 @@ fn ask_for_task(cancel: std.tasks.CancelToken) -> Vec<omb.llm.Message>
     history
 }
 
+/// `ask_for_task` with somebody to run the subagents.
+fn ask_crew(temp: str, background_after_ms: u64, cancel: std.tasks.CancelToken) -> Vec<omb.llm.Message>
+    needs {
+        omb.llm.Llm, Tools, Workspace, Link, omb.tools.Jobs, omb.tools.Errands, std.tasks.Tasks,
+        std.sys.Process, std.sys.Fs, std.sys.Clock
+    }
+    fails { omb.llm.Error, std.sys.IoError } {
+    let over = std.tasks.CancelSource.new()
+    defer over.close()
+    scope {
+        let jobs = fork { tend(temp, background_after_ms, over.token()) }
+        defer {
+            over.cancel()
+            std.tasks.Task.join_ok(move jobs)
+        }
+        ask_for_task(cancel)?
+    }
+}
+
 layer TestWorkspace(folder: str): Workspace {
     fn cwd() -> str { folder.clone() }
     fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<(omb.tools.Output, str)> { .None }
-    fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.ok("ran $name") }
+    fn web(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output> { .Some(omb.tools.Output.ok("ran $name")) }
+    fn ask(id: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output { omb.tools.Output.ok("asked") }
 }
 
 test "a subagent starts fresh, reports back and stays out of the session" {
     let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"count files"}"# }
     let write = omb.llm.Part.ToolCall { id: "w", name: "write", args: r#"{"path":"count.txt","content":"seven"}"# }
     provide {
-        std.tasks.PoolTasks, std.sys.Host, omb.tools.Agents.Live("/h", "/w", 1), TestWorkspace("/w")
-        Fake([.Raw(task), .Fail(.Network), .Raw(write), .Say("7 files"), .Say("done")]), Tools.WithTask("/tmp", 60_000)
+        std.tasks.PoolTasks, std.sys.Host, omb.tools.Agents.Live("/h", "/w", 1), omb.tools.Jobs.Live("/tmp", 60_000), TestWorkspace("/w")
+        Fake([.Raw(task), .Fail(.Network), .Raw(write), .Say("7 files"), .Say("done")]), Tools.WithTask
     } {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
-        let history = ask_for_task(source.token())?
+        let history = ask_crew("/tmp", 60_000, source.token())?
         let asked = Probe.requests()
         assert asked[1] == [user_text("count files")]
         assert results(history[2]) == ["t: 7 files"]
@@ -33,6 +53,37 @@ test "a subagent starts fresh, reports back and stays out of the session" {
         assert events.contains(.ToolProgress { id: "t", text: "scripted. Trying again in 1 s.\n" })
         assert events.contains(.ToolProgress { id: "t", text: "write count.txt\n" })
         assert !events.contains(.Delta(.Text("7 files")))
+    }
+}
+
+/// The user picks another model while the subagent works. One that goes over to it fails.
+layer Fickle: omb.llm.Llm needs { omb.llm.Llm, Link, Desk } {
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        if after_place(req)[0] == user_text("count files") {
+            if req.model.provider == "other" { fail omb.llm.Error { kind: .Auth, message: "another model" } }
+            Desk.configure(TurnConfig { model: omb.llm.Model { provider: "other", ..req.model.clone() }, ..Link.config() })
+        }
+        omb.llm.Llm.stream(req, out, cancel)?
+    }
+}
+
+test "a subagent goes on with the model it started with" {
+    let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"count files"}"# }
+    let write = omb.llm.Part.ToolCall { id: "w", name: "write", args: r#"{"path":"count.txt","content":"seven"}"# }
+    provide { std.tasks.PoolTasks, std.sys.Host, Fake([.Raw(task), .Raw(write), .Say("7 files"), .Say("done")]) } {
+        let t = std.r#test.TempDir.with_prefix("omb-subagent")?
+        defer t.close_quiet()
+        provide {
+            omb.tools.Agents.Live(t.path(), t.path(), 1), omb.tools.Jobs.Live(t.path().clone(), 60_000), TestWorkspace(t.path())
+            Display.Kept, Link.Live(test_config()), Fickle, Tools.WithTask
+        } {
+            std.sys.write_text(t.join("session")?, "")?
+            Desk.open(t.join("session")?)
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+            assert results(ask_crew(t.path(), 60_000, source.token())?[2]) == ["t: 7 files"]
+            assert Link.config().model.provider == "other"
+        }
     }
 }
 
@@ -49,12 +100,12 @@ test "a subagent that fails says where its work so far is" {
             let t = std.r#test.TempDir.with_prefix("omb-subagent")?
             defer t.close_quiet()
             provide {
-                omb.tools.Agents.Live(t.path(), t.path(), 1), TestWorkspace(t.path())
-                Fake(script), Tools.WithTask(t.path(), 60_000)
+                omb.tools.Agents.Live(t.path(), t.path(), 1), omb.tools.Jobs.Live(t.path().clone(), 60_000), TestWorkspace(t.path())
+                Fake(script), Tools.WithTask
             } {
                 let source = std.tasks.CancelSource.new()
                 defer source.close()
-                let failed = results(ask_for_task(source.token())?[2])[0]
+                let failed = results(ask_crew(t.path(), 60_000, source.token())?[2])[0]
                 assert failed.starts_with("t: The subagent failed: scripted\nIts work until then is in ${t.path()}/omb-subagent-")
                 let path = failed.split(" is in ")[1].split(". Read it")[0]
                 assert std.sys.Fs.read_text(path)?.contains("seven")
@@ -93,13 +144,13 @@ test "two subagents wait for their own jobs without taking the parent's result" 
         defer t.close_quiet()
         provide {
             omb.tools.Agents.Live(t.path(), t.path(), 1), omb.tools.Jobs.Live(t.path().clone(), 60_000)
-            TestWorkspace(t.path()), ParallelJobs, Tools.Live, Tools.WithTask(t.path(), 60_000)
+            TestWorkspace(t.path()), ParallelJobs, Tools.Live, Tools.WithTask
         } {
             let source = std.tasks.CancelSource.new()
             defer source.close()
             let started = Tools.run("main", "bash", r#"{"command":"sleep 0.1; echo main","background":true}"#, source.token())
             assert started.text.contains("background as job")
-            let history = ask_for_task(source.token())?
+            let history = ask_crew(t.path(), 60_000, source.token())?
             assert results(history[2]) == [
                 "A: wait: Background job 1 ended: sleep 0.3; echo A\nA\n"
                 "B: wait: Background job 1 ended: sleep 0.3; echo B\nB\n"
@@ -117,17 +168,118 @@ test "a subagent gets a slow command's result even if it answers before the job 
         let t = std.r#test.TempDir.with_prefix("omb-subagent")?
         defer t.close_quiet()
         provide {
-            omb.tools.Agents.Live(t.path(), t.path(), 1), TestWorkspace(t.path())
-            Fake([.Raw(task), .Raw(command), .Say("still running"), .Say("passed"), .Say("done")]), Tools.WithTask(t.path(), 50)
+            omb.tools.Agents.Live(t.path(), t.path(), 1), omb.tools.Jobs.Live(t.path().clone(), 60_000), TestWorkspace(t.path())
+            Fake([.Raw(task), .Raw(command), .Say("still running"), .Say("passed"), .Say("done")]), Tools.WithTask
         } {
             let source = std.tasks.CancelSource.new()
             defer source.close()
-            let history = ask_for_task(source.token())?
+            let history = ask_crew(t.path(), 50, source.token())?
             let asked = Probe.requests()
             assert results(asked[2][2])[0].contains("background as job")
             assert asked[3][asked[3].len() - 1].text().ends_with("\nlate\n")
             assert results(history[2]) == ["t: passed"]
             assert Probe.recorded() == 3
+        }
+    }
+}
+
+test "a subagent stopped while it waits for a command says so and doesn't pass for done" {
+    let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"test"}"# }
+    let command = omb.llm.Part.ToolCall { id: "run", name: "bash", args: r#"{"command":"sleep 60"}"# }
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-subagent")?
+        defer t.close_quiet()
+        provide {
+            omb.tools.Agents.Live(t.path(), t.path(), 1), omb.tools.Jobs.Live(t.path().clone(), 60_000), TestWorkspace(t.path())
+            Fake([.Raw(task), .Raw(command), .Say("still running")]), Tools.WithTask
+        } {
+            let source = std.tasks.CancelSource.new()
+            defer source.close()
+            scope {
+                let esc = fork {
+                    while Probe.requests().len() < 3 { std.sys.Clock.sleep(std.time.millis(10)) }
+                    source.cancel()
+                }
+                defer std.tasks.Task.join_ok(move esc)
+                let _ = ask_crew(t.path(), 50, source.token()) ?? []
+            }
+            assert Probe.events().any({ e => e is .ToolFinished { id: "t", text, .. } && text.starts_with("The subagent was stopped before it was done\nIts work until then is in ") })
+        }
+    }
+}
+
+/// The main agent hands out a task and ends its turn. The subagent reports once `gate` is closed.
+layer Delegate(gate: std.sync.Channel<()>): omb.llm.Llm needs { std.tasks.Tasks } {
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        let history = after_place(req)
+        if history == [user_text("go")] {
+            let task = omb.llm.Part.ToolCall { id: "t", name: "task", args: r#"{"task":"count files"}"# }
+            return omb.llm.Reply { parts: [task], usage: omb.llm.Usage {}, stop: .ToolUse }
+        }
+        let main = history[0].text() == "go"
+        while !main && gate.recv_timeout(10_000_000) is .Err(.Timeout) {
+            if cancel.is_cancelled() { fail omb.llm.Error { kind: .Cancelled, message: "stopped" } }
+        }
+        omb.llm.Reply { parts: [.Text(if main { "meanwhile" } else { "7 files" })], usage: omb.llm.Usage {}, stop: .End }
+    }
+}
+
+test "a subagent past the limit outlives its call and the turn, but not omb, and reports each time" {
+    for end in ["report", "stop", "quit"] {
+        let gate = std.sync.Channel.new<()>(1)
+        defer gate.release()
+        provide { std.tasks.PoolTasks, std.sys.Host, Fake([]) } {
+            let t = std.r#test.TempDir.with_prefix("omb-subagent")?
+            defer t.close_quiet()
+            provide {
+                omb.tools.Agents.Live(t.path(), t.path(), 1), omb.tools.Jobs.Live(t.path().clone(), 1_000)
+                TestWorkspace(t.path()), Delegate(gate), Tools.WithTask
+            } {
+                let turn = std.tasks.CancelSource.new()
+                defer turn.close()
+                let over = std.tasks.CancelSource.new()
+                defer over.close()
+                let dir = t.path().clone()
+                scope {
+                    let jobs = fork { tend(dir, 60_000, over.token()) }
+                    defer {
+                        over.cancel()
+                        std.tasks.Task.join_ok(move jobs)
+                    }
+                    let history = ask_for_task(turn.token())?
+                    let note = results(history[2])[0]
+                    assert note.contains("at work in the background as job 1;") && history[3].text() == "meanwhile"
+                    // Whatever happens to omb, this is already on disk.
+                    assert std.sys.Fs.read_text(note.split(" is in ")[1].strip_suffix("]")?)?.contains("count files")
+                    turn.cancel()
+                    if end == "report" {
+                        gate.close()
+                        assert omb.tools.Jobs.wait(20, over.token()).text == "Background job 1 ended: count files\n7 files"
+                    }
+                    if end == "stop" { assert Tools.run("s", "task", r#"{"stop":1}"#, over.token()).text == "The subagent was stopped before it was done" }
+                }
+                let left: Vec<str> = if end == "quit" { ["Background job 1 ended: count files\nThe subagent was stopped before it was done"] } else { [] }
+                assert omb.tools.Jobs.drain() == left && std.sys.Fs.list(t.path())?.is_empty()
+                let seen = [e.clone() for e in Probe.events() if e is .ToolGoesOn { .. } | .ToolFinished { .. }]
+                let report = if end == "report" { "7 files" } else { "The subagent was stopped before it was done" }
+                assert seen == [.ToolGoesOn("t"), .ToolFinished { id: "t", text: report, diff: "", is_error: end != "report" }]
+            }
+        }
+    }
+}
+
+test "only the main agent can ask the user, hand out work and reach other agents" {
+    provide {
+        std.tasks.PoolTasks, std.sys.Host, Fake([]), omb.tools.Agents.Live("/h", "/w", 1), omb.tools.Jobs.Live("/tmp", 60_000), TestWorkspace("/w")
+    } {
+        provide { Tools.Live } {
+            let shared = [s.name.clone() for s in Tools.specs()]
+            provide { Tools.WithTask } {
+                assert [s.name.clone() for s in Tools.specs() if !shared.contains(s.name)] == ["ask", "task", "agents", "message"]
+                let source = std.tasks.CancelSource.new()
+                defer source.close()
+                for args in ["{", "{}", r#"{"task":" ","stop":0}"#, r#"{"stop":7}"#] { assert Tools.run("t", "task", args, source.token()).is_error }
+            }
         }
     }
 }

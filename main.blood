@@ -17,7 +17,7 @@ const USAGE: str = """
     API keys: anthropic, openai, xai, zai, or a provider from ~/.omb/settings.json.
     """
 
-/// How long a command may hold up the conversation before it moves to the background.
+/// How long a command or subagent may hold up the conversation before it moves to the background.
 const BACKGROUND_AFTER_MS: u64 = 60_000
 
 /// Something to tell the user before the interface starts.
@@ -211,12 +211,13 @@ fn run_session(move r: Ready) -> u8
     let cwd = setup.cwd.clone()
     let home = setup.home.clone()
     let program = started_as()
+    let temp = std.sys.temp_dir()
     provide {
-        omb.auth.Creds.Live(std.sys.Env.snapshot()), omb.llm.Llm.Live(std.sys.temp_dir())
+        omb.auth.Creds.Live(std.sys.Env.snapshot()), omb.llm.Llm.Live, omb.llm.Llm.WithClaude(temp)
         omb.agent.Display.Screen(inbox, wake.waker()), omb.agent.Link.Live(config)
-        omb.tools.Jobs.Live(std.sys.temp_dir(), BACKGROUND_AFTER_MS), omb.tools.Web.Live
+        omb.tools.Jobs.Live(temp.clone(), BACKGROUND_AFTER_MS), omb.tools.Web.Live
         omb.tools.Agents.Live(home, cwd, std.sys.Process.pid().to_u64())
-        omb.agent.Workspace.Live(cwd), omb.agent.Tools.Live, omb.agent.Tools.WithTask(std.sys.temp_dir(), BACKGROUND_AFTER_MS)
+        omb.agent.Workspace.Live(cwd), omb.agent.Tools.Live, omb.agent.Tools.WithTask
     } {
         if notice is .Some(text) { omb.agent.Display.show(.Notice(text.clone())) }
         let over = std.tasks.CancelSource.new()
@@ -231,7 +232,7 @@ fn run_session(move r: Ready) -> u8
                     omb.agent.drive(commands, move s)
                 }
             }
-            let jobs = fork { omb.tools.Jobs.tend(over.token()) }
+            let jobs = fork { omb.agent.tend(temp, BACKGROUND_AFTER_MS, over.token()) }
             let updates = fork { tell_about_updates(update, home, program, over.token()) }
             let sink = commands.sink()
             let status = omb.ui.run(inbox, sink, wake, move app)
@@ -242,6 +243,8 @@ fn run_session(move r: Ready) -> u8
             over.cancel()
             std.tasks.Task.join_ok(move jobs)
             std.tasks.Task.join_ok(move updates)
+            // Quitting has just stopped the subagents. A resumed session needs to know where their work is.
+            for report in omb.tools.Jobs.drain() { omb.agent.Link.record(omb.agent.user_text(report)) ?? () }
             status
         }
     }

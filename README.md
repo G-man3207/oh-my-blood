@@ -94,13 +94,13 @@ omb quotes what the copy lacks, such as another provider's replies, or the whole
 | Up, Down in a menu | Move the pointer (`›` or `>`) to a command, model, effort level or answer. Press Enter to choose it |
 | Tab | Completes the highlighted slash command and adds a space without running it |
 | 1–9 in a question (`ask`) | With the input empty, press an option number or use Up/Down and Enter. Or type your own answer and press Enter |
-| Esc | Closes the command menu but keeps your prompt. Closes the model or effort menu and clears its filter. Otherwise stops the turn, including a running `grep` or `glob` |
+| Esc | Closes the command menu but keeps your prompt. Closes the model or effort menu and clears its filter. Otherwise stops the turn, including a running `grep` or `glob`, but not subagents in the background |
 | Ctrl-O | Expands or collapses tool output and thinking |
 | Ctrl-C | Clears the input. Press again within one second to quit |
 | `/help` | Shows keyboard shortcuts without sending a prompt to the model |
 | `/quit` | Quits |
 | `/login` | Only reminds you to run `omb login` in a shell |
-| `/model` | Chooses the model and effort. In a loop, the change takes effect next round |
+| `/model` | Chooses the model and effort. In a loop, the change takes effect next round. Subagents at work keep theirs |
 | `/context` | Shows usage and when omb will summarize the conversation |
 | `/context 300k`, `/context 400000`, `/context 75%` | Sets one limit for all models and providers |
 | `/context reset` | Restores the default of 80% |
@@ -165,7 +165,7 @@ You can send a prompt right after Esc or `/new`. It runs as soon as the old turn
 
 If you stop a turn or start a new session, omb discards pending answers. A later question always waits for a new answer.
 
-`/new` and the start of each `/loop` round stop the previous session's background jobs. Their results won't start a turn in the new session.
+`/new` and the start of a `/loop` stop the previous session's background jobs and subagents. Their results won't start a turn in the new session. In a `/loop`, the next round waits until the subagents and slow commands of the last one have reported, then stops any servers and watchers it left running.
 
 The model can read, write, edit and search files, run commands in the foreground or background, run Python and JavaScript cells that keep their state, search the web and fetch pages, ask you a question, hand work to subagents, and message your other omb agents.
 
@@ -195,7 +195,9 @@ If a file change or its `then` check fails, omb skips the remaining calls in tha
 
 On macOS, `browser.open()` also looks for `/Applications/Google Chrome.app`. Run `omb` as a non-root user to use the browser, even in a container. As root, `browser.open()` refuses to start Chrome rather than disable its sandbox.
 
-Each subagent gets its own background jobs. If a command takes more than 60 seconds, omb moves it to the background and sends the result to that subagent before it finishes. Servers and watchers started with `background: true` stop when the subagent finishes. If a subagent fails or you stop it, omb writes its conversation to a private file in the temporary folder and tells the agent where, so the work isn't done twice.
+A subagent that works for more than 60 seconds goes on in the background, like a slow command. The agent can then answer you and other agents, and gets the report when the subagent is done. The status line counts the subagents in the background, and their rows keep showing what they do. Esc then stops only the agent's turn; to stop a subagent, ask the agent, or stop them all with `/new`. If you quit, omb stops them and notes in the session where their work is, so you can go on with `omb resume`. A subagent can't ask you questions: it puts them in its report, and the agent asks you.
+
+Each subagent gets its own background jobs. If a command takes more than 60 seconds, omb moves it to the background and sends the result to that subagent before it finishes. Servers and watchers started with `background: true` stop when the subagent finishes. While a subagent works, omb keeps its conversation in a private file in the temporary folder. If it fails or is stopped, or if omb closes or crashes, the agent knows where that file is, so the work isn't done twice.
 
 Agents you run side by side, in the same folder or anywhere else on the computer, can find and message each other: to settle who takes an issue, to take turns on a test machine, or to ask who removed a worktree. A message wakes an idle agent, and you see it in that agent's window. Agents see each other's folder and the start of your last prompt, once you have written to them. Each can send 50 messages before you have to write to it again, so two of them can't keep each other busy forever. In a `/loop`, every round gets its own 50.
 

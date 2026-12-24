@@ -25,6 +25,8 @@ pub struct Entry {
     pub arg: str = ""
     pub diff: str = ""
     pub done: bool = true
+    /// A subagent that goes on, whatever becomes of the turn that started it.
+    pub background: bool = false
     pub failed: bool = false
     /// The last row has more content behind Ctrl-O.
     pub folded: bool = false

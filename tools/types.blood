@@ -13,6 +13,8 @@ pub struct Output {
     /// What the model reads.
     pub text: str
     pub is_error: bool = false
+    /// A subagent that goes on in the background, so this isn't its report.
+    pub goes_on: bool = false
     pub images: Vec<Image> = []
     /// A unified diff for the UI, when the tool changed a file.
     pub diff: str = ""

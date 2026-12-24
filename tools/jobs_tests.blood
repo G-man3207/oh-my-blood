@@ -288,6 +288,97 @@ exit 7"#)?
     }
 }
 
+test "a message ends a wait, until it is delivered" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer t.close_quiet()
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let _ = tool("bash", r#"{"command":"sleep 60","background":true}"#, t.path(), source.token())
+            let running = "Background job 1 is still running: sleep 60\n(no new output)"
+            let (waited, _) = all {
+                Jobs.wait(50, source.token()),
+                {
+                    std.sys.Clock.sleep(std.time.millis(100))
+                    Jobs.nudge()
+                },
+            }
+            assert waited.text == "A message for you ended the wait.\n\n$running" && Jobs.wait(50, source.token()) == waited
+            assert Jobs.drain().is_empty() && Jobs.wait(1, source.token()).text == running
+        }
+    }
+}
+
+test "a subagent past the limit frees its call and reports once, like a command" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer t.close_quiet()
+        provide { Jobs.Live(t.path().clone(), 100) } {
+            let source = never()
+            defer source.close()
+            let quick = Errands.begin("a", "quick")
+            Errands.end(quick, Output.error("failed"))
+            assert Errands.attend(quick, false, source.token()) == Output.error("failed") && !Jobs.busy()
+
+            let slow = Errands.begin("b", "count\nall files")
+            let moved = Errands.attend(slow, false, source.token())
+            assert moved.goes_on && moved.text.contains("background as job $slow;")
+            assert Jobs.busy() && Jobs.wait(1, source.token()).text == "Background job $slow is still at work: count"
+            Errands.end(slow, Output.ok("7 files"))
+            assert Jobs.busy() && Jobs.wait(1, source.token()).text == "Background job $slow ended: count\n7 files"
+            assert Jobs.drain().is_empty() && !Jobs.busy()
+
+            // Without a thread it can't end, but Esc has to.
+            let stuck = Errands.begin("c", "stuck")
+            source.cancel()
+            assert Errands.attend(stuck, false, source.token()).text.contains("background as job $stuck;")
+        }
+    }
+}
+
+/// A subagent that works until it is stopped.
+priv fn work_on(id: u64) needs { Errands, std.tasks.Tasks } {
+    let .Some(order) = Errands.order(id) else { return }
+    let Order { stop, .. } = move order
+    stop.token().wait()
+    stop.close()
+    Errands.end(id, Output.error("stopped"))
+}
+
+test "Esc, `stop` and the end of omb stop a subagent and get its report, and a new session never hears of it" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer t.close_quiet()
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            let id = Errands.begin("a", "one")
+            let (stopped, _) = all { Errands.attend(id, true, source.token()), work_on(id) }
+            assert stopped == Output.error("stopped") && Jobs.drain().is_empty()
+            assert Errands.attend(id, true, source.token()).text == "No subagent is at work as job $id."
+
+            let old = Errands.begin("b", "two")
+            let (_, _) = all {
+                work_on(old),
+                {
+                    std.sys.Clock.sleep(std.time.millis(50))
+                    Jobs.stop_all()
+                },
+            }
+            assert !Jobs.busy() && Jobs.drain().is_empty()
+
+            let last = Errands.begin("c", "three")
+            source.cancel()
+            let (interrupted, _) = all { Errands.attend(last, false, source.token()), work_on(last) }
+            assert interrupted == Output.error("stopped")
+            let left = Errands.begin("d", "four")
+            let (_, _) = all { Jobs.tend(source.token()), work_on(left) }
+            assert !Jobs.busy()
+        }
+    }
+}
+
 test "tool timeouts are clamped between one second and one day" {
     assert clamp_timeout(0) == 1
     assert clamp_timeout(1) == 1

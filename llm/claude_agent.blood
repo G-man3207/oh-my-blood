@@ -159,34 +159,20 @@ priv fn call_ids(parts: Vec<Part>) -> Vec<str> {
     ids
 }
 
-/// Takes the process `req` goes on with, and ends those no request will come back to.
+/// Takes the process `req` goes on with. No request will come back to any other.
 priv fn take_claude(mut list: Vec<Claude>, req: Request, place: str) -> Option<Claude> needs { std.sys.Process, std.sys.Fs } {
-    let mine = list.find_index({ c =>
-        !place.is_empty() && c.place == place && same_setup(c, req) && c.tools == req.tools && goes_on(c.known, c.waiting, req.messages)
-    }) ?? list.len()
+    let mine = list.find_index({ c => !place.is_empty() && c.place == place && same_setup(c, req) && goes_on(c.known, c.waiting, req.messages) }) ?? list.len()
     let found: Option<Claude> = match move (try list.remove(mine)) {
         .Ok(c) => .Some(move c)
         .Err(_) => .None
     }
-    let i: u64 = 0
-    while i < list.len() {
-        // Subagents get fewer tools than the agent that waits for them, so one with fewer tools
-        // than this request has nobody left to report to.
-        if same_setup(list[i], req) && !list[i].waiting.is_empty() && list[i].tools.len() >= req.tools.len() {
-            i += 1
-            continue
-        }
-        match move (try list.remove(i)) {
-            .Ok(c) => drop_claude(move c)
-            .Err(_) => {}
-        }
-    }
+    std.mem.take(mut list).drain_with { move c => drop_claude(move c) }
     move found
 }
 
-/// All but the tools and the conversation.
+/// All but the conversation.
 priv fn same_setup(a: Claude, b: Request) -> bool {
-    a.session_id == b.session_id && a.effort == b.effort && a.model == b.model && a.system == b.system
+    a.session_id == b.session_id && a.effort == b.effort && a.model == b.model && a.system == b.system && a.tools == b.tools
 }
 
 /// Only user messages may follow the known reply, with a result for every waiting call.

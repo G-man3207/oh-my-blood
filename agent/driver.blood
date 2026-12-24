@@ -40,8 +40,10 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
         omb.store.append_record(path_of(state), .Compaction(summary_message(summary).text()))?
     }
     fn steering() -> Vec<omb.llm.Message> {
+        // Drained first, or the nudge of a prompt that comes in between would be lost.
+        let reports = omb.tools.Jobs.drain()
         let all = take_waiting(state)
-        for report in omb.tools.Jobs.drain() { all.push(user_text(report)) }
+        for report in reports { all.push(user_text(report)) }
         for message in agent_messages() { all.push(user_text(message)) }
         all
     }
@@ -53,7 +55,10 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
     }
     fn config() -> TurnConfig { Shared.with_mutex(state, { s => s.config.clone() }) }
 
-    fn steer(m: omb.llm.Message) { Shared.with_mutex(state, { mut s => s.waiting.push(m.clone()) }) }
+    fn steer(m: omb.llm.Message) {
+        Shared.with_mutex(state, { mut s => s.waiting.push(m.clone()) })
+        omb.tools.Jobs.nudge()
+    }
     fn take_prompts() -> Vec<omb.llm.Message> { take_waiting(state) }
     fn answer(id: str, text: str) {
         state.with_mutex { mut s =>
@@ -61,7 +66,7 @@ pub layer Link.Live(first: TurnConfig): Link, Desk
         }
     }
     fn ask(id: str, question: str, options: Vec<str>, cancel: std.tasks.CancelToken) -> Option<str> {
-        // Providers can reuse a tool id, even while another subagent is asking.
+        // Providers can reuse a tool id, and a late answer must not go to the next question.
         let key = state.with_mutex { mut s =>
             s.next_ask += 1
             let key = "${s.next_ask}:$id"
@@ -119,31 +124,36 @@ pub fn drive(commands: std.sync.Channel<Command>, move s: Setup)
     if !s.session.path.is_empty() { Desk.open(s.session.path) }
     // What arrived during a turn and has to wait for its end.
     let later = std.VecDeque.new<Command>()
+    // A loop's next round, once this one has nothing left at work.
+    let round: Option<Command> = .None
     loop {
-        let next = later.pop_front() ?? await_command(commands) ?? return
+        let next = later.pop_front() ?? due(mut round) ?? await_command(commands) ?? return
         match next {
             .Quit => return
-            .New => s.start_over()
+            .New => {
+                s.start_over()
+                round = .None
+            }
             .SetModel { provider, id, effort } => s.set_model(provider, id, effort)
             .SetContext(limit) => set_context(s.home, limit)
-            .Prompt(text) => {
-                let _ = s.turn(commands, s.prompt(text), mut later)
-            }
+            .Prompt(text) => if !s.turn(commands, s.prompt(text), mut later) { round = .None }
             .Loop(text) => {
                 s.start_over()
-                // Queue the next round behind any model changes, but never behind a stop.
-                if !s.turn(commands, s.prompt(text), mut later) { continue }
-                for i in 0..later.len() {
-                    if !(later.get(i) is .Some(.SetModel { .. })) { break }
-                } else {
-                    // Each round counts as a new prompt, or a long loop would run out of messages to other agents.
-                    note_prompt(next)
-                    later.push_back(move next)
-                }
+                // Each round counts as a new prompt, or a long loop would run out of messages to other agents.
+                note_prompt(next)
+                round = if s.turn(commands, s.prompt(text), mut later) { .Some(move next) } else { .None }
+                if round.is_some() && omb.tools.Jobs.busy() { Display.show(.Notice("The next round starts when the work in the background has ended.")) }
             }
-            .Stop | .Answer { .. } | .EndLoop | .TurnDone => {}
+            .Stop => if round.take().is_some() { Display.show(.Notice("Loop stopped.")) }
+            .EndLoop => round = .None
+            .Answer { .. } | .TurnDone => {}
         }
     }
+}
+
+/// The next round would stop the subagents and slow commands of this one, so their reports come first.
+priv fn due(mut round: Option<Command>) -> Option<Command> needs { omb.tools.Jobs } {
+    if omb.tools.Jobs.busy() { .None } else { round.take() }
 }
 
 /// Messages from other agents, which the user gets to see too.
@@ -248,7 +258,7 @@ priv fn Setup.record_model(s: Setup) needs { Link, std.sys.Fs } fails { std.sys.
 /// Runs one turn, plus another for anything typed as it ended. True when it finished by itself.
 priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: omb.llm.Message, mut later: std.VecDeque<Command>) -> bool
     needs {
-        omb.llm.Llm, Tools, Link, Desk, Display, omb.tools.Agents, std.tasks.Tasks,
+        omb.llm.Llm, Tools, Link, Desk, Display, omb.tools.Jobs, omb.tools.Agents, std.tasks.Tasks,
         std.sys.Fs, std.sys.Clock, std.sys.Random
     } {
     try {
@@ -318,14 +328,17 @@ priv fn save_waiting(mut history: Vec<omb.llm.Message>) needs { Desk, Link, Disp
 
 /// Handles what the user does while a turn runs, until it ends.
 priv fn Setup.listen(s: Setup, commands: std.sync.Channel<Command>, source: std.tasks.CancelSource) -> Vec<Command>
-    needs { Desk, Link, Display, omb.tools.Agents, std.sys.Fs } {
+    needs { Desk, Link, Display, omb.tools.Jobs, omb.tools.Agents, std.sys.Fs } {
     let later: Vec<Command> = []
     loop {
-        let c = commands.recv() catch {
-            std.sync.ChannelClosed { .. } => {
-                source.cancel()
-                return later
-            }
+        let next = commands.recv_timeout(1_000_000_000)
+        if next is .Err(.Timeout) {
+            if omb.tools.Agents.has_mail() { omb.tools.Jobs.nudge() }
+            continue
+        }
+        let .Ok(c) = move next else {
+            source.cancel()
+            return later
         }
         note_prompt(c)
         match c {

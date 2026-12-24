@@ -327,6 +327,27 @@ test "only a saved summary releases completed tool output, diffs and their wrapp
     assert r.a.entries[0].rows() == 1
 }
 
+test "a subagent's row and the status go on after its call and the turn, until its report" {
+    let r = rig(80, 24)
+    r.say(.TurnStarted)
+    r.say(.ToolStarted { id: "1", name: "task", arg: "count files" })
+    r.say(.ToolProgress { id: "1", text: "read a.txt\n" })
+    r.draw()
+    assert !r.t.contains("1 subagent")
+    r.say(.ToolGoesOn("1"))
+    r.say(.TurnEnded(omb.llm.Usage {}))
+    r.draw()
+    assert r.t.contains("task  count files  read a.txt") && r.t.contains("1 subagent") && r.a.title.contains("working")
+    r.say(.ToolProgress { id: "1", text: "read b.txt\n" })
+    r.draw()
+    assert r.t.contains("task  count files  read b.txt")
+    r.key(terminal.KEY_ESCAPE, 0)
+    assert r.sent().is_empty() && r.t.contains("Subagents in the background go on")
+    r.say(.ToolFinished { id: "1", text: "2 files", diff: "", is_error: false })
+    r.draw()
+    assert r.t.contains("task  count files  2 files") && !r.t.contains("1 subagent") && !r.a.title.contains("working")
+}
+
 test "a tool row marks broken arguments without echoing them" {
     let r = rig(80, 24)
     r.say(.ToolStarted { id: "1", name: "bash", arg: omb.agent.main_argument(r#"{"command":"partial"#) })
