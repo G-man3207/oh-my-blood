@@ -16,6 +16,17 @@ test "every hunk counts lines in the file as read, in any order" {
     }
 }
 
+test "parsing a large PUT does not allocate a string per row" {
+    let rows = "+x\n".repeat(65_536)
+    let input = "[a#1234]\nPUT >$:\n${rows}\n+last\r\n+終"
+    let before = std.perf.heap_bytes()
+    let sections = parse_patch(input)?
+    let allocated = std.perf.heap_bytes() - before
+    assert sections[0].hunks[0].body == "${"x\n".repeat(65_536)}\nlast\r\n終\n"
+    // Even including the body, less than one 16-byte view per three-byte row.
+    assert allocated < 4 * input.len()
+}
+
 test "a cut can move the last line to the top without indexing every line" {
     let blanks = "\n".repeat(65_536)
     let text = "\u{feff}head\r\n${blanks}tail\r\n"
