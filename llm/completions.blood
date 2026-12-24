@@ -70,7 +70,7 @@ priv fn push_user_chat(mut b: std.bytes.Bytes, m: Model, msg: Message, empty: u6
         if b.len() > none { b.push_byte(',') }
         if p is .Image { mime, data } && m.images {
             b.push_str(r#"{"type":"image_url","image_url":{"url":"#)
-            std.json.push_str(mut b, "data:$mime;base64,$data")
+            push_image_url(mut b, mime, data)
             b.push_str("}}")
         } else {
             b.push_str(r#"{"type":"text""#)
