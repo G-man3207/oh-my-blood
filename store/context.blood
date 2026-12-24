@@ -173,10 +173,10 @@ priv fn Doc.field(d: Doc, key: str) -> str {
         }
     }
     if value.len() < 2 { return value }
+    let quote = value.byte(0)
+    if quote != '"' && quote != '\'' { return value }
+    if value.byte(value.len() - 1) != quote { return value }
     let inner = value[1..value.len() - 1].clone()
-    if value.starts_with("\"") && value.ends_with("\"") {
-        return std.json.decode<str>(value) catch { std.json.Bad { .. } => inner }
-    }
-    if value.starts_with("'") && value.ends_with("'") { return inner.replace("''", "'").clone() }
-    value
+    if quote == '\'' { return inner.replace("''", "'") }
+    std.json.decode<str>(value) ?? inner
 }
