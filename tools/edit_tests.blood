@@ -28,6 +28,19 @@ test "a cut can move the last line to the top without indexing every line" {
     assert allocated < 8 * blanks.len()
 }
 
+test "cutting and pasting a block does not allocate a string per line" {
+    let rows = "x\r\n".repeat(65_536)
+    let text = "\u{feff}head\n${rows}tail\r"
+    let hunks: Vec<Hunk> = [parse_hunk("CUT 2.=65538 @block", 1)?, parse_hunk("PUT <1 @block", 2)?]
+    let clip = Clipboard { named: Map.new() }
+    let before = std.perf.heap_bytes()
+    let edited = apply_hunks(text, hunks, mut clip)?
+    let allocated = std.perf.heap_bytes() - before
+    assert edited == "\u{feff}${"x\n".repeat(65_536)}tail\nhead"
+    // Including the output, less than one 24-byte string per three-byte row.
+    assert allocated < 8 * rows.len()
+}
+
 test "a stale tag changes nothing and shows the current lines" {
     provide { std.sys.MemFs } {
         let snaps = Snapshots.new()
@@ -122,6 +135,8 @@ test "line endings, a BOM and a missing final newline survive" {
         put_file("/w/empty", "")?
         assert !edit_with(mut snaps, "[empty#${tag_of(mut snaps, "empty")}]\nPUT <1:\n+x").is_error
         assert std.sys.Fs.read_text("/w/empty")? == "x\n"
+        assert !edit_with(mut snaps, "[empty#${tag_of(mut snaps, "empty")}]\nPUT >$:\n+").is_error
+        assert std.sys.Fs.read_text("/w/empty")? == "x\n\n"
     }
 }
 
