@@ -70,7 +70,7 @@ fn Setup.play(first: Setup, lines: Vec<Command>) -> Vec<Event>
     let commands = std.sync.Channel.new<Command>(16)
     let seen: Vec<Event> = []
     scope {
-        let agent = fork { drive(commands, first) }
+        let agent = fork { drive(commands, first.clone()) }
         for line in lines {
             let _ = commands.send(line.clone())
             if line is .New | .SetContext { .. } | .SetModel { .. } { continue }
@@ -111,7 +111,7 @@ priv fn session_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
 test "a session is saved as it goes and loads back the same" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
-        Script(["one", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+        Script(["one", "two", "three"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let _ = play([say("first"), say("/p:fix the bug")])
         assert Asked.previous_replies() == [0, 1]
@@ -119,6 +119,29 @@ test "a session is saved as it goes and loads back the same" {
         let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
         assert [m.text() for m in s.messages] == ["first", "one", "Fix the bug now", "two"]
         assert s.usage.input == 5
+
+        let resumed = Setup { session: move s, ..setup() }
+        let _ = resumed.play([say("more")])
+        assert [m.text() for m in Asked.requests()[2]] == ["first", "one", "Fix the bug now", "two", "more"]
+    }
+}
+
+test "the driver starts without copying a resumed session's image" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script([]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        let s = setup()
+        s.session = omb.store.create_session(s.home, s.cwd)?
+        let image = omb.llm.Part.Image { mime: "image/png", data: "aW1n".repeat(1_000_000) }
+        s.session.messages = [omb.llm.Message { role: .User, parts: [image] }]
+        let commands = std.sync.Channel.new<Command>(1)
+        defer commands.release()
+        let _ = commands.send(.Quit)
+        let before = std.perf.heap_bytes()
+        drive(commands, move s)
+        let allocated = std.perf.heap_bytes() - before
+        assert allocated < 4_000_000
     }
 }
 

@@ -222,8 +222,15 @@ fn run_session(move r: Ready) -> u8
         let over = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move over)
         let app = omb.ui.App.new(move start, setup.session.messages)
+        // A fork can borrow setup but can't move it directly into the driver.
+        let handoff = std.sync.Mutex.new(Option.Some(move setup))
+        defer { let _ = handoff.into_inner() }
         scope {
-            let agent = fork { omb.agent.drive(commands, setup) }
+            let agent = fork {
+                if handoff.with({ mut slot => slot.take() }) is .Some(s) {
+                    omb.agent.drive(commands, move s)
+                }
+            }
             let jobs = fork { omb.tools.Jobs.tend(over.token()) }
             let updates = fork { tell_about_updates(update, home, program, over.token()) }
             let sink = commands.sink()
