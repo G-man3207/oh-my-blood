@@ -19,7 +19,7 @@ pub struct Snapshots {
     priv files: Map<str, Snapshot>
     /// Shared across paths so removing or moving a file never resets its sequence.
     priv generation: u64 = 0
-    priv registers: Map<str, Vec<str>>
+    priv registers: Map<str, str>
 }
 
 pub fn Snapshots.new() -> Snapshots { Snapshots { files: Map.new(), registers: Map.new() } }

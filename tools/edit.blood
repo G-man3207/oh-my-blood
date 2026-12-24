@@ -37,7 +37,7 @@ priv struct Hunk {
     gone: u64
     /// Empty for the unnamed register.
     register: str
-    rows: Vec<str> = []
+    body: str = ""
 }
 
 priv struct Section {
@@ -51,8 +51,8 @@ priv struct Section {
 }
 
 priv struct Clipboard {
-    named: Map<str, Vec<str>>
-    unnamed: Vec<str> = []
+    named: Map<str, str>
+    unnamed: str = ""
     /// Unnamed cuts that nothing pasted yet.
     waiting: u64 = 0
 }
@@ -177,13 +177,13 @@ priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fai
         starts[i] = pos
         line = at
     }
-    let bodies: Vec<Vec<str>> = []
+    let bodies: Vec<str> = []
     for i in 0..hunks.len() {
         let h = hunks[i]
         if h.at != AT_END && h.at + h.gone > total {
             fail bad_row(h.row, "it reaches past the end of the file, which has $total lines.")
         }
-        bodies.push(hunk_rows(h, text, starts[i], mut clip)?)
+        bodies.push(hunk_body(h, text, starts[i], mut clip)?)
     }
     let eol = if text[..diff.advance_lines(text, first, 1)].ends_with("\r\n") { "\r\n" } else { "\n" }
     let out = text[..first].clone()
@@ -194,9 +194,12 @@ priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fai
         let at = starts[i]
         if at < done { fail bad_row(h.row, "it touches lines that line $last_row of the input already changes.") }
         out.push(text[done..at])
-        for row in bodies[i] {
-            if out.len() > first && !out.ends_with("\n") { out.push(eol) }
-            out.push(row)
+        let body = bodies[i]
+        if !body.is_empty() && out.len() > first && !out.ends_with("\n") { out.push(eol) }
+        out.reserve(body.len())
+        let offset: u64 = 0
+        while offset < body.len() {
+            out.push(next_line(body, mut offset))
             out.push(eol)
         }
         done = diff.advance_lines(text, at, h.gone)
@@ -210,22 +213,20 @@ priv fn apply_hunks(text: str, hunks: Vec<Hunk>, mut clip: Clipboard) -> str fai
     out
 }
 
-/// The lines a hunk puts in place, reading or filling its register.
-priv fn hunk_rows(h: Hunk, text: str, start: u64, mut clip: Clipboard) -> Vec<str> fails { FileError } {
+/// Keep cuts as one block. Only split lines when writing them with the destination's line ending.
+priv fn hunk_body(h: Hunk, text: str, start: u64, mut clip: Clipboard) -> str fails { FileError } {
     let register = h.register
     match h.op {
-        .Put => h.rows.clone()
+        .Put => h.body.clone()
         .Cut => {
-            let lines: Vec<str> = []
-            let at = start
-            for _ in 0..h.gone { lines.push(next_line(text, mut at).to_owned()) }
+            let lines = text[start..diff.advance_lines(text, start, h.gone)].clone()
             if register.is_empty() {
                 clip.unnamed = lines
                 clip.waiting += 1
             } else {
                 clip.named.insert(register.clone(), lines)
             }
-            []
+            ""
         }
         .Paste => {
             if !register.is_empty() {
@@ -249,15 +250,15 @@ priv fn parse_patch(input: str) -> Vec<Section> fails { FileError } {
     // Blank rows count only when a body goes on after them.
     let blanks: u64 = 0
     let in_body = false
-    for full in input.split("\n") {
+    for line in input.split("\n") {
         row += 1
-        let line = if full.ends_with("\r") { full[..full.len() - 1] } else { full }
         if line.starts_with("+") {
             if !in_body { fail bad_row(row, "a `+` row needs a `PUT ...:` line above it.") }
             let s = sections.len() - 1
             let h = sections[s].hunks.len() - 1
-            for _ in 0..blanks { sections[s].hunks[h].rows.push("") }
-            sections[s].hunks[h].rows.push(line[1..].clone())
+            for _ in 0..blanks { sections[s].hunks[h].body.push("\n") }
+            sections[s].hunks[h].body.push(line[1..])
+            sections[s].hunks[h].body.push("\n")
             blanks = 0
             continue
         }
@@ -291,7 +292,7 @@ priv fn parse_patch(input: str) -> Vec<Section> fails { FileError } {
     for s in sections {
         if s.hunks.is_empty() && !s.remove && s.dest.is_empty() { fail bad_row(s.row, "${s.path} has no operations.") }
         for h in s.hunks {
-            if h.op is .Put && h.rows.is_empty() {
+            if h.op is .Put && h.body.is_empty() {
                 fail bad_row(h.row, "this PUT has no `+` rows below it. Delete lines with `CUT N.=M`.")
             }
         }
