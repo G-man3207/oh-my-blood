@@ -184,20 +184,10 @@ priv fn tool_answers(messages: Vec<Message>, from: u64) -> Vec<ToolAnswer> {
     answers
 }
 
-/// The MCP server's tool list. The size limit is the highest Claude Code allows: omb cuts long
-/// output itself.
 priv fn mcp_tools(tools: Vec<ToolSpec>) -> str {
     let b = std.bytes.Bytes.new()
-    b.push_str("{\"tools\":[")
-    for i in 0..tools.len() {
-        let t: view ToolSpec = tools[i]
-        if i > 0 { b.push_byte(',') }
-        b.push_str("{\"inputSchema\":")
-        b.push_str(t.schema)
-        push_field(mut b, "name", t.name)
-        push_field(mut b, "description", t.description)
-        b.push_str(r#","_meta":{"anthropic/maxResultSizeChars":500000}}"#)
-    }
-    b.push_str("]}")
+    b.push_byte('{')
+    push_tools(mut b, tools, .ClaudeAgent, false)
+    b.push_byte('}')
     std.bytes.Bytes.into_str_lossy(move b)
 }

@@ -141,6 +141,32 @@ priv fn push_field(mut b: std.bytes.Bytes, key: str, value: str) {
     std.json.push_str(mut b, value)
 }
 
+/// A tool list is the whole MCP result, but an optional field in an HTTP request.
+priv fn push_tools(mut b: std.bytes.Bytes, tools: Vec<ToolSpec>, api: Api, cache_last: bool) {
+    if api != .ClaudeAgent {
+        if tools.is_empty() { return }
+        b.push_byte(',')
+    }
+    let (begin, end) = match api {
+        .Anthropic => (r#"{"input_schema":"#, "}")
+        .Responses => (r#"{"type":"function","strict":false,"parameters":"#, "}")
+        .Completions => (r#"{"type":"function","function":{"parameters":"#, "}}")
+        // Use the highest limit Claude Code allows: omb cuts long output itself.
+        .ClaudeAgent => (r#"{"inputSchema":"#, r#","_meta":{"anthropic/maxResultSizeChars":500000}}"#)
+    }
+    b.push_str("\"tools\":[")
+    for i in 0..tools.len() {
+        let t: view ToolSpec = tools[i]
+        if i > 0 { b.push_byte(',') }
+        b.push_str(begin)
+        b.push_str(t.schema)
+        push_field(mut b, "name", t.name)
+        push_field(mut b, "description", t.description)
+        b.push_str(if cache_last && i + 1 == tools.len() { CACHE_MARK } else { end })
+    }
+    b.push_byte(']')
+}
+
 priv fn push_image_url(mut b: std.bytes.Bytes, mime: str, data: str) {
     // Images from a saved session may need JSON escaping even though base64 never does.
     if std.json.find_escape(mime, 0) < mime.len() || std.json.find_escape(data, 0) < data.len() {

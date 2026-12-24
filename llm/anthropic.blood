@@ -39,20 +39,8 @@ pub fn anthropic_body(req: Request) -> str {
     b.push_u64(m.max_tokens)
     push_field(mut b, "model", m.id)
     push_claude_thinking(mut b, m, req.effort)
-    if req.tools.len() > 0 {
-        b.push_str(",\"tools\":[")
-        for i in 0..req.tools.len() {
-            let t: view ToolSpec = req.tools[i]
-            if i > 0 { b.push_byte(',') }
-            b.push_str(r#"{"input_schema":"#)
-            b.push_str(t.schema)
-            push_field(mut b, "name", t.name)
-            push_field(mut b, "description", t.description)
-            // The system prompt's mark below also covers the tools before it.
-            if i + 1 == req.tools.len() && req.system.is_empty() { b.push_str(CACHE_MARK) } else { b.push_byte('}') }
-        }
-        b.push_byte(']')
-    }
+    // The system prompt's mark below also covers the tools before it.
+    push_tools(mut b, req.tools, .Anthropic, req.system.is_empty())
     if !req.system.is_empty() {
         b.push_str(r#","system":[{"type":"text""#)
         push_field(mut b, "text", req.system)

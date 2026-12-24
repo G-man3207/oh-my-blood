@@ -13,19 +13,7 @@ pub fn completions_body(req: Request) -> str {
         b.push_u64(m.max_tokens)
     }
     if effort_for(m, req.effort) is .Some(e) { push_field(mut b, "reasoning_effort", effort_name(e)) }
-    if req.tools.len() > 0 {
-        b.push_str(",\"tools\":[")
-        for i in 0..req.tools.len() {
-            let t: view ToolSpec = req.tools[i]
-            if i > 0 { b.push_byte(',') }
-            b.push_str(r#"{"type":"function","function":{"parameters":"#)
-            b.push_str(t.schema)
-            push_field(mut b, "name", t.name)
-            push_field(mut b, "description", t.description)
-            b.push_str("}}")
-        }
-        b.push_byte(']')
-    }
+    push_tools(mut b, req.tools, .Completions, false)
     b.push_str(",\"messages\":[")
     let empty = b.len()
     if !req.system.is_empty() {

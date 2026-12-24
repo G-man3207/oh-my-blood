@@ -54,6 +54,41 @@ priv fn body_field(body: str, key: str) -> str fails { std.json.Bad, std.Malform
     std.bytes.to_str(c.field(key)?.raw()?)?
 }
 
+test "Responses and Completions wrap tool definitions differently" {
+    let m = test_model("local", .Responses, "m", [])
+    let req = next_turn(m, Reply { parts: [], usage: Usage {}, stop: .End })
+    req.tools[0].description = "Run \"ls\"\nnow"
+    assert body_field(responses_body(req), "tools")? == r#"[{"type":"function","strict":false,"parameters":{"type":"object"},"name":"bash","description":"Run \"ls\"\nnow"}]"#
+    req.model.api = .Completions
+    assert body_field(completions_body(req), "tools")? == r#"[{"type":"function","function":{"parameters":{"type":"object"},"name":"bash","description":"Run \"ls\"\nnow"}}]"#
+}
+
+test "Claude Code tool definitions keep the result size limit" {
+    let tools: Vec<ToolSpec> = [ToolSpec { name: "read", description: "Read a file", schema: "{}" }]
+    assert mcp_tools(tools) == r#"{"tools":[{"inputSchema":{},"name":"read","description":"Read a file","_meta":{"anthropic/maxResultSizeChars":500000}}]}"#
+    assert mcp_tools([]) == r#"{"tools":[]}"#
+}
+
+test "Anthropic caches only the last tool definition without a system prompt" {
+    let m = test_model("anthropic", .Anthropic, "m", [])
+    let req = next_turn(m, Reply { parts: [], usage: Usage {}, stop: .End })
+    req.system = ""
+    req.tools.push(ToolSpec { name: "read", description: "Read a file", schema: "{}" })
+    let tools = std.json.Cursor.new(anthropic_body(req)).field("tools")?
+    assert tools.index(0)?.opt_field("cache_control")? is .None
+    assert tools.index(1)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+}
+
+test "HTTP requests omit empty tool definitions" {
+    for api in [Api.Anthropic, Api.Responses, Api.Completions] {
+        let req = next_turn(test_model("local", api, "m", []), Reply { parts: [], usage: Usage {}, stop: .End })
+        req.tools = []
+        let call = http_request(req, omb.auth.Cred { token: "" })?
+        let .Json(body) = call.body else { fail std.NotFound {} }
+        assert std.json.Cursor.new(body).opt_field("tools")? is .None
+    }
+}
+
 test "malformed stream events fail at the bad byte, not at the end of the reply" {
     let data = "{\"type\":"
     for api in [Api.Anthropic, Api.Responses, Api.Completions] {
