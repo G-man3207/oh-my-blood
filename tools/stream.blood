@@ -131,17 +131,16 @@ priv fn plain(bytes: [u8]) -> str {
     ansi.strip_into(bytes, mut pending, .All, mut stripped)
     let text = std.bytes.Bytes.into_str_lossy(move stripped)
     if !text.contains("\r") { return text }
-    let lines: Vec<str> = []
-    for part in text.replace("\r\n", "\n").split("\n") {
-        let end = part.len()
-        while end > 0 && part.byte(end - 1) == '\r' { end -= 1 }
-        let from: u64 = match std.bytes.rfind_byte(part[..end], '\r') {
-            .Some(at) => at + 1
-            .None => 0
-        }
-        lines.push(part[from..end].clone())
+    let out = std.text.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let line: view str = next_line(text, mut at)
+        let end = line.rskip_bytes(line.len()) { b => b == '\r' }
+        let from = match std.bytes.rfind_byte(line[..end], '\r') { .Some(i) => i + 1, .None => 0 }
+        out.push(line[from..end])
+        if text.byte(at - 1) == '\n' { out.push("\n") }
     }
-    std.text.join(lines, "\n")
+    out
 }
 
 /// Moves what has already arrived on one of `io`'s pipes into `into`. False when nothing had.

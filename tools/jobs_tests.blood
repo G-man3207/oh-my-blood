@@ -161,6 +161,17 @@ test "the live buffer keeps escape state when a C1 control splits or a long payl
 
 test "a line redrawn with carriage returns keeps its last state" {
     assert plain("\n10%\r50%\r100%\r\ndone\r\n90%\r") == "\n100%\ndone\n90%"
+    assert plain("\r\nold\r水\r\r\n\nlast") == "\n水\n\nlast"
+}
+
+test "cleaning CRLF output does not allocate a string per line" {
+    let text = "x\r\n".repeat(16_384)
+    let before = std.perf.heap_bytes()
+    let cleaned = plain(text)
+    let allocated = std.perf.heap_bytes() - before
+    assert cleaned == "x\n".repeat(16_384)
+    // A single Vec<str> would need 24 bytes per three-byte line.
+    assert allocated < 4 * text.len()
 }
 
 test "a background job is reported once, by wait or by drain" {
