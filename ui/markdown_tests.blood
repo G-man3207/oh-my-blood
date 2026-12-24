@@ -87,6 +87,20 @@ test "the last delta and an unterminated fence are flushed together" {
     assert e.tail.is_empty() && e.doc == whole(e.src, f)
 }
 
+test "highlighting a code block does not allocate per line" {
+    let line = "let value = 123456; // 水"
+    let code = "$line\n".repeat(1024)
+    code.push("42")
+    let doc = Doc {}
+    let before = std.perf.heap_allocs()
+    push_code(mut doc, "rust", code, "- ", "  ", Format { width: 80 })
+    let allocs = std.perf.heap_allocs() - before
+    assert doc_text(doc) == "- $line\n${"  $line\n".repeat(1023)}  42\n"
+    assert doc.runs[1].ink.attrs == ui.tokens.ATTR_BOLD
+    assert doc.runs[doc.runs.len() - 1].ink.hue is .Literal
+    assert allocs < doc.rows.len()
+}
+
 priv fn stream_code(lines: u64) -> u64 needs { std.r#test.Asserts } {
     let f = Format { width: 80 }
     let e = Entry { kind: .Reply, done: false, src: "```rust\n" }
