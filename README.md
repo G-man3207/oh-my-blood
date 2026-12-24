@@ -241,7 +241,9 @@ For Grok, set `model` to `xai/grok-4.7` for an API key or `xai-oauth/grok-4.7` f
 
 omb checks the last usage the provider reported before sending the next prompt or tool results. The limit triggers a summary, not a hard cap. If the conversation no longer fits, for example after switching to a smaller model, omb summarizes it in pieces. Each image goes with the piece that contains its placeholder. If the provider refuses a request for its size, omb summarizes and tries once more.
 
-`update` is what to do about new versions: `Notify` tells you, `Auto` installs them in the background for the next start, and `Off` never looks. omb asks GitHub at most once a day.
+`update` defaults to `Notify`: omb tells you when a new version is available but doesn't install it. It checks GitHub at startup, at most once a day. If the check fails, omb tries again at the next start.
+
+Set `"update": "Off"` to disable the startup check or `"update": "Auto"` to install updates in the background for the next start.
 
 `omb update` and automatic updates check the installer before running it. To do the same on a first install, download `install.sh` from the URL in [update.blood](update.blood) and compare its SHA-256 with the one listed there before running it.
 

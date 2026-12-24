@@ -48,6 +48,18 @@ test "the README settings example loads with the custom model's name, efforts an
     }
 }
 
+test "the README gives the default update mode and shows how to turn off startup checks" {
+    let readme = provide { std.sys.Host } { std.sys.Fs.read_text("README.md")? }
+    provide { std.sys.MemFs } {
+        assert load_settings("/home")?.update is .Notify
+        assert readme.contains("`update` defaults to `Notify`")
+        let off = r#""update": "Off""#
+        assert readme.contains("`$off`")
+        put("/home/.omb/settings.json", "{$off}")?
+        assert load_settings("/home")?.update is .Off
+    }
+}
+
 test "one context limit applies to every window and changing units replaces the old setting" {
     provide { std.sys.MemFs } {
         put("/home/.omb/settings.json", CUSTOM)?
