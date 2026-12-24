@@ -134,7 +134,7 @@ export default function Page() {
 						</li>
 					))}
 				</ul>
-				<p className="soft">
+				<p>
 					medians of up to {runs} runs, same machine, same fake model server. <Out href={`${REPO}/tree/main/bench`}>run it yourself</Out>
 				</p>
 			</Section>
@@ -171,7 +171,7 @@ export default function Page() {
 				</ul>
 			</Section>
 
-			<footer className="soft">
+			<footer>
 				free and open source, MIT licensed. started as a fork of <a href="https://github.com/can1357/oh-my-pi">oh-my-pi</a>. an
 				independent project, not made by the Blood team.
 			</footer>
