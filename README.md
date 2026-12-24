@@ -204,7 +204,9 @@ blood build omb.main -o ./omb
 
 Run `npx husky@9.1.7` once per clone from the repository root. Husky runs `blood check` and `blood lint` before each commit, then tests and builds omb before each push.
 
-For a cross-platform build, choose **Actions → build → Run workflow** on GitHub. Each platform runs `blood check`, `blood lint` and `blood test` before building. Pushing a `v*` tag also runs the build. GitHub publishes a release only if the tag without its leading `v` matches both the version in `package.blood` and the one printed by `omb --version`. Manual runs never publish.
+On every branch push, including `main`, the `build` workflow runs `blood check`, `blood lint` and `blood test` on Linux x86-64.
+
+For a cross-platform build, choose **Actions → build → Run workflow** on GitHub or push a `v*` tag. Both run the same checks before building for Linux x86-64, Linux arm64 and macOS arm64. Repository policy allows only the owner to trigger these runs. Only a tag push can publish a release, and the tag without its leading `v` must match both the version in `package.blood` and the one printed by `omb --version`.
 
 To check the website locally, use Node.js 26 and run `cd site && npm ci && npm run build && node --test`. The `site` workflow checks the exported page, icon and preview image, link underlines and contrast, and the benchmark chart's labels, bar contrast and legend colors. It runs on branch pushes that change `site/`, `README.md`, `bench/results.json` or the workflow itself.
 
