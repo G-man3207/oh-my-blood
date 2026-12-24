@@ -133,7 +133,7 @@ priv fn push_blocks(mut d: Doc, batch: md.Batch, mut inlines: md.Inlines, hue: H
             }
             .Rule => {
                 let (lead, _) = w.open(mut d)
-                d.put("$lead───", Ink { hue: .Faint })
+                d.put(if f.ascii { "$lead---" } else { "$lead───" }, Ink { hue: .Faint })
                 d.end_row()
             }
             .Code { info, text } => {

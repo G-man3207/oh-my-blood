@@ -14,9 +14,12 @@ pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
     if rt.theme.depth != depth { rt.theme = tui.Theme.from_ground(rt.mode, depth, rt.ground) }
     a.palette = Palette { light: rt.mode is .Light, depth }
     a.fades = a.start.motion && depth is .Truecolor
-    // A terminal with 16 colours is most likely the Linux console, whose font has no Braille.
-    a.ascii = rt.caps.glyphs is .Ascii || rt.caps.color is .C16
-    a.format = Format { width: std.num.clamp(cols.saturating_sub(4), 1, MEASURE), method: rt.caps.width_method }
+    a.format = Format {
+        width: std.num.clamp(cols.saturating_sub(4), 1, MEASURE)
+        method: rt.caps.width_method
+        // NO_COLOR can hide a 16-color console whose font lacks Braille.
+        ascii: rt.caps.glyphs is .Ascii || rt.caps.color is .C16 | .Mono
+    }
 
     a.box = a.composer.wrapped(cols.saturating_sub(3), a.format.method)
     a.box_rows = std.num.clamp(a.box.rows, 1, std.num.max(rows / 3, 1))
@@ -26,8 +29,9 @@ pub fn App.prepare(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
     a.view_rows = rows.saturating_sub(1 + a.box_rows + a.menu_rows + gaps)
     a.fit_transcript(0)
 
-    let state = if a.asking() { "omb · question" } else if a.since is .Some(_) { "omb · working" } else { "omb" }
-    let title = "$state · ${a.start.folder}"
+    let sep = if a.format.ascii { "-" } else { "·" }
+    let state = if a.asking() { "omb $sep question" } else if a.since is .Some(_) { "omb $sep working" } else { "omb" }
+    let title = "$state $sep ${a.start.folder}"
     if title != a.title {
         rt.set_title(title)
         a.title = title
@@ -79,7 +83,12 @@ pub fn App.frame(mut a: App, mut rt: tui.Runtime<Msg>, now: u64) {
     a.dirty = false
 }
 
-priv const ROW: tui.TextOptions = tui.TextOptions { width: .Fill, height: .Fixed { cells: 1 } }
+// On narrow screens the default cut inserts a Unicode ellipsis. Keep just the first wrapped row instead.
+priv fn App.row(a: App, width: tui.Sizing = .Fill) -> tui.TextOptions {
+    tui.TextOptions { width, height: .Fixed { cells: 1 }, wrap: a.format.ascii }
+}
+
+priv fn App.marker(a: App) -> str { if a.format.ascii { "> " } else { "› " } }
 
 pub fn App.draw(a: App, mut v: tui.View<Msg>) {
     v.col(tui.Box.fill()) { mut v =>
@@ -105,8 +114,8 @@ priv fn blank(mut v: tui.View<Msg>) { v.spacer(.Fill, tui.Sizing.fixed(1)) }
 priv fn App.ink(a: App, hue: Hue) -> tui.Style { a.palette.style(Ink { hue }, 255) }
 
 priv fn App.draw_intro(a: App, mut v: tui.View<Msg>) {
-    v.rich(ROW) { mut v => v.span("  oh my blood", a.palette.style(Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }, 255)) }
-    v.rich(ROW) { mut v => v.span("  / commands   esc stop   ctrl-o expand   ctrl-c twice to quit", a.ink(.Faint)) }
+    v.rich(a.row()) { mut v => v.span("  oh my blood", a.palette.style(Ink { hue: .Text, attrs: ui.tokens.ATTR_BOLD }, 255)) }
+    v.rich(a.row()) { mut v => v.span("  / commands   esc stop   ctrl-o expand   ctrl-c twice to quit", a.ink(.Faint)) }
 }
 
 priv fn App.draw_transcript(a: App, mut v: tui.View<Msg>) {
@@ -126,11 +135,11 @@ priv fn App.draw_transcript(a: App, mut v: tui.View<Msg>) {
 }
 
 priv fn App.draw_row(a: App, mut v: tui.View<Msg>, i: u64, row: u64) {
-    let g = v.open_rich(ROW)
+    let g = v.open_rich(a.row())
     let e = a.entries[i]
     let d = e.doc
     if row == 0 && e.kind is .User {
-        v.span("› ", a.ink(.Red))
+        v.span(a.marker(), a.ink(.Red))
     } else if row == 0 && (e.kind is .Failure || e.failed) {
         v.span("! ", a.ink(.Red))
     } else { v.span("  ") }
@@ -195,10 +204,11 @@ priv fn App.draw_menu(a: App, mut v: tui.View<Msg>) {
     let wide: u64 = 0
     for c in a.choices { wide = std.num.max(wide, ui.tokens.str_width_with(c.label, a.format.method)) }
     for i in first..std.num.min(first + a.menu_rows, a.choices.len()) {
-        let g = v.open_rich(ROW)
+        let g = v.open_rich(a.row())
         let selected = i == a.selected
-        let marker = if !selected { " " } else if a.ascii { ">" } else { "›" }
-        v.span("$marker ${a.choices[i].label}", a.ink(if selected { .Red } else { .Soft }))
+        let ink = a.ink(if selected { .Red } else { .Soft })
+        v.span(if selected { a.marker() } else { "  " }, ink)
+        v.span(a.format.fit(a.choices[i].label, v.cols.to_u64().saturating_sub(2), .Right), ink)
         if !a.choices[i].note.is_empty() {
             v.span(" ".repeat(wide + 3 - ui.tokens.str_width_with(a.choices[i].label, a.format.method)))
             v.span(a.choices[i].note, a.ink(.Faint))
@@ -210,7 +220,7 @@ priv fn App.draw_menu(a: App, mut v: tui.View<Msg>) {
 priv fn App.draw_composer(a: App, mut v: tui.View<Msg>) {
     let height = tui.Sizing.fixed(a.box_rows.to_u16())
     let row = v.open_row(tui.Box { width: .Fill, height })
-    v.text("› ", tui.TextOptions { width: tui.Sizing.fixed(2), ..a.ink(.Red).to_text() })
+    v.text(a.marker(), tui.TextOptions { width: tui.Sizing.fixed(2), ..a.ink(.Red).to_text() })
     let empty = a.composer.input.is_empty()
     let hint = if a.asking() { "type an answer" } else if a.picking is .Model { "filter models" } else if a.picking is .Effort { .. } { "choose an effort" } else { "type /help for keys" }
     v.input_box("prompt", if empty { hint } else { a.box.text }, tui.InputOptions {
@@ -241,7 +251,7 @@ priv fn App.draw_status(a: App, mut v: tui.View<Msg>) {
     while first + 1 < parts.len() && parts_width(parts[first..], a.format.method) > room { first += 1 }
 
     let row = v.open_row(tui.Box { width: .Fill, height: tui.Sizing.fixed(1) })
-    let left = v.open_rich(ROW)
+    let left = v.open_rich(a.row())
     v.span("  ")
     for i in first..parts.len() {
         if i > first { v.span("  ") }
@@ -249,7 +259,7 @@ priv fn App.draw_status(a: App, mut v: tui.View<Msg>) {
     }
     v.end_rich(move left)
     if !right.is_empty() {
-        v.rich(tui.TextOptions { height: tui.Sizing.fixed(1) }) { mut v =>
+        v.rich(a.row(.Hug)) { mut v =>
             if a.quit_until <= a.now && a.since is .Some(since) { a.draw_drop(mut v, a.now.saturating_sub(since) / MS) }
             v.span("$right  ", a.ink(.Faint))
         }
@@ -260,11 +270,11 @@ priv fn App.draw_status(a: App, mut v: tui.View<Msg>) {
 priv fn App.draw_drop(a: App, mut v: tui.View<Msg>, ms: u64) {
     let red = Ink { hue: .Red }
     if !a.start.motion {
-        v.span(if a.ascii { "* " } else { "• " }, a.palette.style(red, 255))
+        v.span(if a.format.ascii { "* " } else { "• " }, a.palette.style(red, 255))
         return
     }
     let (i, _) = drop_step(ms)
-    v.span(if a.ascii { DROP[i].1 } else { DROP[i].0 }, a.palette.style(red, DROP[i].3))
+    v.span(if a.format.ascii { DROP[i].1 } else { DROP[i].0 }, a.palette.style(red, DROP[i].3))
     v.span(" ")
 }
 

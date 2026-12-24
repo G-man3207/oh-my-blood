@@ -105,7 +105,8 @@ pub fn Entry.lay_out(mut e: Entry, all: bool, f: Format) {
         .Notice => e.plain(e.src.clone(), .Faint, f)
         .Failure => e.plain(e.src.clone(), .Red, f)
         .Tool => {
-            let diff = parse_diff(e.diff, all)
+            let dots = f.ellipsis()
+            let diff = parse_diff(e.diff, all, dots)
             e.tool_row(diff, f)
             e.diff_rows(diff, f)
             if all && !e.src.is_empty() { e.output_rows(f) }
@@ -130,10 +131,10 @@ priv fn Entry.tool_row(mut e: Entry, diff: Diff, f: Format) {
     } else {
         e.short_result(mut result, f)
     }
-    let name = ui.tokens.fit_with(e.name, f.width, .Right, f.method)
+    let name = f.fit(e.name, f.width, .Right)
     let room = f.width.saturating_sub(ui.tokens.str_width_with(name, f.method) + 2)
     let wanted = ui.tokens.str_width_with(result.text, f.method)
-    let arg = ui.tokens.fit_with(e.arg, room.saturating_sub(std.num.min(wanted, room / 2) + 2), .Middle, f.method)
+    let arg = f.fit(e.arg, room.saturating_sub(std.num.min(wanted, room / 2) + 2), .Middle)
     let faint = Ink { hue: .Faint }
     e.doc.put(name, Ink { hue: .Soft })
     let left = room
@@ -147,7 +148,7 @@ priv fn Entry.tool_row(mut e: Entry, diff: Diff, f: Format) {
         if wanted <= left {
             e.doc.append(result)
         } else {
-            e.doc.put(ui.tokens.fit_with(result.text, left, .Right, f.method), result.runs[0].ink)
+            e.doc.put(f.fit(result.text, left, .Right), result.runs[0].ink)
         }
     }
     e.doc.end_row()
@@ -173,7 +174,7 @@ priv fn Entry.short_result(e: Entry, mut result: Doc, f: Format) {
 }
 
 priv fn Doc.preview(mut d: Doc, line: str, ink: Ink, f: Format) {
-    d.put(ui.tokens.fit_with(line, f.width, .Right, f.method), ink)
+    d.put(f.fit(line, f.width, .Right), ink)
 }
 
 /// A growing word can change the break before the last row as well as that row.
@@ -202,12 +203,12 @@ priv fn Entry.diff_rows(mut e: Entry, diff: Diff, f: Format) {
         e.doc.wrap_runs(text, [run], "  ", "    ", f)
     }
     if diff.lines.len() < diff.total {
-        e.plain("  … ${diff.total - diff.lines.len()} more lines  $EXPAND", .Faint, f)
+        e.plain("  ${f.ellipsis()} ${diff.total - diff.lines.len()} more lines  $EXPAND", .Faint, f)
     }
 }
 
 /// The body of a unified diff: file headers go, and each hunk after the first starts with an ellipsis.
-priv fn parse_diff(diff: str, all: bool) -> Diff {
+priv fn parse_diff(diff: str, all: bool, dots: str) -> Diff {
     let out = Diff {}
     let in_hunk = false
     let at: u64 = 0
@@ -217,7 +218,7 @@ priv fn parse_diff(diff: str, all: bool) -> Diff {
         let line: view str = diff[start..end]
         if line.starts_with("@@") {
             if !in_hunk { in_hunk = true; continue }
-            line = "…"
+            line = dots
         } else if !in_hunk && (line.starts_with("--- ") || line.starts_with("+++ ")) { continue }
         let hue: Hue = .Faint
         if line.starts_with("+") { out.added += 1; hue = .Added }

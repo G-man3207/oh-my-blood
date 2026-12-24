@@ -24,6 +24,7 @@ pub struct Ink {
 pub struct Format {
     pub width: u64
     pub method: ui.tokens.WidthMethod = .Unicode
+    pub ascii: bool = false
 }
 
 @derive(Copy, Eq)
@@ -76,6 +77,19 @@ pub fn Doc.append(mut d: Doc, line: Doc) {
 }
 
 pub fn Format.indents(f: Format, pad: u64) -> bool { f.width > pad + 10 }
+
+pub fn Format.ellipsis(f: Format) -> str { if f.ascii { "..." } else { "…" } }
+
+pub fn Format.fit(f: Format, text: str, width: u64, cut: ui.tokens.Cut) -> str {
+    let t = ui.tokens.trim_with(text, 0, text.len(), width, cut, f.method)
+    if !t.dots { return text[..t.head].clone() }
+    // trim_with reserves one cell for the ellipsis. Three ASCII dots need two more.
+    if f.ascii {
+        if width <= 3 { return ".".repeat(width) }
+        t = ui.tokens.trim_with(text, 0, text.len(), width - 2, cut, f.method)
+    }
+    "${text[..t.head]}${f.ellipsis()}${text[t.tail..]}"
+}
 
 /// Appends `line` wrapped to the width, the first row after `lead` and the others after `rest`.
 pub fn Doc.wrap(mut d: Doc, line: Doc, lead: str, rest: str, f: Format) {

@@ -121,7 +121,6 @@ pub struct App {
     pub dirty: bool = true
     pub fades: bool = false
     pub fade_until: u64 = 0
-    pub ascii: bool = false
     pub background_known: bool = false
     pub palette: Palette = Palette {}
     pub format: Format = Format { width: 0 }
@@ -582,7 +581,7 @@ priv fn parse_limit(arg: str) -> Option<omb.store.ContextLimit> {
 priv fn App.context(mut a: App, arg: str) {
     let help = "Use /context 300k, /context 75% or /context reset."
     if !arg.is_empty() {
-        let .Some(limit) = parse_limit(arg) else { return a.notice("Enter a positive token count or 1–100%. $help") }
+        let .Some(limit) = parse_limit(arg) else { return a.notice("Enter a positive token count or 1-100%. $help") }
         a.start.compact_at = limit
         a.out.push(.SetContext(limit))
     }

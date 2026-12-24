@@ -456,6 +456,59 @@ test "the README lists every built-in slash command in the key table" {
     }
 }
 
+test "NO_COLOR keeps the same ASCII markers as a 16-color terminal" {
+    let r = rig(80, 40)
+    r.write("hello")
+    r.key(terminal.KEY_ENTER, 0)
+    r.say(.TurnStarted)
+    r.text("---\n")
+    r.say(.ToolStarted { id: "1", name: "edit", arg: "file" })
+    let diff = "@@ -1 +1 @@\n-old\n+one\n@@ -8 +8 @@\n${"+more\n".repeat(11)}"
+    r.say(.ToolFinished { id: "1", text: "ok", diff, is_error: false })
+    r.write("/mod")
+    assert r.t.contains("› hello") && r.t.contains("───") && r.t.contains("… 3 more lines")
+    assert r.t.contains("⠁ 0s")
+
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "linux")
+        for no_color in ["", "1"] {
+            std.sys.Env.Test.set("NO_COLOR", no_color)
+            r.t.rt.caps = terminal.caps_from_env()
+            assert (r.t.rt.caps.color is .Mono) == !no_color.is_empty()
+            r.draw()
+            assert r.t.contains("> hello") && r.t.contains("> model") && r.t.contains("> /mod")
+            assert r.t.contains("---") && r.t.contains("+one\n    ...\n    +more")
+            assert r.t.contains("... 3 more lines") && !r.t.contains("…")
+            assert r.t.contains("' 0s") && r.a.title == "omb - working - ~/work"
+        }
+    }
+    r.wait(230)
+    assert r.t.contains(". 0s")
+    r.a.start.motion = false
+    r.draw()
+    assert r.t.contains("* 0s")
+}
+
+test "ASCII truncation keeps user text and fits narrow rows" {
+    let r = rig(24, 20)
+    r.t.rt.caps.glyphs = .Ascii
+    r.write("/")
+    assert r.t.contains("> model") && !r.t.contains("…")
+    r.a.start.commands = ["review-a-very-long-command"]
+    r.write("rev")
+    assert r.t.contains("> review-a-very-long-...")
+    r.key(terminal.KEY_ESCAPE, 0)
+    r.say(.ToolStarted { id: "1", name: "read", arg: "a/very/long/filename.blood" })
+    r.draw()
+    assert r.t.contains("read  a/ver...lood")
+    r.say(.ToolProgress { id: "1", text: "a very long line of progress" })
+    r.draw()
+    assert !r.t.contains("…") && r.t.contains("...")
+    r.text("literal … 水")
+    r.draw()
+    assert r.t.contains("literal … 水")
+}
+
 test "Tab completes /login without running it and Enter only shows a reminder" {
     let r = rig(60, 24)
     r.t.rt.caps.glyphs = .Ascii
