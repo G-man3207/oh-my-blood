@@ -18,12 +18,7 @@ priv fn test_model(provider: str, api: Api, id: str, efforts: Vec<Effort>) -> Mo
 priv fn check_reply(api: Api, provider: str, events: Vec<str>, mut out: Vec<Delta>) -> Reply fails { Error } {
     let d = Draft.new(provider)
     for data in events {
-        let last = match api {
-            .Anthropic | .ClaudeAgent => anthropic_event(mut d, data, mut out)?,
-            .Responses => responses_event(mut d, data, mut out)?,
-            .Completions => completions_event(mut d, data, mut out)?,
-        }
-        if last { break }
+        if stream_event(api, mut d, data, mut out)? { break }
     }
     d.reply()?
 }

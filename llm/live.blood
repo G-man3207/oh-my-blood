@@ -71,11 +71,7 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
             },
         }
         let .Some(ev) = next else { break }
-        let last = match req.model.api {
-            .Anthropic | .ClaudeAgent => anthropic_event(mut draft, ev.data, mut deltas)?,
-            .Responses => responses_event(mut draft, ev.data, mut deltas)?,
-            .Completions => completions_event(mut draft, ev.data, mut deltas)?,
-        }
+        let last = stream_event(req.model.api, mut draft, ev.data, mut deltas)?
         for d in move deltas {
             // The caller still gets the whole reply when nobody listens to its pieces.
             let _ = out.send(d)
@@ -84,6 +80,15 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
         if last { break }
     }
     draft.reply()?
+}
+
+/// True when we can stop reading. Completions may send usage after the finish reason.
+priv fn stream_event(api: Api, mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
+    match api {
+        .Anthropic | .ClaudeAgent => anthropic_event(mut d, data, mut out)?,
+        .Responses => responses_event(mut d, data, mut out)?,
+        .Completions => completions_event(mut d, data, mut out)?,
+    }
 }
 
 /// The URL, headers and body for `req`.
