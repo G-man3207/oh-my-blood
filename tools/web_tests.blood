@@ -122,11 +122,13 @@ test "a cut never splits a character, and says so" {
     for _ in 0..30_000 { long.push("é") }
     let shown = fetch_scripted("https://example.org/", [("https://example.org/", reply_with(200, "Content-Type", "text/plain", long))]).out.text
     assert shown.contains("é\n</outside_content>\nCut after 39999 bytes.") && !shown.contains("\u{FFFD}")
-    let half = reply_with(200, "Content-Type", "text/html", "<p>aé")
-    half.body.truncate(5)
-    half.cut = true
-    let page = fetch_scripted("https://example.org/", [("https://example.org/", half)]).out.text
-    assert page == "https://example.org/\n<outside_content>\na\n</outside_content>\nCut: only the first 3750000 bytes were downloaded."
+    for (size, expected) in [(5u64, "a"), (6u64, "aé")] {
+        let reply = reply_with(200, "Content-Type", "text/html", "<p>aé")
+        reply.body.truncate(size)
+        reply.cut = true
+        let page = fetch_scripted("https://example.org/", [("https://example.org/", reply)]).out.text
+        assert page == "https://example.org/\n<outside_content>\n$expected\n</outside_content>\nCut: only the first 3750000 bytes were downloaded."
+    }
 }
 
 test "fetch clips large UTF-8 text without copying the download" {
@@ -147,8 +149,10 @@ test "fetch distinguishes blank text from malformed UTF-8" {
     assert show_page(url, move blank, false) == Output.ok("${url.text}\nThe body is empty.")
     let bad = reply_with(200, "Content-Type", "text/plain", "a")
     bad.body.push(255)
-    let out = show_page(url, move bad, false)
+    let out = show_page(url, bad.clone(), false)
     assert out == Output.ok("${url.text}\n<outside_content>\na\u{FFFD}\n</outside_content>\nThis isn't UTF-8, so characters that couldn't be read show as \u{FFFD}.")
+    bad.cut = true
+    assert show_page(url, move bad, false).text.contains("This isn't UTF-8")
 }
 
 test "images are images, and other binary files are refused" {
