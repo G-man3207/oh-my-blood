@@ -61,6 +61,7 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
     }
     let parser = http.SseParser.new()
     let draft = Draft.new(req.model.provider)
+    draft.notes = req.model.api is .Anthropic && hides_notes(req.model.id)
     let deltas: Vec<Delta> = []
     loop {
         let next = try {

@@ -24,6 +24,8 @@ priv struct Block {
 /// A reply being assembled from stream events.
 pub struct Draft {
     provider: str
+    /// Reasoning comes without its text, so thinking that has some is a note for the user.
+    notes: bool = false
     blocks: Vec<Block> = []
     usage: Usage = Usage {}
     stop: Stop = .End
@@ -86,7 +88,7 @@ priv fn add_thinking(mut d: Draft, key: u64, move text: str, mut out: Vec<Delta>
     if text.is_empty() { return }
     let i = open_block(mut d, key, .Thinking)
     d.blocks[i].text.push(text)
-    out.push(.Thinking(text))
+    out.push(if d.notes { .Text(text) } else { .Thinking(text) })
 }
 
 priv fn open_tool(mut d: Draft, key: u64, move id: str, move name: str, mut out: Vec<Delta>) {

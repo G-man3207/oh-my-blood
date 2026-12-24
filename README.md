@@ -72,7 +72,7 @@ If omb has summarized the conversation, `omb resume` loads the latest summary an
 
 An API key can also come from the environment, such as `ANTHROPIC_API_KEY`.
 
-`claude-agent` needs [Claude Code](https://code.claude.com) 2.1.268 or newer on `PATH`. If you have an older version, run `claude update`.
+`claude-agent` needs [Claude Code](https://code.claude.com) 2.1.287 or newer on `PATH`. If you have an older version, run `claude update`.
 
 omb starts Claude Code to reach the model and does the rest itself, with its own tools; your Claude Code settings, hooks and MCP servers are not loaded. You sign in through Claude Code, and omb never sees that login. Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) let you use your plan in Claude Code but restrict what other apps may do with it, and they can change. An API key is the safe choice if that matters to you. While it runs, Claude Code adds about 190 MB of memory to omb's own.
 
@@ -134,6 +134,8 @@ In truecolor, every text color below meets the WCAG AA minimum of 4.5:1 on both 
 Startup notices stay in the transcript above your first prompt, in the order they arrived. `/new` clears them with the rest of the transcript.
 
 While a reply streams, omb shows unfinished Markdown blocks as plain text. Formatting and syntax highlighting appear when the block closes or the reply ends.
+
+Newer Claude models tell you between tool calls what they found and what comes next, and omb shows that as normal text. Their reasoning stays hidden.
 
 omb strips terminal escape sequences from replies, thinking and command output, even when a sequence arrives in several pieces.
 

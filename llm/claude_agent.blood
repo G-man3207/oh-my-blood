@@ -9,8 +9,8 @@ pub const CLAUDE_MISSING: str = "Claude Code isn't installed. Get it from https:
 
 priv const SIGN_IN: str = "Run `claude auth login`"
 
-/// The first version that always honors `--system-prompt-snapshot`.
-priv const OLDEST_CLAUDE: [u64; 3] = [2, 1, 268]
+/// The first version that asks newer models for the text of their notes.
+priv const OLDEST_CLAUDE: [u64; 3] = [2, 1, 287]
 
 /// Marks, in place of a proof of thinking, where Claude Code keeps a reply and how many messages it
 /// ends: `session/message/count`. The history carries it, so any later process can go on from there
@@ -214,7 +214,6 @@ priv fn start_claude(program: str, temp: str, req: Request, place: str) -> Claud
         "--include-partial-messages", "--replay-user-messages", "--model", req.model.id.clone()
         "--append-system-prompt-file", system, "--system-prompt-snapshot", "off", "--mcp-config", servers, "--strict-mcp-config"
         "--tools", "", "--allowedTools", "mcp__omb", "--permission-mode", "dontAsk", "--setting-sources", ""
-        "--settings", r#"{"showThinkingSummaries":true}"#
         "--disable-slash-commands", "--no-chrome"
     ]
     if (try place.split_once("/")).ok() is .Some(at) {
@@ -281,8 +280,11 @@ priv fn Claude.follow(mut c: Claude, req: Request, out: std.sync.Sink<Delta>, ca
                 for d in move deltas { let _ = out.send(d) }
                 if over {
                     c.place = turn.place
-                    // With the reply on file, omb needs no proof of its thinking.
-                    for b in mut turn.draft.blocks { b.signature = "" }
+                    // With the reply on file, omb needs no proof of its thinking. What is left are the notes.
+                    for b in mut turn.draft.blocks {
+                        b.signature = ""
+                        if b.kind == .Thinking { b.kind = .Text }
+                    }
                     let reply = turn.draft.reply()?
                     if !c.place.is_empty() { reply.parts.push(.Thinking { text: "", signature: sign(req.model.provider, "$ON_FILE${c.place}/${req.messages.len() + 1}") }) }
                     return reply
@@ -343,7 +345,7 @@ priv fn Claude.event(mut c: Claude, mut turn: Turn, line: str, tools: Vec<ToolSp
             let kind = ev.field("event")?.str_or("type", "")?
             // One turn can take several requests; only the last one is the reply.
             if kind == "message_start" {
-                turn.draft = Draft.new(turn.draft.provider)
+                turn.draft = Draft { provider: turn.draft.provider.clone(), notes: true }
                 turn.ended = 0
             }
             let last = claude_event(mut turn.draft, inner, mut deltas, { move name => own_name(name, tools) })?
