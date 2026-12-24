@@ -67,12 +67,12 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut usage: omb.llm.Usage, can
             }
             history.len()
         }
-        let reply = ask(cfg, history.clone(), Tools.specs(), cancel) catch {
+        let reply = ask(cfg, mut history, Tools.specs(), cancel) catch {
             omb.llm.Error { kind: .ContextOverflow, .. } => {
                 // The last usage didn't include the tool results or new prompts. Retry just once.
                 let count = if prior == 0 { history.len() } else { prior }
                 compact(cfg, mut history, mut usage, count, true, cancel)?
-                ask(cfg, history.clone(), Tools.specs(), cancel)?
+                ask(cfg, mut history, Tools.specs(), cancel)?
             }
             e => fail e
         }
@@ -126,7 +126,7 @@ priv fn compact(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, mut usage: o
 priv fn summarize(cfg: TurnConfig, move asking: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> str
     needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
     asking.push(user_text(COMPACT_PROMPT))
-    let reply = ask(cfg, move asking, move tools, cancel)?
+    let reply = ask(cfg, mut asking, move tools, cancel)?
     let summary = omb.llm.Message { role: .Assistant, parts: move reply.parts }.text()
     if summary.trim().is_empty() {
         fail omb.llm.Error { kind: .BadReply, message: "the model returned an empty summary; nothing was removed" }
@@ -258,17 +258,22 @@ priv fn run_tool(p: omb.llm.Part, skip: bool, cancel: std.tasks.CancelToken) -> 
 }
 
 /// One reply, retrying what is likely to pass on its own.
-priv fn ask(cfg: TurnConfig, move messages: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
+priv fn ask(cfg: TurnConfig, mut history: Vec<omb.llm.Message>, move tools: Vec<omb.llm.ToolSpec>, cancel: std.tasks.CancelToken) -> omb.llm.Reply
     needs { omb.llm.Llm, Link, std.tasks.Tasks }
     fails { omb.llm.Error } {
-    messages[0].parts.insert(0, .Text(cfg.place.clone())) ?? ()
+    history[0].parts.insert(0, .Text(cfg.place.clone())) ?? ()
     let req = omb.llm.Request {
         model: cfg.model.clone()
         system: cfg.system.clone()
-        messages
+        messages: std.mem.take(mut history)
         tools
         effort: cfg.effort
         session_id: cfg.session_id.clone()
+    }
+    // The place belongs only on the wire, even on cancellation or overflow.
+    defer {
+        history = move req.messages
+        history[0].parts.drop_front(1)
     }
     loop (attempt: u64 = 0) {
         let result = try stream_once(req, cancel)

@@ -143,6 +143,31 @@ test "the model gets tool results in call order followed by their images" {
     }
 }
 
+/// Unlike Fake, don't keep a copy of each request: measure what the turn itself allocates.
+priv layer ToolRounds(count: u64): omb.llm.Llm {
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        if req.messages.len() > count * 2 {
+            return omb.llm.Reply { parts: [.Text("done")], usage: omb.llm.Usage {}, stop: .End }
+        }
+        omb.llm.Reply { parts: calls_of(["read"]), usage: omb.llm.Usage {}, stop: .ToolUse }
+    }
+}
+
+test "tool round trips reuse the image already in history" {
+    provide { std.tasks.PoolTasks, Fake([]) } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let history: Vec<omb.llm.Message> = [omb.llm.Message { role: .User, parts: [.Image { mime: "image/png", data: "aW1n".repeat(1_000_000) }] }]
+        let usage = omb.llm.Usage {}
+        let before = std.perf.heap_bytes()
+        provide { ToolRounds(8) } { run_turn(mut history, mut usage, source.token())? }
+        let allocated = std.perf.heap_bytes() - before
+        assert history.len() == 18 && history[17].text() == "done"
+        assert history[0].parts[0] is .Image { data, .. } && data.len() == 4_000_000
+        assert allocated < 4_000_000
+    }
+}
+
 test "the three MB image's base64 buffer is allocated only once" {
     provide { std.tasks.PoolTasks, Fake([]) } {
         let source = std.tasks.CancelSource.new()
@@ -250,6 +275,7 @@ test "a busy provider is asked again, a bad key or a used-up plan is not" {
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
         assert failure_of(mut history, source.token()) is .Some(.Auth)
+        assert history == [user_text("go")]
         assert Probe.requests().len() == 1
     }
     provide { std.tasks.PoolTasks, Fake([.UsedUp, .Say("never")]) } {
