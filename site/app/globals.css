@@ -258,7 +258,7 @@ small {
 }
 
 .other::before {
-	background: #555;
+	background: var(--soft);
 }
 
 @keyframes grow {
