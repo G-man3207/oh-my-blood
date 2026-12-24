@@ -406,9 +406,20 @@ test "the model picker filters, asks for an effort and sends SetModel" {
     assert r.sent().is_empty() && r.t.contains("  low\n› high\n  off")
     r.key(terminal.KEY_ENTER, 0)
     assert r.sent() == [omb.agent.Command.SetModel { provider: "acme", id: "beta", effort: .High }]
-    r.say(.ModelChanged { model: model("beta", []), effort: .Low })
+    r.say(.ModelChanged { model: r.a.start.models[1].clone(), effort: .Low })
     r.draw()
     assert r.t.contains("~/work  main  beta low")
+}
+
+test "the status line follows the model's effort limits" {
+    let r = rig(60, 24)
+    assert r.t.text().trim_end().ends_with("main  alpha")
+    r.say(.ModelChanged { model: model("glm", [.Low, .High, .Max]), effort: .Xhigh })
+    r.draw()
+    assert r.t.contains("main  glm high")
+    r.say(.ModelChanged { model: r.a.start.models[1].clone(), effort: .Off })
+    r.draw()
+    assert r.t.text().trim_end().ends_with("main  beta")
 }
 
 test "context shows the limit, accepts tokens or percent and never sends a prompt" {
