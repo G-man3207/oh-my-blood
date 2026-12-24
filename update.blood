@@ -41,8 +41,8 @@ OMB_INSTALL_DIR="$dir" sh "$installer" > /dev/null"#
 fn official() -> Source {
     Source {
         latest: "https://github.com/G-man3207/oh-my-blood/releases/latest"
-        installer: "https://raw.githubusercontent.com/G-man3207/oh-my-blood/256a0cceb740584a593115db130985a3d9a849ad/install.sh"
-        sha256: "bd6b094baf0a8289d276c4e105ca50552f73086434ddb2a664afc1d0b407f98f"
+        installer: "https://raw.githubusercontent.com/G-man3207/oh-my-blood/aae74c7fa06278a432ff803ac033854f322ff72a/install.sh"
+        sha256: "d50ea44921d45bb948e6fad326b08baad211dd94bce02afd429e2a4c2a3f970d"
     }
 }
 
