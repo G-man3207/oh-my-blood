@@ -25,7 +25,7 @@ priv fn ask(host: str, api: Api, reply: str, hang_up: bool, cancelled: bool) -> 
     let listener = std.os.from_raw(raw)
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
-    let m = test_model("local", api, "m", [])
+    let m = test_model("local", api, "claude-opus-5-5", [])
     m.base_url = "http://$host:$port/v1/"
     let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
     let deltas: std.sync.Channel<Delta> = std.sync.Channel.new(0)
@@ -71,7 +71,8 @@ test "the live layer routes Anthropic and Responses events to their own parsers"
     provide { Offline, omb.auth.Creds.Fixed("sk-secret") } {
         let claude = std.text.join(claude_turn(), "\n\ndata: ")
         let openai = std.text.join(openai_turn(), "\n\ndata: ")
-        assert ask("127.0.0.1", .Anthropic, "${OK_HEAD}data: $claude\n\n", false, false)? == .Ok("On it 😀")
+        // A note shows as text, but goes back as the thinking it came as.
+        assert ask("127.0.0.1", .Anthropic, "${OK_HEAD}data: $claude\n\n", false, false)? == .Ok("pieces Look first.On it 😀, reply On it 😀")
         assert ask("127.0.0.1", .Responses, "${OK_HEAD}data: $openai\n\n", false, false)? == .Ok("On it")
     }
 }
@@ -176,29 +177,33 @@ test "each provider gets its own credential header and path" {
     }
 }
 
-test "Anthropic: OAuth and thinking binding set independent betas" {
-    for (id, binding) in [
-        ("claude-opus-5-4", false),
-        ("claude-opus-5-5", true),
-        ("claude-opus-5-6", true),
-        ("claude-fable-5-0", false),
-        ("claude-fable-5-1", true),
-        ("claude-fable-5-2", true),
+test "Anthropic: OAuth, thinking binding and notes set independent betas" {
+    for (id, binding, notes) in [
+        ("claude-opus-5-4", false, false),
+        ("claude-opus-5-5", true, true),
+        ("claude-opus-5-6", true, true),
+        ("claude-haiku-5-5", true, false),
+        ("claude-fable-5-0", false, true),
+        ("claude-fable-5-1", true, true),
+        ("claude-fable-5-2", true, true),
     ] {
         let m = test_model("anthropic", .Anthropic, id, [.High])
         let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
         let key = http_request(req, omb.auth.Cred { token: "k" })?
         let signed_in = http_request(req, omb.auth.Cred { token: "t", oauth: true })?
         assert key.body == signed_in.body
+        let betas: Vec<str> = []
+        if binding { betas.push("thinking-binding-controls-2026-08-01") }
+        if notes { betas.push("thinking-display-updates-2026-08-18") }
+        assert (key.headers.get("anthropic-beta") ?? "") == std.text.join(betas, ",")
+        betas.insert(0, "oauth-2025-04-20")?
+        assert signed_in.headers.get("anthropic-beta") == .Some(std.text.join(betas, ","))
         let .Json(body) = key.body else { fail std.NotFound {} }
         let thinking = std.json.Cursor.new(body).field("thinking")?
+        assert thinking.field("display")?.as_str()? == (if notes { "updates" } else { "summarized" })
         if binding {
-            assert key.headers.get("anthropic-beta") == .Some("thinking-binding-controls-2026-08-01")
-            assert signed_in.headers.get("anthropic-beta") == .Some("oauth-2025-04-20,thinking-binding-controls-2026-08-01")
             assert thinking.field("block_binding")?.field("prefix_mismatch_behavior")?.as_str()? == "drop_block"
         } else {
-            assert !key.headers.contains("anthropic-beta")
-            assert signed_in.headers.get("anthropic-beta") == .Some("oauth-2025-04-20")
             assert thinking.opt_field("block_binding")? is .None
         }
     }
