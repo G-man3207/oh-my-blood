@@ -15,7 +15,7 @@ const CHECK_EVERY_NS: i64 = 86_400_000_000_000
 /// Saves the newest version at `$1` in the file `$0`.
 const CHECK: str = r#"page="$(curl -qfsSIL --proto "=$2" --proto-redir '=https' --max-time 5 -o /dev/null -w '%{url_effective}' "$1")" && printf '%s\n' "${page##*/v}" > "$0""#
 
-/// Verify the exact bytes from `$1` against `$3` before running them beside `$0`.
+/// Verify the installer from `$1` against `$3`, then install and check version `$4` at `$0`.
 const INSTALL: str = r#"set -e
 omb="$(command -v -- "$0")"
 omb="$(readlink -f -- "$omb")"
@@ -36,7 +36,15 @@ if [ "${sum%% *}" != "$3" ]; then
   echo "The installer checksum doesn't match, so nothing was installed." >&2
   exit 1
 fi
-OMB_INSTALL_DIR="$dir" sh "$installer" > /dev/null"#
+OMB_INSTALL_DIR="$dir" OMB_VERSION="v$4" sh "$installer" > /dev/null
+if ! installed="$("$omb" --version)"; then
+  echo "Couldn't check the installed version of $omb." >&2
+  exit 1
+fi
+if [ "$installed" != "omb $4" ]; then
+  echo "Expected omb $4, but got $installed." >&2
+  exit 1
+fi"#
 
 fn official() -> Source {
     Source {
@@ -52,10 +60,11 @@ fn Source.check(s: Source, file: str) -> std.sys.Command {
     cmd
 }
 
-fn Source.install(s: Source, program: str) -> std.sys.Command {
+fn Source.install(s: Source, program: str, version: str) -> std.sys.Command {
     let cmd = script(INSTALL, program, s.installer)
     std.sys.arg(mut cmd, s.protocol)
     std.sys.arg(mut cmd, s.sha256)
+    std.sys.arg(mut cmd, version)
     cmd
 }
 
@@ -64,7 +73,7 @@ fn update(from: Source, home: str, program: str) -> str needs { std.sys.Fs, std.
     let file = latest_file(home)?
     run_script(from.check(file))?
     let .Some(version) = newer_version(file) else { return "omb $VERSION is the newest version." }
-    run_script(from.install(program))?
+    run_script(from.install(program, version))?
     "Updated omb from $VERSION to $version."
 }
 
@@ -77,7 +86,7 @@ fn update_in_background(from: Source, home: str, program: str, install: bool, ov
     if due && !finishes(from.check(file), false, over)? { return .None }
     let version = newer_version(file)?
     if install && due {
-        if finishes(from.install(program), true, over)? {
+        if finishes(from.install(program, version), true, over)? {
             return .Some("omb $version is installed. The next start uses it.")
         }
         return .Some("omb $version is available, but it couldn't install itself. Run `omb update` to see why.")
