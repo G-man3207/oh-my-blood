@@ -37,6 +37,23 @@ test "a session reloads equal to what was appended" {
     }
 }
 
+test "resume reuses decoded messages and tool results" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("omb-store")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let s = create_session(home.path(), "/work")?
+        let large = "x".repeat(1_000_000)
+        s.messages = [user(large), call("a"), result("a", large)]
+        for m in s.messages { append_record(s.path, .Message(m.clone()))? }
+        let before = std.perf.heap_bytes()
+        let resumed = load_session(s.path)?
+        let allocated = std.perf.heap_bytes() - before
+        assert resumed == s
+        // Reading and decoding both messages takes about 6 MB. Copying either adds another MB.
+        assert allocated < 7 * large.len()
+    }
+}
+
 test "resume allocates less than one discarded message across several compactions" {
     provide { std.sys.Host } {
         let home = std.r#test.TempDir.with_prefix("omb-store")?

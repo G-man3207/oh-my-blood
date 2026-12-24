@@ -128,7 +128,7 @@ pub fn load_session(path: str) -> Session needs { std.sys.Fs } fails { std.sys.I
         if record is .Header { .. } {
             fail BadFile { path: path.clone(), line: line_number(fd, start + pos)?, reason: "a second session header" }
         }
-        s.apply(record)
+        s.apply(move record)
         pos = stop + 1
     }
     // Older logs can have the last model choice far before the summary.
@@ -139,14 +139,14 @@ pub fn load_session(path: str) -> Session needs { std.sys.Fs } fails { std.sys.I
     s
 }
 
-priv fn Session.apply(mut s: Session, record: Record) {
-    match record {
+priv fn Session.apply(mut s: Session, move record: Record) {
+    match move record {
         .Header { .. } => {}
-        .Message(message) => s.add(message)
-        .Model(choice) => s.model = .Some(choice.clone())
+        .Message(message) => s.add(move message)
+        .Model(choice) => s.model = .Some(move choice)
         .Usage(usage) => s.usage = usage
         .Compaction(summary) => {
-            s.messages = [omb.llm.Message { role: .User, parts: [.Text(summary.clone())] }]
+            s.messages = [omb.llm.Message { role: .User, parts: [.Text(move summary)] }]
             s.usage = omb.llm.Usage {}
         }
     }
@@ -154,10 +154,10 @@ priv fn Session.apply(mut s: Session, record: Record) {
 
 /// Adds a message, keeping the results of each call right behind it: providers refuse anything else.
 /// A crash leaves a call without results, and a second window can save messages in between.
-priv fn Session.add(mut s: Session, m: omb.llm.Message) {
+priv fn Session.add(mut s: Session, move m: omb.llm.Message) {
     let missing = no_results(m)
     if m.role is .Assistant || missing.parts.is_empty() {
-        s.messages.push(m.clone())
+        s.messages.push(move m)
         if !missing.parts.is_empty() { s.messages.push(missing) }
         return
     }
@@ -165,7 +165,7 @@ priv fn Session.add(mut s: Session, m: omb.llm.Message) {
     for back in 1..=s.messages.len() {
         let i = s.messages.len() - back
         if s.messages[i] == missing {
-            s.messages[i] = m.clone()
+            s.messages[i] = move m
             return
         }
     }
