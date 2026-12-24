@@ -129,6 +129,28 @@ test "a cut never splits a character, and says so" {
     assert page == "https://example.org/\n<outside_content>\na\n</outside_content>\nCut: only the first 3750000 bytes were downloaded."
 }
 
+test "fetch clips large UTF-8 text without copying the download" {
+    let url = std.url.parse("https://example.org/")?
+    let body = " é ".repeat(250_000)
+    let reply = reply_with(200, "Content-Type", "text/plain", body)
+    let before = std.perf.heap_bytes()
+    let out = show_page(url, move reply, false)
+    let allocated = std.perf.heap_bytes() - before
+    let shown = outside_content(body[..MAX_PAGE_TEXT])
+    assert out == Output.ok("${url.text}\n$shown\nCut after $MAX_PAGE_TEXT bytes. Download it with curl if you need the rest.")
+    assert allocated < body.len()
+}
+
+test "fetch distinguishes blank text from malformed UTF-8" {
+    let url = std.url.parse("https://example.org/")?
+    let blank = reply_with(200, "Content-Type", "text/plain", " \t\r\n")
+    assert show_page(url, move blank, false) == Output.ok("${url.text}\nThe body is empty.")
+    let bad = reply_with(200, "Content-Type", "text/plain", "a")
+    bad.body.push(255)
+    let out = show_page(url, move bad, false)
+    assert out == Output.ok("${url.text}\n<outside_content>\na\u{FFFD}\n</outside_content>\nThis isn't UTF-8, so characters that couldn't be read show as \u{FFFD}.")
+}
+
 test "images are images, and other binary files are refused" {
     let r = fetch_scripted("https://example.org/a.png", [("https://example.org/a.png", reply_with(200, "Content-Type", "image/png", "\0PNG"))])
     assert r.out.images == [Image { mime: "image/png", data: "AFBORw==" }]

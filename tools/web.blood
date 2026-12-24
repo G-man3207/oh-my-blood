@@ -118,8 +118,8 @@ priv fn run_fetch(args: FetchArgs, cancel: std.tasks.CancelToken) -> Output need
         let reply = Web.send(req, local && same_origin, cancel) catch {
             e => return Output.error("Can't fetch ${at.text}: ${web_failure(e)}")
         }
-        if !http.is_redirect(reply.status) { return show_page(at, reply, args.raw) }
-        let .Some(location) = reply.headers.get("Location") else { return show_page(at, reply, args.raw) }
+        if !http.is_redirect(reply.status) { return show_page(at, move reply, args.raw) }
+        let .Some(location) = reply.headers.get("Location") else { return show_page(at, move reply, args.raw) }
         if hops == MAX_REDIRECTS { return Output.error("${asked.text} redirected more than $MAX_REDIRECTS times.") }
         hops += 1
         at = at.resolve(location) ?? return Output.error("${at.text} redirected to an address that isn't a URL.")
@@ -147,7 +147,7 @@ priv fn web_failure(e: http.ClientError) -> str {
 }
 
 /// What the model sees of a reply that isn't a redirect to follow.
-priv fn show_page(url: std.url.Url, reply: WebReply, raw: bool) -> Output {
+priv fn show_page(url: std.url.Url, move reply: WebReply, raw: bool) -> Output {
     let ok = reply.status >= 200 && reply.status < 300
     let head = if ok { url.text.clone() } else { "${url.text}\nThe server answered ${reply.status}." }
     let size = reply.body.len()
@@ -162,33 +162,34 @@ priv fn show_page(url: std.url.Url, reply: WebReply, raw: bool) -> Output {
         let data = std.enc.base64_str(reply.body, .Standard)
         return Output { text: "$head\n$mime, $size bytes", images: [Image { mime, data }] }
     }
-    let kept = size
     if reply.cut {
         // The limit may have split the last character, so leave it out.
+        let kept = size
         while kept > 0 && reply.body[kept - 1] >= 128 && reply.body[kept - 1] < 192 { kept -= 1 }
         if kept > 0 && reply.body[kept - 1] >= 192 { kept -= 1 }
+        reply.body.truncate(kept)
     }
-    let is_utf8 = (try std.bytes.validate_utf8(reply.body.view_of()[..kept])).is_ok()
+    let is_utf8 = std.bytes.is_valid_utf8(reply.body)
     let is_html = mime.contains("html")
     if reply.body.contains(0) || (!is_utf8 && !is_html && !mime.starts_with("text/")) {
         let what = if mime.is_empty() { "binary data" } else { mime }
         return Output.error("$head\nThis is $what, not text. Download it with curl if you need it.")
     }
-    let text = std.text.from_utf8_lossy(reply.body.view_of()[..kept])
+    let text = std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(move reply.body))
     if is_html && !raw { text = html_to_markdown(text, url, MAX_PAGE_TEXT) }
-    if text.trim().is_empty() {
+    if text.trim_start_view().is_empty() {
         let hint = if is_html && size > 0 { "The page has no readable text; it may need JavaScript. `raw: true` returns its source." } else { "The body is empty." }
         return Output { text: "$head\n$hint", is_error: !ok }
     }
     let notes = ""
-    if text.len() > MAX_PAGE_TEXT {
-        text = text[..text.floor_char_boundary(MAX_PAGE_TEXT)].clone()
-        notes.push("\nCut after ${text.len()} bytes. Download it with curl if you need the rest.")
+    let shown: view str = text[..text.floor_char_boundary(MAX_PAGE_TEXT)]
+    if shown.len() < text.len() {
+        notes.push("\nCut after ${shown.len()} bytes. Download it with curl if you need the rest.")
     } else if reply.cut {
         notes.push("\nCut: only the first $MAX_DOWNLOAD bytes were downloaded.")
     }
     if !is_utf8 { notes.push("\nThis isn't UTF-8, so characters that couldn't be read show as \u{FFFD}.") }
-    Output { text: "$head\n${outside_content(text)}$notes", is_error: !ok }
+    Output { text: "$head\n${outside_content(shown)}$notes", is_error: !ok }
 }
 
 // web_search
