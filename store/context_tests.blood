@@ -57,12 +57,22 @@ test "skills come from every place, and the project's wins over the user's" {
         put("/home/.omb/skills/README.md", "not a skill")?
         put("/home/.agents/skills/pdf/SKILL.md", "---\nname: \"pdf\"\ndescription: >-\n  Read\n  PDFs.\nlicense: MIT\n---\n")?
         put("/home/.omb/plugins/kit/skills/bare/SKILL.md", "no front matter")?
-        put("/home/.omb/plugins/kit/skills/ship/SKILL.md", "---\nname: ship\ndisable-model-invocation: true\n---\nuser only")?
         assert load_context("/home", "/repo")?.skills == [
             Skill { name: "deploy", description: "Ship it: now", path: "/repo/.omb/skills/deploy/SKILL.md" }
             Skill { name: "pdf", description: "Read PDFs.", path: "/home/.agents/skills/pdf/SKILL.md" }
             Skill { name: "bare", description: "", path: "/home/.omb/plugins/kit/skills/bare/SKILL.md" }
         ]
+    }
+}
+
+test "disable-model-invocation skips the skill without adding a slash command" {
+    provide { std.sys.MemFs } {
+        let dir = "/home/.omb/plugins/kit/skills"
+        put("$dir/ship/SKILL.md", "---\ndisable-model-invocation: true\n---\nShip it.")?
+        put("$dir/review/SKILL.md", "---\ndisable-model-invocation: false\n---\nReview it.")?
+        let c = load_context("/home", "/repo")?
+        assert [s.name.clone() for s in c.skills] == ["review"]
+        assert c.commands.is_empty()
     }
 }
 
