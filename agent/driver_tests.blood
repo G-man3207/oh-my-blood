@@ -567,6 +567,38 @@ test "ending a loop finishes the round and stays in its session" {
     }
 }
 
+/// Writes to agent 2 with every request.
+priv layer Chatty: omb.llm.Llm needs { omb.llm.Llm, omb.tools.Agents } {
+    fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
+        let sent = omb.tools.Agents.send(2, "done")
+        if sent.is_error { fail omb.llm.Error { kind: .BadRequest, message: sent.text } }
+        omb.llm.Llm.stream(req, out, cancel)?
+    }
+}
+
+test "each round of a loop may send as many messages as a new prompt" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, omb.tools.Agents.Live("/home/u", "/w2", 2) } {
+        omb.tools.Agents.heard_user("listen")?
+        provide {
+            omb.tools.Agents.Live("/home/u", "/w", 1), Script(["ok" for _ in 0..51]), Chatty,
+            NoTools, EndedJobs([]), Display.Kept, Link.Live(test_config())
+        } {
+            let commands = std.sync.Channel.new<Command>(16)
+            let _ = commands.send(.Loop("again"))
+            let ended_by = ""
+            scope {
+                let agent = fork { drive(commands, setup()) }
+                while ended_by.is_empty() { if Watch.next() is .Failed(why) { ended_by = why } }
+                let _ = commands.send(.Quit)
+                std.tasks.Task.join_ok(move agent)
+            }
+            std.sync.Channel.release(move commands)
+            // The script ran out, not the messages.
+            assert ended_by == "no key"
+        }
+    }
+}
+
 test "prompts sent before Esc survive quitting without another turn" {
     provide {
         std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,

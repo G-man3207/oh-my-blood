@@ -5,7 +5,7 @@
 /// locked. The system drops that lock however the process ends, so a crashed agent never looks alive.
 namespace omb.tools
 
-/// Messages between two prompts from the user, so that agents can't keep each other busy forever.
+/// Messages between two prompts from the user, or in a round of a loop, so that agents can't keep each other busy forever.
 priv const MAX_SENT: u64 = 50
 priv const MAX_ASKED: u64 = 100
 

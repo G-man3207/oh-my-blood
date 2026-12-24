@@ -135,7 +135,11 @@ pub fn drive(commands: std.sync.Channel<Command>, move s: Setup)
                 if !s.turn(commands, s.prompt(text), mut later) { continue }
                 for i in 0..later.len() {
                     if !(later.get(i) is .Some(.SetModel { .. })) { break }
-                } else { later.push_back(move next) }
+                } else {
+                    // Each round counts as a new prompt, or a long loop would run out of messages to other agents.
+                    note_prompt(next)
+                    later.push_back(move next)
+                }
             }
             .Stop | .Answer { .. } | .EndLoop | .TurnDone => {}
         }
