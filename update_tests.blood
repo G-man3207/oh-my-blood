@@ -3,14 +3,15 @@ namespace omb
 /// A release server and an installed `omb` in one folder.
 struct Stage { home: str, from: Source, omb: str }
 
-/// The installer writes `new` where it is told to install.
+/// The installed program reports the release tag the installer received.
 fn stage(dir: str, version: str) -> Stage needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let tags = std.path.join(dir, "tag")
     let bin = std.path.join(dir, "bin")
     std.sys.Fs.make_dir_all(tags)?
     std.sys.Fs.make_dir_all(bin)?
     std.sys.write_text(std.path.join(tags, "v$version"), "")?
-    let installer = r#"printf new > "$OMB_INSTALL_DIR/omb""#
+    let installer = r#"case "$OMB_VERSION" in v*) ;; *) exit 1 ;; esac
+printf '#!/bin/sh\n[ "$1" = --version ] && echo omb %s\n' "${OMB_VERSION#v}" > "$OMB_INSTALL_DIR/omb""#
     std.sys.write_text(std.path.join(dir, "install.sh"), installer)?
     let omb = std.path.join(bin, "omb")
     std.sys.write_text(omb, "old")?
@@ -28,6 +29,12 @@ fn stage(dir: str, version: str) -> Stage needs { std.sys.Fs, std.sys.Process } 
         }
         omb
     }
+}
+
+fn Stage.version(s: Stage) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(s.omb)
+    std.sys.arg(mut cmd, "--version")
+    std.sys.Process.run(cmd)?.stdout
 }
 
 test "only a higher version is an update" {
@@ -56,7 +63,7 @@ test "a new version is announced, or installed, once a day" {
         std.sys.Fs.remove(latest_file(s.home)?)?
         assert update_in_background(gone, s.home, s.omb, true, over.token())? is .None
         assert update_in_background(s.from, s.home, s.omb, true, over.token())? == .Some("omb 99.0.0 is installed. The next start uses it.")
-        assert std.sys.Fs.read_text(s.omb)? == "new"
+        assert s.version()? == "omb 99.0.0\n"
     }
 }
 
@@ -79,7 +86,19 @@ test "omb update installs next to the program itself, and leaves a source folder
 
         std.sys.Fs.remove(source)?
         assert update(s.from, s.home, s.omb)? == "Updated omb from $VERSION to 99.0.0."
-        assert std.sys.Fs.read_text(s.omb)? == "new"
+        assert s.version()? == "omb 99.0.0\n"
+    }
+}
+
+test "the checked release overrides an older OMB_VERSION" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = stage(t.path(), "99.0.0")?
+        let cmd = s.from.install(s.omb, "99.0.0")
+        cmd.env = .Some(["OMB_VERSION=v0.1.5"])
+        run_script(cmd)?
+        assert s.version()? == "omb 99.0.0\n"
     }
 }
 
@@ -99,18 +118,19 @@ test "the updater pins the checksum of install.sh" {
 
 fn Stage.expect_failure(s: Stage, reason: str)
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let original = std.sys.Fs.read_text(s.omb)?
     let refused = try { update(s.from, s.home, s.omb)? } catch {
         Refused { message } => message.clone()
         _ => ?
     }
-    assert refused.contains(reason) && std.sys.Fs.read_text(s.omb)? == "old"
+    assert refused.contains(reason) && std.sys.Fs.read_text(s.omb)? == original
 
     std.sys.Fs.remove(latest_file(s.home)?)?
     let over = std.tasks.CancelSource.new()
     let news = try update_in_background(s.from, s.home, s.omb, true, over.token())
     over.close()
     assert news is .Ok(.Some("omb 99.0.0 is available, but it couldn't install itself. Run `omb update` to see why."))
-    assert std.sys.Fs.read_text(s.omb)? == "old"
+    assert std.sys.Fs.read_text(s.omb)? == original
 }
 
 test "manual and automatic updates leave omb alone if the installer changed" {
@@ -132,6 +152,22 @@ test "a verified installer that exits nonzero reports failure for manual and aut
         std.sys.write_text(t.join("install.sh")?, installer)?
         s.from.sha256 = std.enc.hex_32(std.crypto.sha256(installer))
         s.expect_failure("Can't update omb. missing archive")?
+    }
+}
+
+test "manual and automatic updates verify the installed version even if the installer succeeded" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = stage(t.path(), "99.0.0")?
+        let installer = "exit 0"
+        std.sys.write_text(t.join("install.sh")?, installer)?
+        s.from.sha256 = std.enc.hex_32(std.crypto.sha256(installer))
+
+        std.sys.write_text(s.omb, "#!/bin/sh\necho omb 0.1.5\n")?
+        s.expect_failure("Expected omb 99.0.0, but got omb 0.1.5")?
+        std.sys.write_text(s.omb, "#!/bin/sh\necho omb 99.0.0\nexit 1\n")?
+        s.expect_failure("Couldn't check the installed version")?
     }
 }
 
@@ -185,7 +221,7 @@ test "the updater refuses an HTTP redirect even if curl wrote a valid installer"
   esac
 }
 "#
-        let cmd = s.from.install(s.omb)
+        let cmd = s.from.install(s.omb, "99.0.0")
         cmd.args[1] = "$redirect${cmd.args[1]}"
         let out = std.sys.Process.run_status(cmd)?
         assert out.status != .Code(0) && out.stderr.contains("HTTP redirect refused")

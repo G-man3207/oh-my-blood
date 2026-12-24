@@ -15,6 +15,8 @@ One 6.6 MB file goes to `~/.local/bin`, after its checksum is verified. `omb upd
 
 To install a specific [release](https://github.com/G-man3207/oh-my-blood/releases) instead of the latest, set `OMB_VERSION` to its tag, including the `v`. To choose a folder, set `OMB_INSTALL_DIR`. For example, replace `| sh` above with `| OMB_VERSION=v0.1.5 OMB_INSTALL_DIR=./tools sh` to install v0.1.5 as `./tools/omb`.
 
+`omb update` and automatic updates ignore any `OMB_VERSION` you set. They install the release found by the update check and verify it with `omb --version` before reporting success.
+
 ## Small and fast
 
 <img src="bench/results.svg" alt="Oh My Blood compared with oh-my-pi: Program size 6.6 MB against 388 MB; Start 52 ms against 0.75 s; Memory 5.8 MB against 306 MB; Processor 7% against 45%; Per tool call 2.9 ms against 36 ms; Instructions 2.9k tokens against 12.0k tokens" width="880">
