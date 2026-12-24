@@ -54,6 +54,16 @@ priv fn body_field(body: str, key: str) -> str fails { std.json.Bad, std.Malform
     std.bytes.to_str(c.field(key)?.raw()?)?
 }
 
+test "malformed stream events fail at the bad byte, not at the end of the reply" {
+    let data = "{\"type\":"
+    for api in [Api.Anthropic, Api.Responses, Api.Completions] {
+        let d = Draft.new("p")
+        let out: Vec<Delta> = []
+        let result = try stream_event(api, mut d, data, mut out)
+        assert result is .Err(e) && e.kind == .BadReply && e.message.ends_with("at byte ${data.len()}")
+    }
+}
+
 test "Responses and Completions write image URLs without copying the base64 data" {
     let data = "aW1n".repeat(16_384)
     let msg = Message { role: .User, parts: [.Image { mime: "image/png", data: data.clone() }] }

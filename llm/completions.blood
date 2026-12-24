@@ -125,18 +125,12 @@ priv fn push_assistant_chat(mut b: std.bytes.Bytes, m: Model, msg: Message, empt
     b.push_byte('}')
 }
 
-/// Reads one event into `d`, adding visible changes to `out`. True after the reply's last event.
-pub fn completions_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
+priv fn completions_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error, std.json.Bad } {
     if data.trim() == "[DONE]" {
         d.complete = true
         return true
     }
-    try {
-        chat_chunk(mut d, data, mut out)?
-    } catch {
-        std.json.Bad { at, expected, .. } => fail bad_event(at, expected),
-        e => fail e,
-    }
+    chat_chunk(mut d, data, mut out)?
     false
 }
 

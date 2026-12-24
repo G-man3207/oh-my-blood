@@ -63,7 +63,6 @@ test "Anthropic: failures inside the stream" {
     let _ = cut.pop()?
     assert failure_of(.Anthropic, cut) == .Some(.BadReply)
     assert failure_of(.Anthropic, [r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#]) == .Some(.Overloaded)
-    assert failure_of(.Anthropic, ["{\"type\":"]) == .Some(.BadReply)
     assert failure_of(.Anthropic, [r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}}"#]) == .Some(.ContextOverflow)
 }
 

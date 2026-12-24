@@ -82,12 +82,18 @@ priv fn exchange(req: Request, cred: omb.auth.Cred, out: std.sync.Sink<Delta>, c
     draft.reply()?
 }
 
+/// Reads one event into `d`, adding visible changes to `out`.
 /// True when we can stop reading. Completions may send usage after the finish reason.
 priv fn stream_event(api: Api, mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
-    match api {
-        .Anthropic | .ClaudeAgent => anthropic_event(mut d, data, mut out)?,
-        .Responses => responses_event(mut d, data, mut out)?,
-        .Completions => completions_event(mut d, data, mut out)?,
+    try {
+        match api {
+            .Anthropic | .ClaudeAgent => claude_event(mut d, data, mut out, { move name => .Some(move name) })?
+            .Responses => responses_event(mut d, data, mut out)?
+            .Completions => completions_event(mut d, data, mut out)?
+        }
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_event(at, expected)
+        e => fail e
     }
 }
 

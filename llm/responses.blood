@@ -130,17 +130,7 @@ priv fn push_assistant_items(mut b: std.bytes.Bytes, m: Model, msg: Message, emp
     }
 }
 
-/// Reads one event into `d`, adding visible changes to `out`. True after the reply's last event.
-pub fn responses_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
-    try {
-        openai_event(mut d, data, mut out)?
-    } catch {
-        std.json.Bad { at, expected, .. } => fail bad_event(at, expected),
-        e => fail e,
-    }
-}
-
-priv fn openai_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error, std.json.Bad } {
+priv fn responses_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error, std.json.Bad } {
     let ev = std.json.Cursor.new(data)
     let kind = ev.str_or("type", "")?
     let key = ev.u64_or("output_index", 0)?
