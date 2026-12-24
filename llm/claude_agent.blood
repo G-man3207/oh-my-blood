@@ -237,11 +237,7 @@ priv fn Claude.follow(mut c: Claude, req: Request, out: std.sync.Sink<Delta>, ca
                 let deltas: Vec<Delta> = []
                 let over = c.event(mut turn, line, req.tools, mut deltas)?
                 for d in move deltas { let _ = out.send(d) }
-                if over {
-                    let reply = std.mem.replace(mut turn.draft, Draft.new("")).reply()?
-                    reply.parts = own_parts(reply.parts, req.tools)
-                    return reply
-                }
+                if over { return turn.draft.reply()? }
             }
         } catch {
             std.json.Bad { at, expected, .. } => fail bad_event(at, expected)
@@ -297,14 +293,8 @@ priv fn Claude.event(mut c: Claude, mut turn: Turn, line: str, tools: Vec<ToolSp
             let inner = std.text.from_utf8_lossy(ev.field("event")?.raw()?)
             // One turn can take several requests; only the last one is the reply.
             if ev.field("event")?.str_or("type", "")? == "message_start" { turn.draft = Draft.new(turn.draft.provider) }
-            let last = anthropic_event(mut turn.draft, inner, mut deltas)?
-            for i in 0..deltas.len() {
-                if deltas[i] is .ToolCall { id, name } { deltas[i] = .ToolCall { id: id.clone(), name: own_name(name) } }
-            }
-            if !last { return false }
-            for b in turn.draft.blocks {
-                if b.kind == .Tool && is_own(b.name, tools) { return true }
-            }
+            let last = claude_event(mut turn.draft, inner, mut deltas, { move name => own_name(name, tools) })?
+            return last && turn.draft.blocks.any({ b => b.kind == .Tool })
         }
         "assistant" => turn.problem = ev.str_or("error", "")?
         "user" => if ev.bool_or("isReplay", false)? { c.unread = false }
@@ -374,28 +364,10 @@ priv fn exit_error(code: u64, stderr: str) -> Error {
     Error { kind: .Network, message: "Claude Code stopped with exit code $code. ${stderr[..end].trim()}" }
 }
 
-/// The name omb knows a tool by.
-priv fn own_name(name: str) -> str { name.strip_prefix(TOOL_PREFIX) ?? name }
-
-priv fn is_own(name: str, tools: Vec<ToolSpec>) -> bool {
-    if !name.starts_with(TOOL_PREFIX) { return false }
-    for t in tools {
-        if t.name == own_name(name) { return true }
-    }
-    false
-}
-
-/// Drops calls to tools omb didn't offer, which Claude Code answers itself.
-priv fn own_parts(parts: Vec<Part>, tools: Vec<ToolSpec>) -> Vec<Part> {
-    let own: Vec<Part> = []
-    for p in parts {
-        if p is .ToolCall { id, name, args } {
-            if is_own(name, tools) { own.push(.ToolCall { id: id.clone(), name: own_name(name), args: args.clone() }) }
-        } else {
-            own.push(p.clone())
-        }
-    }
-    own
+/// Claude Code answers other calls itself. Only open a block for tools omb offered.
+priv fn own_name(name: str, tools: Vec<ToolSpec>) -> Option<str> {
+    let short = name.strip_prefix(TOOL_PREFIX) ?? return .None
+    if tools.any({ t => t.name == short }) { .Some(move short) } else { .None }
 }
 
 /// Handles one JSON-RPC message from Claude Code to omb's MCP server.

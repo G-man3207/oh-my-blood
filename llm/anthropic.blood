@@ -196,14 +196,15 @@ priv fn push_claude_thinking(mut b: std.bytes.Bytes, m: Model, want: Effort) {
 /// Reads one event into `d`, adding visible changes to `out`. True after the reply's last event.
 pub fn anthropic_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error } {
     try {
-        claude_event(mut d, data, mut out)?
+        claude_event(mut d, data, mut out, { move name => .Some(move name) })?
     } catch {
         std.json.Bad { at, expected, .. } => fail bad_event(at, expected),
         e => fail e,
     }
 }
 
-priv fn claude_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails { Error, std.json.Bad } {
+priv fn claude_event(mut d: Draft, data: str, mut out: Vec<Delta>, tool_name: (move str) -> Option<str>) -> bool
+    fails { Error, std.json.Bad } {
     let ev = std.json.Cursor.new(data)
     let kind = ev.str_or("type", "")?
     let key = ev.u64_or("index", 0)?
@@ -221,7 +222,10 @@ priv fn claude_event(mut d: Draft, data: str, mut out: Vec<Delta>) -> bool fails
             let i = open_block(mut d, key, .Thinking)
             d.blocks[i].signature = sign(d.provider, "$REDACTED${block.field("data")?.as_str()?}")
         } else if what == "tool_use" {
-            open_tool(mut d, key, block.field("id")?.as_str()?, block.field("name")?.as_str()?, mut out)
+            let id = block.field("id")?.as_str()?
+            if tool_name(block.field("name")?.as_str()?) is .Some(name) {
+                open_tool(mut d, key, move id, move name, mut out)
+            }
         }
     } else if kind == "content_block_delta" {
         let delta = ev.field("delta")?
