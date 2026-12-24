@@ -10,6 +10,16 @@ test "the README covers CLI usage and installer options" {
     }
 }
 
+test "the README explains how plugin prompts affect sessions and which files qualify" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        assert readme.split("\n\n").any({ p =>
+            p.contains("`PROMPT.md`") && p.contains("system prompt") && p.contains("session")
+                && p.contains("regular file") && p.contains("64 KiB")
+        })
+    }
+}
+
 test "CLI errors strip terminal controls from paths and keep line breaks" {
     provide { std.sys.Stdio.Capture } {
         assert complain("/tmp/\u{1b}]0;title\u{7}file: \u{1b}[31mdenied\u{1b}[0m\u{7}\ntry again") == 1
