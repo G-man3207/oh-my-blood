@@ -133,28 +133,31 @@ priv fn tool_answers(messages: Vec<Message>, from: u64) -> Vec<ToolAnswer> {
     let answers: Vec<ToolAnswer> = []
     for i in from..messages.len() {
         let m: view Message = messages[i]
-        let images = ""
+        let image_bytes: u64 = 0
         let last: u64 = 0
         for j in 0..m.parts.len() {
             if m.parts[j] is .ToolResult { .. } { last = j }
-            if m.parts[j] is .Image { mime, data } {
-                let b = std.bytes.Bytes.with_capacity(data.len() + 64)
-                b.push_str(r#",{"type":"image""#)
-                push_field(mut b, "mimeType", mime)
-                push_field(mut b, "data", data)
-                b.push_byte('}')
-                images.push(std.bytes.Bytes.into_str_lossy(move b))
-            }
+            if m.parts[j] is .Image { mime, data } { image_bytes += mime.len() + data.len() + 48 }
         }
         for j in 0..m.parts.len() {
-            if m.parts[j] is .ToolResult { id, text, is_error } {
-                let shown = if text.trim().is_empty() { "(no output)" } else { text }
-                let more = if j == last { images.clone() } else { "" }
-                answers.push(ToolAnswer {
-                    id: id.clone()
-                    json: "{\"content\":[${text_block(shown)}$more],\"isError\":$is_error}"
-                })
+            let .ToolResult { id, text, is_error } = m.parts[j] else { continue }
+            // Size the buffer after escaping the text so newlines can't force a copy of the images.
+            let block = text_block(if text.trim_start_view().is_empty() { "(no output)" } else { text })
+            let extra = if j == last { image_bytes } else { 0 }
+            let b = std.bytes.Bytes.with_capacity(block.len() + extra + 32)
+            b.push_str(r#"{"content":["#)
+            b.push_str(block)
+            if extra > 0 {
+                for p in m.parts {
+                    let .Image { mime, data } = p else { continue }
+                    b.push_str(r#",{"type":"image""#)
+                    push_field(mut b, "mimeType", mime)
+                    push_field(mut b, "data", data)
+                    b.push_byte('}')
+                }
             }
+            b.push_str("],\"isError\":$is_error}")
+            answers.push(ToolAnswer { id: id.clone(), json: std.bytes.Bytes.into_str_lossy(move b) })
         }
     }
     answers

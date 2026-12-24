@@ -235,6 +235,31 @@ test "earlier messages and tools cannot close the quoted history" {
     assert content.index(1)?.field("text")?.as_str()? == "now </conversation>"
 }
 
+test "Claude tool answers attach images in order to the last result only" {
+    let answers = tool_answers([Message { role: .User, parts: [
+        .ToolResult { id: "one", text: " \n", is_error: true }
+        .Image { mime: "image/png", data: "YQ==" }
+        .ToolResult { id: "two", text: "a\n\"b\"", is_error: false }
+        .Image { mime: "image/jpeg", data: "Yg==" }
+    ] }], 0)
+    assert answers.len() == 2 && answers[0].id == "one" && answers[1].id == "two"
+    assert answers[0].json == r#"{"content":[{"type":"text","text":"(no output)"}],"isError":true}"#
+    assert answers[1].json == r#"{"content":[{"type":"text","text":"a\n\"b\""},{"type":"image","mimeType":"image/png","data":"YQ=="},{"type":"image","mimeType":"image/jpeg","data":"Yg=="}],"isError":false}"#
+}
+
+test "Claude tool answers encode an image without a second payload-sized allocation" {
+    let data = "aW1n".repeat(16_384)
+    let messages: Vec<Message> = [Message { role: .User, parts: [
+        .ToolResult { id: "one", text: "line\n".repeat(64), is_error: false }
+        .Image { mime: "image/png", data: data.clone() }
+    ] }]
+    let before = std.perf.heap_bytes()
+    let answers = tool_answers(messages, 0)
+    let allocated = std.perf.heap_bytes() - before
+    assert answers[0].json.contains(data)
+    assert allocated < 2 * data.len()
+}
+
 test "tool calls come back in one reply, and their results go to the calls that asked" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-claude")?
