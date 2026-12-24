@@ -149,7 +149,7 @@ priv fn summarize_in_parts(cfg: TurnConfig, history: [omb.llm.Message], cancel: 
     needs { omb.llm.Llm, Link, std.tasks.Tasks } fails { omb.llm.Error } {
     let text = ""
     let images: Vec<omb.llm.QuotedImage> = []
-    for m in history { omb.llm.push_past(mut text, mut images, m) }
+    for i in 0..history.len() { omb.llm.push_past(mut text, mut images, history[i]) }
     summarize_piece(cfg, text, 0, images, "", cancel)?
 }
 
@@ -166,7 +166,7 @@ priv fn summarize_piece(cfg: TurnConfig, text: str, offset: u64, images: [omb.ll
         let asking: Vec<omb.llm.Message> = []
         if !summary.is_empty() { asking.push(user_text("Summary so far. Update it with the next excerpt.\n\n$summary")) }
         let excerpt = user_text("Conversation excerpt:\n$text")
-        for image in images { excerpt.parts.push(image.part.clone()) }
+        for image in images { excerpt.parts.push(image.part.to_owned()) }
         asking.push(move excerpt)
         let result = try summarize(cfg, mut asking, 0, [], cancel)
         match move result {
