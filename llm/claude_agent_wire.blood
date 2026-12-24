@@ -52,24 +52,25 @@ priv fn quoted(text: str) -> str {
 }
 
 /// An image and the byte range of its placeholder in the quoted history.
+@derive(Copy)
 pub struct QuotedImage {
-    pub part: Part
+    pub part: view Part
     pub start: u64
     pub end: u64
 }
 
-/// Quotes one message. Images can't be quoted, so they move to `images` and leave a number behind.
+/// Quotes one message, leaving numbered placeholders for images borrowed from the history.
 pub fn push_past(mut text: str, mut images: Vec<QuotedImage>, m: Message) {
     let tag = if m.role is .User { "user" } else { "assistant" }
     text.push("<$tag>\n")
-    for p in m.parts {
-        match p {
+    for i in 0..m.parts.len() {
+        match m.parts[i] {
             .Text(t) => text.push("${quoted(t)}\n")
             .Thinking { .. } => {}
             .Image { .. } => {
                 let start = text.len()
                 text.push("[image ${images.len() + 1}, attached below]\n")
-                images.push(QuotedImage { part: p.clone(), start, end: text.len() })
+                images.push(QuotedImage { part: m.parts[i], start, end: text.len() })
             }
             .ToolCall { id, name, args } => text.push("<tool_call id=\"${quoted(id)}\" name=\"${quoted(name)}\">${quoted(args)}</tool_call>\n")
             .ToolResult { id, text: result, is_error } => {
