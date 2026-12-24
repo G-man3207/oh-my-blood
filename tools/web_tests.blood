@@ -206,7 +206,8 @@ test "search sends the catalog model and quotes the query" {
         assert omb.store.find_model(models, "${m.provider}/$id")? == m
         assert body.contains(r#""say \"hi\"\n\\ x""#)
         if m.api is .Anthropic {
-            assert body.contains("web_search_20250305") && req.headers.contains("anthropic-beta")
+            assert body.contains("web_search_20250305")
+            assert req.headers.get("anthropic-beta") == .Some("thinking-binding-controls-2026-08-01")
         } else {
             assert v.get_view("instructions").is_some() == (m.provider == "openai-codex")
             assert v.get_view("include").is_some() == !m.provider.starts_with("xai")

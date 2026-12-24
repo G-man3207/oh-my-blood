@@ -133,6 +133,34 @@ test "each provider gets its own credential header and path" {
     }
 }
 
+test "Anthropic: OAuth and thinking binding set independent betas" {
+    for (id, binding) in [
+        ("claude-opus-5-4", false),
+        ("claude-opus-5-5", true),
+        ("claude-opus-5-6", true),
+        ("claude-fable-5-0", false),
+        ("claude-fable-5-1", true),
+        ("claude-fable-5-2", true),
+    ] {
+        let m = test_model("anthropic", .Anthropic, id, [.High])
+        let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
+        let key = http_request(req, omb.auth.Cred { token: "k" })?
+        let signed_in = http_request(req, omb.auth.Cred { token: "t", oauth: true })?
+        assert key.body == signed_in.body
+        let .Json(body) = key.body else { fail std.NotFound {} }
+        let thinking = std.json.Cursor.new(body).field("thinking")?
+        if binding {
+            assert key.headers.get("anthropic-beta") == .Some("thinking-binding-controls-2026-08-01")
+            assert signed_in.headers.get("anthropic-beta") == .Some("oauth-2025-04-20,thinking-binding-controls-2026-08-01")
+            assert thinking.field("block_binding")?.field("prefix_mismatch_behavior")?.as_str()? == "drop_block"
+        } else {
+            assert !key.headers.contains("anthropic-beta")
+            assert signed_in.headers.get("anthropic-beta") == .Some("oauth-2025-04-20")
+            assert thinking.opt_field("block_binding")? is .None
+        }
+    }
+}
+
 test "web search uses the chat endpoint and credential headers for each provider" {
     for (_, m) in omb.store.search_models() {
         let req = next_turn(m, Reply { parts: [.Text("ok")], usage: Usage {}, stop: .End })
