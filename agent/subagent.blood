@@ -33,7 +33,7 @@ pub layer Tools.WithTask(temp: str, background_after_ms: u64): Tools
             defer over.close()
             scope {
                 let jobs = fork { omb.tools.Jobs.tend(over.token()) }
-                let result = run_subagent(parsed.task, cancel)
+                let result = run_subagent(parsed.task, temp, cancel)
                 over.cancel()
                 std.tasks.Task.join_ok(move jobs)
                 result
@@ -61,18 +61,32 @@ priv layer Link.Quiet(call_id: str): Link needs { Link, omb.tools.Jobs } {
     fn config() -> TurnConfig { Link.config() }
 }
 
-priv fn run_subagent(task: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
-    needs { omb.llm.Llm, Tools, Link, omb.tools.Jobs, std.tasks.Tasks } {
+priv fn run_subagent(task: str, temp: str, cancel: std.tasks.CancelToken) -> omb.tools.Output
+    needs { omb.llm.Llm, Tools, Link, omb.tools.Jobs, std.tasks.Tasks, std.sys.Fs } {
     let history: Vec<omb.llm.Message> = [user_text(task)]
     try {
-        let last = LastReply {}
+        let usage = omb.llm.Usage {}
         loop {
-            run_turn(mut history, mut last, cancel)?
+            run_turn(mut history, mut usage, cancel)?
             if !omb.tools.Jobs.await_report(cancel) { break }
         }
         omb.tools.Output.ok(history[history.len() - 1].text())
     } catch {
-        omb.llm.Error { message, .. } => omb.tools.Output.error("The subagent failed: $message")
+        omb.llm.Error { message, .. } => omb.tools.Output.error("The subagent failed: $message${save_work(temp, task, history)}")
         std.sys.IoError { .. } => omb.tools.Output.error("The subagent failed to save its work")
     }
+}
+
+/// Keeps what a subagent did before it failed or was stopped, so that nobody has to start over.
+priv fn save_work(temp: str, task: str, history: Vec<omb.llm.Message>) -> str needs { std.sys.Fs } {
+    if history == [user_text(task)] { return "" }
+    let text = ""
+    let images: Vec<omb.llm.QuotedImage> = []
+    for i in 0..history.len() { omb.llm.push_past(mut text, mut images, history[i]) }
+    let (pid, nonce) = std.sys.Fs.temp_seed("omb")
+    let path = std.path.join(temp, "omb-subagent-$pid-$nonce.txt")
+    omb.store.write_private(path, text, .None) catch {
+        std.sys.IoError { kind, .. } => return "\nIts work until then couldn't be saved: ${kind.message()}"
+    }
+    "\nIts work until then is in $path. Read it, or have a new subagent read it, before you start over."
 }

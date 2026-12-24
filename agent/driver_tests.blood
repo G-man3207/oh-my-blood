@@ -3,7 +3,6 @@ namespace omb.agent
 service Asked {
     fn requests() -> Vec<Vec<omb.llm.Message>>;
     fn providers() -> Vec<str>;
-    fn previous_replies() -> Vec<u64>;
 }
 
 /// A model that answers "one", "two" and so on, then refuses the key.
@@ -17,11 +16,15 @@ layer Script(replies: Vec<str>): omb.llm.Llm, Asked needs { std.tasks.Tasks } {
             cancel.wait()
             fail omb.llm.Error { kind: .Cancelled, message: "stopped" }
         }
-        omb.llm.Reply { parts: [.Text(replies[i].clone())], usage: omb.llm.Usage { input: 5 }, stop: .End, id: i + 1 }
+        omb.llm.Reply { parts: [.Text(replies[i].clone())], usage: omb.llm.Usage { input: 5 }, stop: .End }
     }
     fn requests() -> Vec<Vec<omb.llm.Message>> { Shared.with_mutex(asked, { a => [after_place(r) for r in a] }) }
     fn providers() -> Vec<str> { Shared.with_mutex(asked, { a => [r.model.provider.clone() for r in a] }) }
-    fn previous_replies() -> Vec<u64> { Shared.with_mutex(asked, { a => [r.previous_reply for r in a] }) }
+}
+
+/// What stays of the reply that "hang" was giving when the user stopped it.
+fn cut_short() -> omb.llm.Message {
+    omb.llm.Message { role: .Assistant, parts: [.Text("partial reply\n\n$STOPPED_HERE")] }
 }
 
 layer NoTools: Tools {
@@ -114,7 +117,6 @@ test "a session is saved as it goes and loads back the same" {
         Script(["one", "two", "three"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         let _ = play([say("first"), say("/p:fix the bug")])
-        assert Asked.previous_replies() == [0, 1]
         assert session_count()? == 1
         let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
         assert [m.text() for m in s.messages] == ["first", "one", "Fix the bug now", "two"]
@@ -173,7 +175,6 @@ test "the global context limit summarizes between prompts and survives model and
         let _ = play([say("first"), .SetContext(.Tokens(5)), .SetModel { provider: "other", id: "m", effort: .Off }, say("second"), .New, say("third")])
         let asked = Asked.requests()
         assert asked.len() == 4 && asked[1].len() == 3
-        assert Asked.previous_replies() == [0, 1, 0, 0]
         assert asked[2] == [summary_message("summary"), user_text("second")]
         assert asked[3] == [user_text("third")]
         assert Link.config().model.provider == "other" && Link.config().compact_at == .Tokens(5)
@@ -287,6 +288,34 @@ test "a blank summary keeps the conversation and fresh prompt live and on disk" 
         Script(["one", " \n\t", "done"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
     } {
         check_failed_compaction("the model returned an empty summary; nothing was removed")?
+    }
+}
+
+test "Esc while summarizing keeps the conversation instead of half a summary" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live,
+        Script(["one", "hang", "two"]), NoTools, EndedJobs([]), omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+    } {
+        let commands = std.sync.Channel.new<Command>(16)
+        scope {
+            let agent = fork { drive(commands, setup()) }
+            let _ = commands.send(.SetContext(.Tokens(5)))
+            let _ = commands.send(say("first"))
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            let _ = commands.send(say("second"))
+            while !(Watch.next() is .Delta { .. }) {}
+            let _ = commands.send(.Stop)
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            let _ = commands.send(.SetContext(.Percent(80)))
+            let _ = commands.send(say("third"))
+            while !(Watch.next() is .TurnEnded { .. }) {}
+            let _ = commands.send(.Quit)
+            std.tasks.Task.join_ok(move agent)
+        }
+        std.sync.Channel.release(move commands)
+        assert Asked.requests()[2] == [
+            user_text("first"), omb.llm.Message { role: .Assistant, parts: [.Text("one")] }, user_text("second"), user_text("third"),
+        ]
     }
 }
 
@@ -558,7 +587,7 @@ test "prompts sent before Esc survive quitting without another turn" {
         std.sync.Channel.release(move commands)
         assert Asked.requests() == [[user_text("first")]]
         let s = omb.store.load_session(omb.store.latest_session("/home/u", "/w")?)?
-        assert s.messages == [user_text("first"), user_text("follow up"), user_text("Fix the bug now")]
+        assert s.messages == [user_text("first"), cut_short(), user_text("follow up"), user_text("Fix the bug now")]
         assert Link.steering().is_empty()
     }
 }
@@ -599,7 +628,7 @@ test "stopping ends the turn and the session stays usable" {
             std.tasks.Task.join_ok(move agent)
         }
         std.sync.Channel.release(move commands)
-        assert Asked.requests()[1] == [user_text("first"), user_text("follow up"), user_text("second")]
+        assert Asked.requests()[1] == [user_text("first"), cut_short(), user_text("follow up"), user_text("second")]
     }
 }
 
@@ -621,7 +650,7 @@ test "a prompt sent while Esc or /new stops a turn runs once in the right sessio
                 assert Asked.requests() == [[user_text("first")], [user_text("second")]]
                 assert session_count()? == 2
             } else {
-                assert Asked.requests() == [[user_text("first")], [user_text("first"), user_text("second")]]
+                assert Asked.requests() == [[user_text("first")], [user_text("first"), cut_short(), user_text("second")]]
                 assert session_count()? == 1
             }
         }

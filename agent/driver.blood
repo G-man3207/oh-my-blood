@@ -102,7 +102,6 @@ pub struct Setup {
     pub commands: Vec<omb.store.SlashCommand>
     /// Empty path until the first prompt, so opening omb leaves no empty session behind.
     pub session: omb.store.Session
-    previous_reply: u64 = 0
 }
 
 priv enum TurnError {
@@ -185,7 +184,6 @@ priv fn Setup.start_over(mut s: Setup) needs { Link, Desk, omb.tools.Jobs } {
     omb.tools.Jobs.stop_all()
     let _ = Link.steering()
     s.session = empty_session(s.cwd)
-    s.previous_reply = 0
     Desk.open(s.session.path)
 }
 
@@ -268,11 +266,11 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
         defer std.tasks.CancelSource.close(move source)
         // Fork the listener so the turn can work on the session's own buffer.
         let history = std.mem.take(mut s.session.messages)
-        let last = LastReply { usage: s.session.usage, id: s.previous_reply }
+        let usage = s.session.usage
         let error = scope {
             let listener = fork { s.listen(commands, source) }
             let result: Option<TurnError> = try {
-                run_turn(mut history, mut last, source.token())?
+                run_turn(mut history, mut usage, source.token())?
                 .None
             } catch {
                 omb.llm.Error { kind: .Cancelled, .. } => .Some(.Cancelled)
@@ -284,8 +282,7 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
             move result
         }
         s.session.messages = move history
-        s.session.usage = last.usage
-        s.previous_reply = last.id
+        s.session.usage = usage
         if error is .Some(e) {
             save_waiting(mut s.session.messages)
             match e {
@@ -299,9 +296,9 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
             return false
         }
         // Stop taking steering prompts before the UI can start the next turn.
-        Link.emit(.TurnEnded(last.usage))
+        Link.emit(.TurnEnded(usage))
         // Usage helps a resumed session decide when to summarize; its messages are already saved.
-        omb.store.append_record(s.session.path, .Usage(last.usage)) ?? ()
+        omb.store.append_record(s.session.path, .Usage(usage)) ?? ()
         let typed = Link.steering()
         if typed.is_empty() { return true }
         for t in typed { Desk.steer(t) }

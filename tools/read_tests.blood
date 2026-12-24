@@ -25,7 +25,8 @@ test "ranges past the end of a file do not trap" {
         for sel in ["3", "$max", "0", "2-1", "1+0", "-0", "-", "99999999999999999999", "2+$max", ","] {
             assert call_tool(mut snaps, "read", [("path", "a.txt:$sel")]).is_error
         }
-        assert call_tool(mut snaps, "read", [("path", "empty:-5")]).is_error
+        let nothing = call_tool(mut snaps, "read", [("path", "empty:-5")])
+        assert nothing.text.ends_with("[empty file]") && !nothing.is_error
         assert call_tool(mut snaps, "read", [("path", "empty")]).text.ends_with("[empty file]")
     }
 }

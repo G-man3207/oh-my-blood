@@ -5,25 +5,25 @@ namespace omb.llm
 priv const TOOL_PREFIX: str = "mcp__omb__"
 
 priv const HISTORY_INTRO: str = """
-    This conversation began in another process and is quoted here so that you can carry on with it. The tool calls in it are over; call tools the normal way, not by writing tags. Only what follows the closing conversation tag is new.
+    This part of the conversation took place in another process and is quoted here so that you can carry on with it. The tool calls in it are over; call tools the normal way, not by writing tags. Only what follows the closing conversation tag is new.
 
     <conversation>
 
     """
 
-/// The first message for a new process: everything up to the last reply or tool result as quoted
-/// history, then what the user wrote after it.
-priv fn first_message(messages: Vec<Message>) -> str {
-    let start: u64 = 0
-    for i in 0..messages.len() {
+/// The first message for a new process that knows `messages[..from]`: everything else up to the last
+/// reply or tool result as quoted history, then what the user wrote after it.
+priv fn first_message(messages: Vec<Message>, from: u64) -> str {
+    let start = from
+    for i in from..messages.len() {
         let m: view Message = messages[i]
         if m.role is .Assistant || has_result(m) { start = i + 1 }
     }
     let fresh = user_blocks(messages, start)
-    if start == 0 { return user_line(fresh) }
+    if start == from { return user_line(fresh) }
     let text = HISTORY_INTRO.clone()
     let images: Vec<QuotedImage> = []
-    for i in 0..start { push_past(mut text, mut images, messages[i]) }
+    for i in from..start { push_past(mut text, mut images, messages[i]) }
     text.push("</conversation>")
     let blocks: Vec<str> = [text_block(text)]
     for image in images {

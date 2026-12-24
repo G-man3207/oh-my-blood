@@ -1,7 +1,8 @@
 /// Shell commands, in the foreground or as background jobs.
 namespace omb.tools
 
-const DEFAULT_BASH_TIMEOUT_S: u64 = 300
+/// Past the first minute a command runs in the background, where a long build may well take this time.
+const DEFAULT_BASH_TIMEOUT_S: u64 = 1800
 const CHUNKS_PER_PUMP: u64 = 16
 const MAX_SAVED_BYTES: u64 = 268_435_456
 

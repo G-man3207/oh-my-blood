@@ -135,7 +135,7 @@ pub fn process_specs() -> Vec<omb.llm.ToolSpec> {
         omb.llm.ToolSpec {
             name: "bash"
             description: BASH_DESCRIPTION
-            schema: r#"{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Folder to run in; defaults to the session's folder"},"timeout":{"type":"integer","description":"Seconds before the command is killed; defaults to 300, or to no limit with background"},"background":{"type":"boolean","description":"Return at once and keep the command running as a job"}},"required":["command"]}"#
+            schema: r#"{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Folder to run in; defaults to the session's folder"},"timeout":{"type":"integer","description":"Seconds before the command is killed; defaults to 1800, or to no limit with background"},"background":{"type":"boolean","description":"Return at once and keep the command running as a job"}},"required":["command"]}"#
         },
         omb.llm.ToolSpec {
             name: "wait"
