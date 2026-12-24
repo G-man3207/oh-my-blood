@@ -159,6 +159,7 @@ test "switching to a smaller window summarizes the whole conversation before the
         omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(large)
     } {
         let _ = play([say(long), .SetModel { provider: "p", id: "m", effort: .Off }, say("second")])
+        assert Asked.providers() == ["other", "p", "p", "p"]
         let asked = Asked.requests()
         assert asked.len() == 4 && asked[1][0].text().contains("start")
         assert asked[2][0].text().contains("first part") && asked[2][1].text().contains("end")

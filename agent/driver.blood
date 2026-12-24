@@ -300,6 +300,8 @@ priv fn Setup.turn(mut s: Setup, commands: std.sync.Channel<Command>, move m: om
             }
             return false
         }
+        // Stop taking steering prompts before the UI can start the next turn.
+        Link.emit(.TurnEnded(last.usage))
         // Usage helps a resumed session decide when to summarize; its messages are already saved.
         omb.store.append_record(s.session.path, .Usage(last.usage)) ?? ()
         let typed = Link.steering()

@@ -95,7 +95,6 @@ pub fn run_turn(mut history: Vec<omb.llm.Message>, mut last: LastReply, cancel: 
                 .Refusal => Link.emit(.Notice("The model declined to answer."))
                 _ => {}
             }
-            Link.emit(.TurnEnded(last.usage))
             return
         }
         Link.emit(.ContextUsed(context_used(last.usage)))
