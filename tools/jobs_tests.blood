@@ -193,6 +193,58 @@ test "a background job is reported once, by wait or by drain" {
     }
 }
 
+test "wait reports only new output across a timeout, an interruption and completion" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-bash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Jobs.Live(t.path().clone(), 60_000) } {
+            let source = never()
+            defer source.close()
+            // The launch can consume output too, so release each line only when its wait is next.
+            std.sys.write_text(t.join("job")?, r#"for part in early late; do
+  until [ -f "$part" ]; do sleep 0.02; done
+  echo "$part"
+done
+exit 7"#)?
+            let started = tool("bash", r#"{"command":"bash job","background":true,"timeout":10}"#, t.path(), source.token())
+            assert started.text.contains("background as job 1")
+            std.sys.write_text(t.join("early")?, "")?
+            let began = std.sys.Clock.now()
+            let first = tool("wait", r#"{"timeout":1}"#, t.path(), source.token())
+            assert std.sys.Clock.now() - began >= SECOND
+            let running = "Background job 1 is still running: bash job"
+            assert first.text == "$running\nearly\n" && !first.is_error
+
+            let stop = std.tasks.CancelSource.new()
+            defer stop.close()
+            let token = stop.token()
+            began = std.sys.Clock.now()
+            let (interrupted, _) = all {
+                Jobs.wait(5, token),
+                {
+                    std.sys.Clock.sleep(std.time.millis(100))
+                    token.cancel()
+                },
+            }
+            assert std.sys.Clock.now() - began < 5 * SECOND
+            assert interrupted.text == "The user interrupted the wait.\n\n$running\n(no new output)"
+
+            std.sys.write_text(t.join("late")?, "")?
+            let last = tool("wait", r#"{"timeout":5}"#, t.path(), source.token())
+            assert last.text == "Background job 1 ended: bash job\nlate\n[exit code 7]"
+            assert Jobs.drain().is_empty()
+        }
+    }
+}
+
+test "tool timeouts are clamped between one second and one day" {
+    assert clamp_timeout(0) == 1
+    assert clamp_timeout(1) == 1
+    assert clamp_timeout(60) == 60
+    assert clamp_timeout(86_400) == 86_400
+    assert clamp_timeout(86_401) == 86_400
+}
+
 test "closing the layer kills background jobs" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-bash")?
