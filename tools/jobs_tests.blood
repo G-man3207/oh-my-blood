@@ -174,6 +174,21 @@ test "cleaning CRLF output does not allocate a string per line" {
     assert allocated < 4 * text.len()
 }
 
+test "bash job previews show the first line without copying the script" {
+    assert short(" \r\n\t") == ""
+    let prefix = "x".repeat(79)
+    for (command, want) in [
+        (" \n  echo π\r\n${"#\n".repeat(32_768)}echo done", "echo π"),
+        ("${prefix}水${"x".repeat(65_536)}", "$prefix…"),
+    ] {
+        let before = std.perf.heap_bytes()
+        let shown = short(command)
+        let allocated = std.perf.heap_bytes() - before
+        assert shown == want
+        assert allocated < command.len()
+    }
+}
+
 test "a background job is reported once, by wait or by drain" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-bash")?
@@ -217,13 +232,13 @@ test "wait reports only new output across a timeout, an interruption and complet
   echo "$part"
 done
 exit 7"#)?
-            let started = tool("bash", r#"{"command":"bash job","background":true,"timeout":10}"#, t.path(), source.token())
+            let started = tool("bash", r#"{"command":"  # run\r\nbash job","background":true,"timeout":10}"#, t.path(), source.token())
             assert started.text.contains("background as job 1")
             std.sys.write_text(t.join("early")?, "")?
             let began = std.sys.Clock.now()
             let first = tool("wait", r#"{"timeout":1}"#, t.path(), source.token())
             assert std.sys.Clock.now() - began >= SECOND
-            let running = "Background job 1 is still running: bash job"
+            let running = "Background job 1 is still running: # run"
             assert first.text == "$running\nearly\n" && !first.is_error
 
             let stop = std.tasks.CancelSource.new()
@@ -242,7 +257,7 @@ exit 7"#)?
 
             std.sys.write_text(t.join("late")?, "")?
             let last = tool("wait", r#"{"timeout":5}"#, t.path(), source.token())
-            assert last.text == "Background job 1 ended: bash job\nlate\n[exit code 7]"
+            assert last.text == "Background job 1 ended: # run\nlate\n[exit code 7]"
             assert Jobs.drain().is_empty()
         }
     }

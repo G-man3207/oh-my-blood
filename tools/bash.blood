@@ -17,7 +17,7 @@ pub struct BashArgs {
 
 priv linear struct Job {
     id: u64
-    command: str
+    preview: str
     background: bool
     requested_background: bool
     io: std.sys.IoChild
@@ -50,7 +50,7 @@ priv enum End {
 priv struct Ended {
     id: u64
     background: bool
-    command: str
+    preview: str
     output: Output
 }
 
@@ -134,7 +134,7 @@ priv fn start_job(mut s: State, call: BashArgs, cwd: str, now: u64) -> u64 needs
     }
     s.jobs.push_linear(Job {
         id
-        command: call.command.clone()
+        preview: short(call.command)
         background: false
         requested_background: call.background
         io: move io
@@ -200,7 +200,7 @@ priv fn end_job(mut s: State, at: u64, end: End) needs { std.sys.Process, std.sy
     s.ended.push(Ended {
         id: s.jobs[at].id
         background: s.jobs[at].background
-        command: s.jobs[at].command.clone()
+        preview: std.mem.take(mut s.jobs[at].preview)
         output: Output { text, is_error: !how.is_empty() }
     })
     match move (try s.jobs.remove(at)) {
@@ -212,7 +212,7 @@ priv fn end_job(mut s: State, at: u64, end: End) needs { std.sys.Process, std.sy
 priv fn take_reports(mut s: State) -> Vec<str> {
     let reports: Vec<str> = []
     for e in s.ended {
-        if e.background { reports.push("Background job ${e.id} ended: ${short(e.command)}\n${e.output.text}") }
+        if e.background { reports.push("Background job ${e.id} ended: ${e.preview}\n${e.output.text}") }
     }
     s.ended.retain { e => !e.background }
     reports
@@ -223,13 +223,16 @@ priv fn push_running(mut s: State, mut reports: Vec<str>) {
         if !s.jobs[i].background { continue }
         let text = job_text(mut s.jobs[i])
         if text.is_empty() { text = "(no new output)" }
-        reports.push("Background job ${s.jobs[i].id} is still running: ${short(s.jobs[i].command)}\n$text")
+        reports.push("Background job ${s.jobs[i].id} is still running: ${s.jobs[i].preview}\n$text")
     }
 }
 
 priv fn short(command: str) -> str {
-    let line = command.trim().lines().get(0) ?? ""
-    if line.len() <= 80 { line } else { "${line[..line.floor_char_boundary(80)]}…" }
+    let text: view str = command.trim_view()
+    if text.is_empty() { return "" }
+    let at: u64 = 0
+    let line: view str = next_line(text, mut at)
+    if line.len() <= 80 { line.to_owned() } else { "${line[..line.floor_char_boundary(80)]}…" }
 }
 
 priv enum Step {
