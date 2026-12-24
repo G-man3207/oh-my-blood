@@ -67,6 +67,15 @@ test "a reply streams through the live layer" {
     }
 }
 
+test "the live layer routes Anthropic and Responses events to their own parsers" {
+    provide { Offline, omb.auth.Creds.Fixed("sk-secret") } {
+        let claude = std.text.join(claude_turn(), "\n\ndata: ")
+        let openai = std.text.join(openai_turn(), "\n\ndata: ")
+        assert ask("127.0.0.1", .Anthropic, "${OK_HEAD}data: $claude\n\n", false, false)? == .Ok("On it 😀")
+        assert ask("127.0.0.1", .Responses, "${OK_HEAD}data: $openai\n\n", false, false)? == .Ok("On it")
+    }
+}
+
 test "the live layer refuses to send a key over plain HTTP to a private network" {
     provide { Offline, omb.auth.Creds.Fixed("sk-secret") } {
         let got = ask("192.168.1.5", .Completions, "", false, false)?
