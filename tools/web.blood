@@ -162,13 +162,7 @@ priv fn show_page(url: std.url.Url, move reply: WebReply, raw: bool) -> Output {
         let data = std.enc.base64_str(reply.body, .Standard)
         return Output { text: "$head\n$mime, $size bytes", images: [Image { mime, data }] }
     }
-    if reply.cut {
-        // The limit may have split the last character, so leave it out.
-        let kept = size
-        while kept > 0 && reply.body[kept - 1] >= 128 && reply.body[kept - 1] < 192 { kept -= 1 }
-        if kept > 0 && reply.body[kept - 1] >= 192 { kept -= 1 }
-        reply.body.truncate(kept)
-    }
+    if reply.cut { reply.body.truncate(std.bytes.utf8_safe_prefix_len(reply.body, size)) }
     let is_utf8 = std.bytes.is_valid_utf8(reply.body)
     let is_html = mime.contains("html")
     if reply.body.contains(0) || (!is_utf8 && !is_html && !mime.starts_with("text/")) {
