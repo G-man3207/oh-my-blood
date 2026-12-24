@@ -193,7 +193,7 @@ Before listing an agent or sending a message, omb makes `~/.omb/agents` private 
 
 ## Build from source
 
-You need Clang 16 or newer and [Blood 0.0.19](https://github.com/anomalyco/blood#get-started).
+You need Clang 16 or newer and [Blood 0.0.20](https://github.com/anomalyco/blood#get-started).
 
 ```sh
 blood pkg fetch

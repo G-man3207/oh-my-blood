@@ -10,6 +10,15 @@ test "package.blood matches the version checked against the release tag" {
     }
 }
 
+test "the README names the pinned Blood toolchain" {
+    provide { std.sys.Host } {
+        let manifest = std.sys.Fs.read_text("package.blood")?
+        let version = manifest.split_once("toolchain: \"")?.after.split_once("\"")?.before
+        let readme = std.sys.Fs.read_text("README.md")?
+        std.r#test.assert_msg(readme.contains("[Blood $version]"), "Expected Blood $version in README.md")
+    }
+}
+
 test "the README covers CLI usage and installer options" {
     provide { std.sys.Host } {
         let readme = std.sys.Fs.read_text("README.md")?
