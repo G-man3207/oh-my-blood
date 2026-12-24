@@ -110,7 +110,7 @@ priv fn proof_for(signature: str, provider: str) -> Option<view str> from { sign
 }
 
 /// The strongest effort the model takes that isn't above `want`, else its weakest one.
-priv fn effort_for(m: Model, want: Effort) -> Option<Effort> {
+pub fn effort_for(m: Model, want: Effort) -> Option<Effort> {
     let best: Option<Effort> = .None
     for e in m.efforts {
         let better = match best {

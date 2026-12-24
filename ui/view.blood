@@ -289,7 +289,8 @@ priv fn App.status_parts(a: App) -> Vec<(str, Hue)> {
     let out: Vec<(str, Hue)> = [(a.start.folder.clone(), Hue.Soft)]
     if !a.start.branch.is_empty() { out.push((a.start.branch.clone(), .Faint)) }
     let model = model_name(a.start.model)
-    if !(a.start.effort is .Off) { model.push(" ${omb.llm.effort_name(a.start.effort)}") }
+    let effort = omb.llm.effort_for(a.start.model, a.start.effort) ?? .Off
+    if !(effort is .Off) { model.push(" ${omb.llm.effort_name(effort)}") }
     out.push((move model, .Soft))
     if a.start.used > 0 && a.start.model.context_window > 0 {
         out.push(("${std.num.min(a.start.used * 100 / a.start.model.context_window, 100)}%", .Faint))
