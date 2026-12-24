@@ -116,15 +116,23 @@ priv fn run_grep(args: GrepArgs, cwd: str, mut snaps: Snapshots, cancel: std.tas
 priv fn run_glob(args: GlobArgs, cwd: str, cancel: std.tasks.CancelToken) -> Output
     needs { std.sys.Fs, std.tasks.Tasks } fails { FileError, std.sys.IoError } {
     let search = start_search(cwd, args.path)?
-    let found: Vec<(i64, str)> = []
+    // The heap's largest item is the last we'd show: oldest, then last by path.
+    let found = std.BinaryHeap.new<(std.Reverse<i64>, str)>()
+    let total: u64 = 0
     while next_file(mut search, cancel)? is .Some(file) {
         // A file deleted during the walk is simply not listed.
-        if (try std.sys.Fs.stat(file.path)).ok() is .Some(st) { found.push((st.modified.ns, file.shown)) }
+        let .Some(st) = (try std.sys.Fs.stat(file.path)).ok() else { continue }
+        total += 1
+        let candidate = (std.Reverse.new(st.modified.ns), file.shown)
+        if found.len() < MAX_GLOB_FILES {
+            found.push(move candidate)
+        } else if found.peek_view() is .Some(last) && candidate < last {
+            let _ = found.replace_top(move candidate)
+        }
     }
     if found.is_empty() { return Output.ok("No files match.") }
-    found.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) }
     let out = ""
-    for i in 0..std.num.min(found.len(), MAX_GLOB_FILES) { out.push("${found[i].1}\n") }
-    if found.len() > MAX_GLOB_FILES { out.push("[The newest $MAX_GLOB_FILES of ${found.len()} files. Narrow the glob to see the others.]") }
+    for (_, path) in found.into_sorted_vec() { out.push("$path\n") }
+    if total > MAX_GLOB_FILES { out.push("[The newest $MAX_GLOB_FILES of $total files. Narrow the glob to see the others.]") }
     Output.ok(out)
 }
