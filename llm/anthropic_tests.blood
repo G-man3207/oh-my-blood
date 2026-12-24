@@ -66,6 +66,18 @@ test "Anthropic: failures inside the stream" {
     assert failure_of(.Anthropic, [r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}}"#]) == .Some(.ContextOverflow)
 }
 
+test "Anthropic: an empty thinking block does not mask context overflow" {
+    let start = r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#
+    let limit = r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}}"#
+    let stop = r#"{"type":"message_stop"}"#
+    assert failure_of(.Anthropic, [start.clone(), limit.clone(), stop.clone()]) == .Some(.ContextOverflow)
+
+    let signature = r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2ln"}}"#
+    let out: Vec<Delta> = []
+    let reply = check_reply(.Anthropic, "p", [start, signature, limit, stop], mut out)?
+    assert reply.stop == .MaxTokens && reply.parts == [.Thinking { text: "", signature: sign("p", "c2ln") }]
+}
+
 test "Anthropic: checking for blank parts does not copy their text" {
     let m = test_model("anthropic", .Anthropic, "m", [])
     let text = " ${"é".repeat(16_384)} "

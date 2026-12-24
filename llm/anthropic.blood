@@ -206,7 +206,6 @@ priv fn claude_event(mut d: Draft, data: str, mut out: Vec<Delta>, tool_name: (m
         if what == "text" {
             add_text(mut d, key, block.str_or("text", "")?, mut out)
         } else if what == "thinking" {
-            let _ = open_block(mut d, key, .Thinking)
             add_thinking(mut d, key, block.str_or("thinking", "")?, mut out)
         } else if what == "redacted_thinking" {
             let i = open_block(mut d, key, .Thinking)
