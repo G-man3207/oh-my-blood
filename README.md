@@ -259,7 +259,7 @@ Use HTTPS for `base_url`, even on a private network. Plain HTTP is allowed only 
 
 omb only loads regular files up to 64 KiB each. It skips symbolic links, including linked folders under your home or project folder.
 
-- `AGENTS.md`, or else `CLAUDE.md`, from the working folder up to the repository root, and `~/.omb/AGENTS.md`.
+- omb loads `~/.omb/AGENTS.md` first, then reads instructions from the repository root down to the working folder. In each folder, omb uses `AGENTS.md` if available, otherwise `CLAUDE.md`. If instructions conflict, the later file wins.
 - Skills are folders with a `SKILL.md`, in `.omb/skills`, `~/.omb/skills` or `~/.agents/skills`. If the front matter in `SKILL.md` sets `disable-model-invocation: true`, omb skips the skill entirely. The model won't see it in the skill list, and you can't invoke it with a slash command.
 - A plugin is a folder in `~/.omb/plugins/` with any of `PROMPT.md`, `skills/` and `commands/*.md`. It is text only: no plugin code runs. `commands/fix.md` becomes `/fix`, and `$ARGUMENTS` in it stands for what you type after that. You can use `/fix` to start a turn or steer one.
 

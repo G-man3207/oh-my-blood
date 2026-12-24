@@ -14,6 +14,15 @@ test "nearer instructions come after farther ones, and stop at the repository ro
     }
 }
 
+test "the README lists instruction files in load order and says which one wins" {
+    let readme = provide { std.sys.Host } { std.sys.Fs.read_text("README.md")? }
+    let instructions = readme.split_once("## Instructions, skills and plugins\n")?.after
+    let root = instructions.find("repository root")?
+    assert instructions.find("`~/.omb/AGENTS.md`")? < root && root < instructions.find("working folder")?
+    assert instructions.contains("`AGENTS.md` if available, otherwise `CLAUDE.md`")
+    assert instructions.contains("the later file wins")
+}
+
 test "context skips directories, links to directories and files over 64 KiB" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo/AGENTS.md")?
