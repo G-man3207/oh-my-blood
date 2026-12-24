@@ -20,7 +20,7 @@ test "a cut can move the last line to the top without indexing every line" {
     let blanks = "\n".repeat(65_536)
     let text = "\u{feff}head\r\n${blanks}tail\r\n"
     let hunks: Vec<Hunk> = [parse_hunk("CUT 65538.=65538", 1)?, parse_hunk("PUT <1", 2)?]
-    let clip = Clipboard { named: Map.new() }
+    let clip = Clipboard { saved: Map.new() }
     let before = std.perf.heap_bytes()
     let edited = apply_hunks(text, hunks, mut clip)?
     let allocated = std.perf.heap_bytes() - before
@@ -32,13 +32,29 @@ test "cutting and pasting a block does not allocate a string per line" {
     let rows = "x\r\n".repeat(65_536)
     let text = "\u{feff}head\n${rows}tail\r"
     let hunks: Vec<Hunk> = [parse_hunk("CUT 2.=65538 @block", 1)?, parse_hunk("PUT <1 @block", 2)?]
-    let clip = Clipboard { named: Map.new() }
+    let clip = Clipboard { saved: Map.new() }
     let before = std.perf.heap_bytes()
     let edited = apply_hunks(text, hunks, mut clip)?
     let allocated = std.perf.heap_bytes() - before
     assert edited == "\u{feff}${"x\n".repeat(65_536)}tail\nhead"
     // Including the output, less than one 24-byte string per three-byte row.
     assert allocated < 8 * rows.len()
+}
+
+test "a small edit does not copy unrelated named cuts" {
+    provide { std.sys.MemFs } {
+        let snaps = Snapshots.new()
+        let size: u64 = 1_048_576
+        snaps.registers.insert("large", "x".repeat(size))
+        put_file("/w/a", "one\ntwo\n")?
+        let tag = tag_of(mut snaps, "a")
+        let before = std.perf.heap_bytes()
+        let out = edit_with(mut snaps, "[a#$tag]\nCUT 1.=1 @small")
+        let allocated = std.perf.heap_bytes() - before
+        assert !out.is_error && snaps.registers.get("small")? == "one\n"
+        assert snaps.registers.get_view("large") is .Some(saved) && saved.len() == size
+        assert allocated < size
+    }
 }
 
 test "a stale tag changes nothing and shows the current lines" {
@@ -147,6 +163,9 @@ test "lines move between files and between edits" {
         put_file("/w/b", "x\r\n")?
         let a = tag_of(mut snaps, "a")
         let b = tag_of(mut snaps, "b")
+        snaps.registers.insert("keep", "previous\n")
+        assert edit_with(mut snaps, "[a#$a]\nCUT 1.=2 @keep\n[b#$b]\nPUT >9 @keep").is_error
+        assert snaps.registers.get("keep")? == "previous\n"
         assert !edit_with(mut snaps, "[a#$a]\nCUT 1.=2 @keep\nCUT 3.=3\n[b#$b]\nPUT >1 @keep\nPUT <1\n").is_error
         assert std.sys.Fs.read_text("/w/a")? == ""
         assert std.sys.Fs.read_text("/w/b")? == "3\r\nx\r\n1\r\n2\r\n"

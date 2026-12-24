@@ -51,7 +51,9 @@ priv struct Section {
 }
 
 priv struct Clipboard {
-    named: Map<str, str>
+    saved: view Map<str, str>
+    /// Only publish named cuts once all file changes succeed.
+    pending: Map<str, str> = Map.new()
     unnamed: str = ""
     /// Unnamed cuts that nothing pasted yet.
     waiting: u64 = 0
@@ -64,7 +66,7 @@ priv fn bad_row(row: u64, why: str) -> FileError { FileError { message: "Input l
 
 priv fn run_edit(args: EditArgs, cwd: str, mut snaps: Snapshots) -> Output
     needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
-    let clip = Clipboard { named: snaps.registers.clone() }
+    let clip = Clipboard { saved: snaps.registers }
     let changes: Vec<FileChange> = []
     for s in parse_patch(args.input)? {
         let change = check_section(s, cwd, mut snaps, mut clip)?
@@ -82,7 +84,7 @@ priv fn run_edit(args: EditArgs, cwd: str, mut snaps: Snapshots) -> Output
             }
         }
     }
-    snaps.registers = clip.named
+    for (name, lines) in move clip.pending.into_entries() { snaps.registers.insert(name, lines) }
     out
 }
 
@@ -224,16 +226,13 @@ priv fn hunk_body(h: Hunk, text: str, start: u64, mut clip: Clipboard) -> str fa
                 clip.unnamed = lines
                 clip.waiting += 1
             } else {
-                clip.named.insert(register.clone(), lines)
+                clip.pending.insert(register.clone(), lines)
             }
             ""
         }
         .Paste => {
             if !register.is_empty() {
-                let .Some(lines) = clip.named.lookup(register) else {
-                    fail bad_row(h.row, "nothing was cut to @$register before this line.")
-                }
-                return lines
+                return clip.pending.get(register) ?? clip.saved.get(register) ?? fail bad_row(h.row, "nothing was cut to @$register before this line.")
             }
             if clip.waiting != 1 {
                 fail bad_row(h.row, "a paste without a name needs exactly one unnamed CUT before it, not ${clip.waiting}. Name them: `CUT 1.=2 @a`, `PUT >9 @a`.")
