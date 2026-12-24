@@ -69,6 +69,7 @@ priv fn prompt(text: str) -> Request {
 
 /// Adds `reply` and the user's next words to the conversation.
 priv fn go_on(mut r: Request, reply: Reply, parts: Vec<Part>) {
+    r.previous_reply = reply.id
     r.messages.push(Message { role: .Assistant, parts: reply.parts.clone() })
     r.messages.push(Message { role: .User, parts: parts.clone() })
 }
@@ -171,6 +172,32 @@ test "a follow-up goes to the same process, and another model gets a new one wit
         let last = sent[sent.len() - 1]
         assert last.contains("hello one") && last.contains("you said two") && last.contains("</conversation>")
         assert !sent[2].contains("conversation")
+    }
+}
+
+test "Claude keeps no copy of an earlier image and won't continue a stale reply" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer t.close_quiet()
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("one")
+        let first = send(all, dir, talk)?
+        go_on(mut talk, first, [.Image { mime: "image/png", data: "aW1n".repeat(1_000_000) }, .Text("two")])
+        let second = send(all, dir, talk)?
+        go_on(mut talk, second, [.Text("three")])
+        let before = std.perf.heap_bytes()
+        let third = send(all, dir, talk)?
+        let allocated = std.perf.heap_bytes() - before
+        assert said(third) == "you said three" && pids(dir)?.len() == 1
+        assert allocated < 4_000_000
+        // A branch from an older reply can't reuse the process, even with enough messages.
+        talk.messages[2] = Message { role: .User, parts: [.Text("other")] }
+        go_on(mut talk, third, [.Text("four")])
+        talk.previous_reply = first.id
+        assert said(send(all, dir, talk)?) == "you said four" && pids(dir)?.len() == 2
     }
 }
 

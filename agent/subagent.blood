@@ -65,9 +65,9 @@ priv fn run_subagent(task: str, cancel: std.tasks.CancelToken) -> omb.tools.Outp
     needs { omb.llm.Llm, Tools, Link, omb.tools.Jobs, std.tasks.Tasks } {
     let history: Vec<omb.llm.Message> = [user_text(task)]
     try {
-        let usage = omb.llm.Usage {}
+        let last = LastReply {}
         loop {
-            run_turn(mut history, mut usage, cancel)?
+            run_turn(mut history, mut last, cancel)?
             if !omb.tools.Jobs.await_report(cancel) { break }
         }
         omb.tools.Output.ok(history[history.len() - 1].text())

@@ -103,8 +103,8 @@ fn test_config() -> TurnConfig {
 fn failure_of(mut history: Vec<omb.llm.Message>, cancel: std.tasks.CancelToken) -> Option<omb.llm.ErrorKind>
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks } {
     try {
-        let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, cancel)?
+        let last = LastReply {}
+        run_turn(mut history, mut last, cancel)?
         .None
     } catch {
         omb.llm.Error { kind, .. } => .Some(kind)
@@ -125,8 +125,8 @@ test "the model gets tool results in call order followed by their images" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, source.token())?
+        let last = LastReply {}
+        run_turn(mut history, mut last, source.token())?
         let asked = Probe.requests()
         assert asked.len() == 2
         assert asked[1][2].parts == [
@@ -146,10 +146,12 @@ test "the model gets tool results in call order followed by their images" {
 /// Unlike Fake, don't keep a copy of each request: measure what the turn itself allocates.
 priv layer ToolRounds(count: u64): omb.llm.Llm {
     fn stream(req: omb.llm.Request, out: std.sync.Sink<omb.llm.Delta>, cancel: std.tasks.CancelToken) -> omb.llm.Reply fails { omb.llm.Error } {
-        if req.messages.len() > count * 2 {
+        let round = req.messages.len() / 2
+        if req.previous_reply != round { fail omb.llm.Error { kind: .BadRequest, message: "wrong previous reply" } }
+        if round == count {
             return omb.llm.Reply { parts: [.Text("done")], usage: omb.llm.Usage {}, stop: .End }
         }
-        omb.llm.Reply { parts: calls_of(["read"]), usage: omb.llm.Usage {}, stop: .ToolUse }
+        omb.llm.Reply { parts: calls_of(["read"]), usage: omb.llm.Usage {}, stop: .ToolUse, id: round + 1 }
     }
 }
 
@@ -157,10 +159,11 @@ test "tool round trips reuse the image already in history" {
     provide { std.tasks.PoolTasks, Fake([]) } {
         let source = std.tasks.CancelSource.new()
         defer source.close()
-        let history: Vec<omb.llm.Message> = [omb.llm.Message { role: .User, parts: [.Image { mime: "image/png", data: "aW1n".repeat(1_000_000) }] }]
-        let usage = omb.llm.Usage {}
+        let image = omb.llm.Part.Image { mime: "image/png", data: "aW1n".repeat(1_000_000) }
+        let history: Vec<omb.llm.Message> = [omb.llm.Message { role: .User, parts: [image] }]
+        let last = LastReply {}
         let before = std.perf.heap_bytes()
-        provide { ToolRounds(8) } { run_turn(mut history, mut usage, source.token())? }
+        provide { ToolRounds(8) } { run_turn(mut history, mut last, source.token())? }
         let allocated = std.perf.heap_bytes() - before
         assert history.len() == 18 && history[17].text() == "done"
         assert history[0].parts[0] is .Image { data, .. } && data.len() == 4_000_000
@@ -189,8 +192,8 @@ test "the display gets no argument deltas or write contents" {
         let source = std.tasks.CancelSource.new()
         defer source.close()
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, source.token())?
+        let last = LastReply {}
+        run_turn(mut history, mut last, source.token())?
         assert history[1].parts == [call]
         let events = Probe.events()
         assert !events.any({ e => e is .Delta(.ToolArgs { .. }) })
@@ -209,8 +212,8 @@ test "calls after an edit wait for it, and are skipped when it fails" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, source.token())?
+        let last = LastReply {}
+        run_turn(mut history, mut last, source.token())?
         assert Probe.finished() == ["a", "write", "b", "edit"]
         assert results(history[4]) == ["id-edit: no such line", "id-c: Not run: an edit before it, or its check, failed."]
     }
@@ -265,8 +268,8 @@ test "a busy provider is asked again, a bad key or a used-up plan is not" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, source.token())?
+        let last = LastReply {}
+        run_turn(mut history, mut last, source.token())?
         assert Probe.requests().len() == 3 && history.len() == 2
         assert Probe.events().contains(.Retrying("scripted. Trying again in 1 s."))
     }
@@ -291,8 +294,8 @@ test "a full context is summarized and the turn carries on" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, source.token())?
+        let last = LastReply {}
+        run_turn(mut history, mut last, source.token())?
         let asked = Probe.requests()
         assert asked.len() == 3
         assert asked[2] == [summary_message("the summary")]
@@ -306,8 +309,8 @@ test "an unexpectedly large tool result triggers a summary without running the t
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let history: Vec<omb.llm.Message> = [user_text("go")]
-        let usage = omb.llm.Usage {}
-        run_turn(mut history, mut usage, source.token())?
+        let last = LastReply {}
+        run_turn(mut history, mut last, source.token())?
         let asked = Probe.requests()
         assert Probe.finished() == ["read"]
         assert asked[2][0].text().contains("ran read") && asked[3] == [summary_message("summary")]

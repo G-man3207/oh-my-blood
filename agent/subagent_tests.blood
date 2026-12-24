@@ -4,8 +4,8 @@ fn ask_for_task(cancel: std.tasks.CancelToken) -> Vec<omb.llm.Message>
     needs { omb.llm.Llm, Tools, Link, std.tasks.Tasks }
     fails { omb.llm.Error, std.sys.IoError } {
     let history: Vec<omb.llm.Message> = [user_text("go")]
-    let usage = omb.llm.Usage {}
-    run_turn(mut history, mut usage, cancel)?
+    let last = LastReply {}
+    run_turn(mut history, mut last, cancel)?
     history
 }
 

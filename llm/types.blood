@@ -74,6 +74,8 @@ pub struct Request {
     pub effort: Effort
     /// Stable per session, so providers can reuse their prompt cache.
     pub session_id: str
+    /// The last reply's local id, or zero if the history was replaced or loaded from disk.
+    pub previous_reply: u64 = 0
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -96,6 +98,8 @@ pub struct Reply {
     pub parts: Vec<Part>
     pub usage: Usage
     pub stop: Stop
+    /// A stateful provider can recognize an append-only continuation by this id.
+    pub id: u64 = 0
 }
 
 /// One piece of a reply, in arrival order.
