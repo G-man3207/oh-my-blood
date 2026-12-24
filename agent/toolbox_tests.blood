@@ -18,12 +18,33 @@ test "a change comes back with its check, and a failed change is not checked" {
         let source = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move source)
         let changed = omb.tools.Output { text: "[a#1A2B]\n", diff: "+x" }
-        assert run_then("1", r#"{"input":"","then":"make test"}"#, changed.clone(), source.token()) == omb.tools.Output { text: "[a#1A2B]\n$$ make test\nran make test in /w", diff: "+x" }
-        assert run_then("1", r#"{"input":"","then":"false"}"#, changed.clone(), source.token()).is_error
-        assert run_then("1", r#"{"input":"","then":""}"#, changed.clone(), source.token()) == changed
-        assert run_then("1", r#"{"path":"a"}"#, changed.clone(), source.token()) == changed
+        assert run_then("1", "make test", changed.clone(), source.token()) == omb.tools.Output { text: "[a#1A2B]\n$$ make test\nran make test in /w", diff: "+x" }
+        assert run_then("1", "false", changed.clone(), source.token()).is_error
+        assert run_then("1", "", changed.clone(), source.token()) == changed
+        assert run_then("1", "  ", changed.clone(), source.token()) == changed
         let failed = omb.tools.Output.error("no such line")
-        assert run_then("1", r#"{"input":"","then":"make test"}"#, failed.clone(), source.token()) == failed
+        assert run_then("1", "make test", failed.clone(), source.token()) == failed
+    }
+}
+
+test "write and edit reject a non-string then before changing files" {
+    provide {
+        std.tasks.PoolTasks, std.sys.MemFs, Shell, omb.tools.Agents.Live("/home/u", "/w", 1), Display.Kept, Link.Live(test_config())
+        NoWeb, omb.auth.Creds.Fixed(""), Workspace.Live("/w"), Tools.Live
+    } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let before = Tools.run("setup", "write", r#"{"path":"a","content":"before\n"}"#, source.token())
+        assert !before.is_error
+        let write = Tools.run("w", "write", r#"{"path":"b","content":"new","then":false}"#, source.token())
+        assert write.is_error && write.text.contains("then")
+        assert !std.sys.Fs.exists("/w/b")?
+
+        let header = before.text.split(" ")[0]
+        let input = std.json.encode("$header\nPUT 1.=1:\n+after")
+        let edit = Tools.run("e", "edit", "{\"input\":$input,\"then\":[\"make test\"]}", source.token())
+        assert edit.is_error && edit.text.contains("then")
+        assert std.sys.Fs.read_text("/w/a")? == "before\n"
     }
 }
 

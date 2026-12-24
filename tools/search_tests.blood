@@ -137,7 +137,7 @@ test "Esc stops grep and glob even when the path matches nothing" {
             defer source.close()
             provide { StopDuringWalk(source) } {
                 let out = run_file_tool(name, args, "/w", mut snaps, source.token())
-                assert out is .Some(o) && o.is_error && o.text.contains("stopped")
+                assert out is .Some((o, _)) && o.is_error && o.text.contains("stopped")
             }
         }
     }

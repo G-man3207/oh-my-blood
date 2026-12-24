@@ -186,14 +186,20 @@ pub fn file_specs() -> Vec<omb.llm.ToolSpec> {
     ]
 }
 
-/// Runs the file tool `name`, or returns `.None` when there is none by that name.
-pub fn run_file_tool(name: str, args: str, cwd: str, mut snaps: Snapshots, cancel: std.tasks.CancelToken) -> Option<Output>
+/// Returns the output and any check to run after releasing the workspace lock, or `.None` for other tools.
+pub fn run_file_tool(name: str, args: str, cwd: str, mut snaps: Snapshots, cancel: std.tasks.CancelToken) -> Option<(Output, str)>
     needs { std.sys.Fs, std.tasks.Tasks } {
     let output = try {
         match name {
             "read" => run_read(std.json.decode<ReadArgs>(args)?, cwd, mut snaps)?
-            "write" => run_write(std.json.decode<WriteArgs>(args)?, cwd, mut snaps)?
-            "edit" => run_edit(std.json.decode<EditArgs>(args)?, cwd, mut snaps)?
+            "write" => {
+                let call = std.json.decode<WriteArgs>(args)?
+                return .Some((run_write(call, cwd, mut snaps)?, move call.then))
+            }
+            "edit" => {
+                let call = std.json.decode<EditArgs>(args)?
+                return .Some((run_edit(call, cwd, mut snaps)?, move call.then))
+            }
             "grep" => run_grep(std.json.decode<GrepArgs>(args)?, cwd, mut snaps, cancel)?
             "glob" => run_glob(std.json.decode<GlobArgs>(args)?, cwd, cancel)?
             _ => return .None
@@ -205,5 +211,5 @@ pub fn run_file_tool(name: str, args: str, cwd: str, mut snaps: Snapshots, cance
             "The arguments for $name are not valid: expected $expected at ${field ?? "the top level"}. Check them against the tool's schema.",
         )
     }
-    .Some(output)
+    .Some((output, ""))
 }

@@ -165,7 +165,7 @@ The model can read, write, edit and search files, run commands in the foreground
 
 `write` and `edit` finish writing a temporary file before replacing the original. They keep its permissions and follow symbolic links without replacing the links. If the folder can't be synced to disk after a replacement, omb warns that the change may not survive a crash.
 
-Only `write` and `edit` can run a Bash command in `then`. It runs after a successful change, and its output comes back with the result. `read`, `grep` and `glob` ignore `then`.
+Only `write` and `edit` can run a Bash command in `then`. If `then` is present but isn't a string, omb rejects the change before writing any files. The command runs after a successful change, and its output comes back with the result. `read`, `grep` and `glob` ignore `then`.
 
 For long `bash` output, omb shows the start and end and saves up to 256 MiB in a temporary log. If a write fails, the result reports only the bytes omb knows it saved. If the first write fails, the result doesn't list a log file.
 

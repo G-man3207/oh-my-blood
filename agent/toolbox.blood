@@ -10,7 +10,7 @@ priv struct AskArgs {
 /// File snapshots and the edit lock belong to the whole workspace, not to one subagent.
 pub shareable service Workspace {
     fn cwd() -> str;
-    fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output>;
+    fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<(omb.tools.Output, str)>;
     fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output;
 }
 
@@ -28,9 +28,8 @@ pub layer Tools.Live: Tools needs { Workspace, Link, omb.tools.Jobs, std.tasks.T
     }
 
     fn run(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
-        if Workspace.file(name, args, cancel) is .Some(o) {
-            if name == "edit" || name == "write" { return run_then(id, args, move o, cancel) }
-            return move o
+        if Workspace.file(name, args, cancel) is .Some((output, command)) {
+            return run_then(id, command, move output, cancel)
         }
         if run_process(id, name, args, cancel) is .Some(o) { return move o }
         Workspace.web_or_ask(id, name, args, cancel)
@@ -42,7 +41,7 @@ pub layer Workspace.Live(folder: str): Workspace
     let snaps: Shared<Mutex<omb.tools.Snapshots>> = Shared.new_mutex<omb.tools.Snapshots>(omb.tools.Snapshots.new())
 
     fn cwd() -> str { folder.clone() }
-    fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<omb.tools.Output> {
+    fn file(name: str, args: str, cancel: std.tasks.CancelToken) -> Option<(omb.tools.Output, str)> {
         snaps.with_mutex { mut s => omb.tools.run_file_tool(name, args, folder, mut s, cancel) }
     }
     fn web_or_ask(id: str, name: str, args: str, cancel: std.tasks.CancelToken) -> omb.tools.Output {
@@ -58,14 +57,9 @@ pub layer Workspace.Live(folder: str): Workspace
     }
 }
 
-/// What `edit` and `write` take besides the change itself.
-@derive(std.Json)
-priv struct ThenArgs { then: str = "" }
-
 /// Adds the output of the command in `then`, which saves the model a request for every checked edit.
-priv fn run_then(id: str, args: str, move changed: omb.tools.Output, cancel: std.tasks.CancelToken) -> omb.tools.Output
+priv fn run_then(id: str, command: str, move changed: omb.tools.Output, cancel: std.tasks.CancelToken) -> omb.tools.Output
     needs { Workspace, Link, omb.tools.Jobs, std.tasks.Tasks } {
-    let command = ((try std.json.decode<ThenArgs>(args)).ok() ?? ThenArgs {}).then
     if changed.is_error || command.trim().is_empty() { return changed }
     let .Some(ran) = run_process(id, "bash", std.json.encode(omb.tools.BashArgs { command: command.clone() }), cancel) else { return changed }
     omb.tools.Output { text: "${changed.text.trim_end()}\n$$ $command\n${ran.text}", is_error: ran.is_error, diff: move changed.diff }

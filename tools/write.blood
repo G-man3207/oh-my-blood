@@ -5,7 +5,7 @@ priv const WRITE_DESCRIPTION: str = "Creates a file, or replaces all of it, maki
 priv const WRITE_SCHEMA: str = r#"{"type":"object","properties":{"path":{"type":"string","description":"Relative to the working directory, or absolute"},"content":{"type":"string","description":"The whole text of the file"},"then":{"type":"string","description":"The bash command that checks this change, such as the test that covers it. It runs once the change is made, and its output comes back in the same result. Empty when there is nothing to check yet"}},"required":["path","content","then"],"additionalProperties":false}"#
 
 @derive(std.Json)
-priv struct WriteArgs { path: str, content: str }
+priv struct WriteArgs { path: str, content: str, then: str = "" }
 
 priv fn run_write(args: WriteArgs, cwd: str, mut snaps: Snapshots) -> Output
     needs { std.sys.Fs } fails { FileError, std.sys.IoError } {

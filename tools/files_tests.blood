@@ -4,7 +4,8 @@ priv fn file_tool(name: str, args: str, cwd: str, mut snaps: Snapshots) -> Optio
     provide { std.tasks.Tasks.Deterministic } {
         let source = never()
         defer source.close()
-        run_file_tool(name, args, cwd, mut snaps, source.token())
+        let .Some((output, _)) = run_file_tool(name, args, cwd, mut snaps, source.token()) else { return .None }
+        .Some(move output)
     }
 }
 
