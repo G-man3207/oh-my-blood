@@ -23,6 +23,7 @@ priv struct CellLine { id: u64, code: Option<str> }
 priv linear struct Kernel {
     language: str
     io: std.sys.IoChild
+    pid: u32
     chunk: std.bytes.Bytes
     out: Stream
     /// Bytes of the answer that is arriving.
@@ -38,8 +39,8 @@ priv enum CellStep {
 }
 
 priv fn drop_kernel(move k: Kernel) needs { std.sys.Process } {
-    let Kernel { io, .. } = move k
-    kill_all(move io)
+    let Kernel { io, pid, .. } = move k
+    kill_all(move io, pid)
 }
 
 priv fn start_kernel(mut s: State, language: str, cwd: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
@@ -59,6 +60,7 @@ priv fn start_kernel(mut s: State, language: str, cwd: str) needs { std.sys.Proc
     let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions { detached: true, ..std.sys.SpawnOptions.piped() })?
     s.kernels.push_linear(Kernel {
         language: language.clone()
+        pid: io.pid()
         io: move io
         chunk: std.bytes.Bytes.new()
         out: new_stream()

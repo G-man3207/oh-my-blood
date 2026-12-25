@@ -37,6 +37,46 @@ test "Python keeps its state through cells, errors and an interrupted loop" {
     }
 }
 
+/// Notes in which session it would kill what is left, and leaves it alone.
+priv layer Hunt(seen: std.sync.Channel<str>): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let _ = seen.send(cmd.args[cmd.args.len() - 1].clone())
+        std.sys.Process.run_status(std.sys.command("true"))?
+    }
+    ..
+}
+
+test "after a signal ended a command or an interpreter, its own session is cleaned up and never omb's" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-eval")?
+        defer t.close_quiet()
+        let seen = std.sync.Channel.new<str>(8)
+        defer seen.release()
+        let state = new_state(t.path().clone())
+        defer close_state(move state)
+        let pids = state.with_mutex { mut s =>
+            let _ = start_job(mut s, BashArgs { command: "sleep 60" }, t.path(), 0)?
+            start_kernel(mut s, "python", t.path())?
+            ["${s.jobs[0].pid}", "${s.kernels[0].pid}"]
+        }
+        for pid in pids { std.sys.Process.kill(std.num.parse_u64(pid)?, 9)? }
+        provide { Hunt(seen) } {
+            for _ in 0..1000 {
+                let over = state.with_mutex { mut s =>
+                    let _ = pump_jobs(mut s, 0)
+                    let _ = step_cell(mut s, "python", 0)
+                    s.jobs.is_empty() && s.kernels.is_empty()
+                }
+                if over { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+        }
+        let cleaned: Vec<str> = []
+        while seen.try_recv() is .Ok(session) { cleaned.push(move session) }
+        assert cleaned.len() == 2 && pids.all({ pid => cleaned.contains(pid) })
+    }
+}
+
 test "a cell that ignores the interrupt loses the interpreter, not the session" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("omb-eval")?
