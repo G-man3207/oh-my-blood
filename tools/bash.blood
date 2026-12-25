@@ -22,6 +22,8 @@ priv linear struct Job {
     background: bool
     requested_background: bool
     io: std.sys.IoChild
+    /// Its process and session. Once the command has ended, `io.pid()` no longer tells.
+    pid: u32
     chunk: std.bytes.Bytes
     out: Stream
     log: Log
@@ -138,6 +140,7 @@ priv fn start_job(mut s: State, call: BashArgs, cwd: str, now: u64) -> u64 needs
         preview: short(call.command)
         background: false
         requested_background: call.background
+        pid: io.pid()
         io: move io
         chunk: std.bytes.Bytes.new()
         out: new_stream()
@@ -149,19 +152,19 @@ priv fn start_job(mut s: State, call: BashArgs, cwd: str, now: u64) -> u64 needs
 }
 
 priv fn drop_job(move job: Job) needs { std.sys.Process, std.sys.Fs } {
-    let Job { io, log, .. } = move job
-    kill_all(move io)
+    let Job { io, pid, log, .. } = move job
+    kill_all(move io, pid)
     close_log(move log)
 }
 
-/// Ends a command or an interpreter with everything it started.
-priv fn kill_all(move io: std.sys.IoChild) needs { std.sys.Process } {
-    let sid = io.pid()
+/// Ends a command or an interpreter with everything it started in its session.
+priv fn kill_all(move io: std.sys.IoChild, sid: u32) needs { std.sys.Process } {
     let exit = io.try_wait() ?? .None
     io.abort()
     // This reaches what `timeout` moved to another process group. The search takes longer than most commands,
     // so nobody waits for it, and one that ended by itself goes without. On macOS, `pkill` can't do this.
-    if exit is .Some(.Code(_)) { return }
+    // To `pkill`, 0 is the session it runs in: omb itself, and the user's shell.
+    if exit is .Some(.Code(_)) || sid == 0 { return }
     let cmd = std.sys.command("bash")
     // When omb quits, its terminal may hang up on the search too.
     for a in ["-c", "trap '' HUP; pkill -KILL -s $$0 >/dev/null 2>&1 &", "$sid"] { std.sys.arg(mut cmd, a) }
@@ -294,7 +297,7 @@ priv fn step_bash(mut s: State, id: u64, busy: bool, stop: bool, background: boo
             end_job(mut s, at, .Cancelled)
         } else if background {
             s.jobs[at].background = true
-            let pid = s.jobs[at].io.pid()
+            let pid = s.jobs[at].pid
             let text = job_text(mut s.jobs[at])
             if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
             text.push("[running in the background as job $id; you will get its result when it ends. To stop it: kill -- -$pid]")
