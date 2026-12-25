@@ -4,7 +4,7 @@ namespace omb.llm
 /// Notes its pid, the reply it goes on from and what it was sent, then does what the last word of the
 /// prompt says. With a file called `forgotten` beside it, it can't find any session.
 priv const FAKE_CLAUDE: str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys, time
+import json, os, select, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 def note(name, text):
     with open(os.path.join(here, name), "a") as f: f.write(text + "\n")
@@ -41,7 +41,12 @@ def text(s, why="end_turn"):
     if why:
         ev(type="content_block_stop", index=0)
         stop(why)
+def confirm(line):
+    if json.loads(line)["type"] != "control_request": return False
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": json.loads(line)["request_id"], "response": {}}})
+    return True
 for line in sys.stdin:
+    if confirm(line): continue
     note("sent", line)
     out({"type": "user", "isReplay": True})
     words = json.loads(line)["message"]["content"][-1]["text"].split()
@@ -81,6 +86,24 @@ for line in sys.stdin:
     if words[-1] == "unseen":
         out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u", "name": "mcp__omb__" + tools[0], "input": {}}]}})
         rpc(2, "tools/call", {"name": tools[0], "arguments": {}, "_meta": {"claudecode/toolUseId": "u"}})
+    if words[-1] == "slowly":
+        start(3)
+        ev(type="content_block_start", index=0, content_block={"type": "tool_use", "id": "slow", "name": "mcp__omb__" + tools[0], "input": {}})
+        ev(type="content_block_stop", index=0)
+        mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tools[0], "arguments": {}, "_meta": {"claudecode/toolUseId": "slow"}}}) + "\n")
+        mcp.stdin.flush()
+        time.sleep(0.2)
+        stop("tool_use")
+        # What the user typed is still on its way. A result that is here already goes to the model without it.
+        first = "result"
+        if not select.select([mcp.stdout], [], [], 0.5)[0]:
+            first = json.loads(sys.stdin.readline())["message"]["content"][-1]["text"]
+            confirm(sys.stdin.readline())
+        mcp.stdout.readline()
+        if first != "result": out({"type": "user", "isReplay": True})
+        text("first: " + first)
+        out({"type": "result", "subtype": "success", "is_error": False, "result": ""})
+        continue
     if words[-1] == "signed-out":
         out({"type": "assistant", "error": "authentication_failed", "message": {"content": []}})
         out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": None, "result": "Not logged in · Please run /login"})
@@ -393,6 +416,25 @@ test "the finished calls of a reply that broke off run, and the unfinished one d
         assert call_ids(calls.parts) == ["done"]
         go_on(mut talk, calls, [.ToolResult { id: "done", text: "it", is_error: false }])
         assert said(send(all, dir, talk)?) == "got it"
+    }
+}
+
+test "what the user typed meanwhile is with Claude before the results that go along with it" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("omb-claude")?
+        defer t.close_quiet()
+        let dir = t.path().clone()
+        let _ = install(dir)?
+        let all = new_claudes()
+        defer close_claudes(move all)
+        let talk = prompt("read slowly")
+        go_on(mut talk, send(all, dir, talk)?, [.ToolResult { id: "slow", text: "done", is_error: false }])
+        // The call has been running for long, but its result comes now.
+        all.with_mutex { mut list => for a in mut list[0].asked { a.at = 0 } }
+        talk.messages.push(Message { role: .User, parts: [.Text("typed meanwhile")] })
+        assert said(send(all, dir, talk)?) == "first: typed meanwhile"
+        // Claude Code's word ended the wait, not the time limit.
+        assert all.with_mutex({ list => list[0].hold_until }) == 0
     }
 }
 

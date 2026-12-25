@@ -20,6 +20,12 @@ priv const ON_FILE: str = "on file:"
 /// Claude Code starts a call before the reply has ended, but never this long before the stream shows it.
 priv const UNSEEN_CALL_NS: u64 = 5_000_000_000
 
+/// Has Claude Code confirm that it has read everything before this line. The question itself changes nothing.
+priv const CONFIRM: str = "{\"type\":\"control_request\",\"request_id\":\"omb\",\"request\":{\"subtype\":\"mcp_status\"}}\n"
+
+/// That takes milliseconds. Without an answer it is better if the model gets the message one request late.
+priv const CONFIRM_NS: u64 = 2_000_000_000
+
 /// How Claude Code says that a request never got to the provider. Other failures may already have cost something.
 priv const NOT_REACHED: [str; 4] = ["Unable to connect", "Connection refused", "Can't reach", "No internet route"]
 
@@ -65,6 +71,9 @@ priv linear struct Claude {
     written: u64
     /// Claude hasn't read the message that was sent along with tool results.
     unread: bool
+    /// Until when those results wait for Claude Code to have the message. They take a shorter way in, and
+    /// would sometimes go to the model without it.
+    hold_until: u64 = 0
 }
 
 /// A tool call Claude Code waits for: the JSON-RPC id, as JSON, and the id the model gave it.
@@ -98,6 +107,10 @@ priv fn claude_reply(all: Shared<Mutex<Vec<Claude>>>, program: str, temp: str, r
             let typed = user_blocks(req.messages, have.known)
             have.unread = !typed.is_empty() && !have.waiting.is_empty()
             if !typed.is_empty() || have.waiting.is_empty() { have.say(user_line(typed)) }
+            if have.unread {
+                have.say(CONFIRM)
+                have.hold_until = std.sys.Clock.now() + CONFIRM_NS
+            }
             move have
         }
         .None => begin_claude(program, temp, req, place, known)?
@@ -268,11 +281,14 @@ priv fn Claude.follow(mut c: Claude, req: Request, out: std.sync.Sink<Delta>, ca
         if cancel.is_cancelled() { fail Error { kind: .Cancelled, message: "cancelled" } }
         try {
             while take_line(mut c.calls) is .Some(line) { c.serve(line, req.tools)? }
-            c.answer()?
-            // Both sides would wait forever: omb runs only the calls it saw in a reply.
-            let late = std.sys.Clock.now().saturating_sub(UNSEEN_CALL_NS)
-            if c.asked.any({ a => a.at < late && !a.id.is_empty() && !turn.draft.blocks.any({ b => b.id == a.id }) }) {
-                fail Error { kind: .BadReply, message: "Claude Code made a call that omb never saw" }
+            let now = std.sys.Clock.now()
+            if now >= c.hold_until {
+                c.answer()?
+                // Both sides would wait forever: omb runs only the calls it saw in a reply.
+                let late = now.saturating_sub(UNSEEN_CALL_NS)
+                if c.asked.any({ a => a.at < late && !a.id.is_empty() && !turn.draft.blocks.any({ b => b.id == a.id }) }) {
+                    fail Error { kind: .BadReply, message: "Claude Code made a call that omb never saw" }
+                }
             }
             while take_line(mut c.events) is .Some(line) {
                 let deltas: Vec<Delta> = []
@@ -359,6 +375,7 @@ priv fn Claude.event(mut c: Claude, mut turn: Turn, line: str, tools: Vec<ToolSp
             turn.place = "${ev.str_or("session_id", "")?}/${ev.str_or("uuid", "")?}"
         }
         "user" => if ev.bool_or("isReplay", false)? { c.unread = false }
+        "control_response" => c.hold_until = 0
         "rate_limit_event" => {
             let info = ev.field("rate_limit_info")?
             turn.resets_at = if info.str_or("status", "")? == "rejected" { info.u64_or("resetsAt", 0)? } else { 0 }
