@@ -1,0 +1,44 @@
+name: Bug report
+description: omb does something wrong, loses something or crashes.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Never paste `~/.omb/auth.json`, and read a session or a log before you share it: it holds your code and what commands printed.
+
+        Is it a security problem, such as a key that leaks? Please [report it privately](https://github.com/G-man3207/oh-my-blood/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should happen?
+      description: If it looks wrong, add a screenshot.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How can we see it?
+      description: The steps, from starting omb to the problem, and the text of any error.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `omb --version` prints.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Linux or macOS, x86-64 or arm64, and which terminal you use.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The provider and the model, if it could have to do with them.
+      placeholder: openai-codex/gpt-6.3-astra
