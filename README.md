@@ -1,5 +1,7 @@
 # Oh My Blood
 
+[![BloodPkg](https://bloodpkg.org/badge/g-man3207/oh-my-blood.svg)](https://bloodpkg.org/pkg/g-man3207/oh-my-blood/)
+
 A minimal coding agent for the terminal, written in [Blood](https://blood-lang.org). The command is `omb`.
 
 > [!WARNING]
