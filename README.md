@@ -300,3 +300,7 @@ If `kit` provides `commands/loop.md`, `/loop foo` runs `/kit:loop foo` once inst
 ## Origin
 
 Started as a fork of [oh-my-pi](https://github.com/can1357/oh-my-pi) by Can Bölük, itself based on [Pi](https://github.com/badlogic/pi-mono) by Mario Zechner, and rewritten from scratch in Blood. MIT licensed; see [LICENSE](LICENSE).
+
+## Optional npm distribution channel
+
+Alongside the existing installers, tools built with Blood can be distributed via npm with verified binaries: publish with `bloodvessel put`/`store-verify` in CI, or use [BloodVessel](https://github.com/z99wE/BloodVessel) (`npm i -g bloodvessel`) to digest/verify release artifacts before install.
